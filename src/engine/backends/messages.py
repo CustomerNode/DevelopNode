@@ -74,7 +74,7 @@ class VibeNodeMessage:
                             "tool_use_id": "...", "is_error": bool}``
             - THINKING:    ``{"kind": "thinking"}``
 
-        is_sub_agent: For USER messages -- True if from a sub-agent tool
+        is_sub_agent: For ASSISTANT and USER messages -- True if from a sub-agent tool
             context (Claude: ``parent_tool_use_id`` is set at L2467).
             Skips user bubble rendering in the UI.
         subtype: For SYSTEM messages -- the system message subtype

@@ -2099,12 +2099,20 @@ function _statusPanelClick(e) {
   _renderStatusPanel();
 }
 
-function _loadStatusModels() {
-  if (window._statusModels || window._statusModelsLoading) return;
+// fresh: fetch again even when a list is loaded (the panel opening), so a model
+// added since the page loaded appears without a reload. The old list stays on
+// screen meanwhile, and the panel redraws only when the list changed.
+function _loadStatusModels(fresh) {
+  if (window._statusModelsLoading) return;
+  if (window._statusModels && !fresh) return;
   window._statusModelsLoading = true;
+  const before = JSON.stringify(window._statusModels || null);
   fetch('/api/models').then(r => r.json()).then(m => { window._statusModels = Array.isArray(m) ? m : []; })
-    .catch(() => { window._statusModels = []; })
-    .then(() => { window._statusModelsLoading = false; _renderStatusPanel(); });
+    .catch(() => { if (!window._statusModels) window._statusModels = []; })
+    .then(() => {
+      window._statusModelsLoading = false;
+      if (JSON.stringify(window._statusModels) !== before) _renderStatusPanel();
+    });
 }
 
 /** Anchor the panel above the control, left edges flush (which is also the
@@ -2190,7 +2198,7 @@ function _toggleStatusPanel(trig) {
   _loadPace();
   setTimeout(() => { try { p.focus({preventScroll: true}); } catch (_) {} }, 0);
   trig.classList.add('open');
-  _loadStatusModels();
+  _loadStatusModels(true);
   _renderStatusPanel();
 }
 

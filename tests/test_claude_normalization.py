@@ -432,6 +432,17 @@ class TestNormalizeUser:
         result = sdk._normalize_user(msg)
         assert result.is_sub_agent is True
 
+    def test_assistant_sub_agent_detection(self):
+        """A background agent's assistant steps carry parent_tool_use_id;
+        the post-turn listener must be able to tell them from the
+        session's own turn."""
+        sdk = _sdk()
+        msg = AssistantMessage(content=[TextBlock(text="step")], model="m",
+                               parent_tool_use_id="tu_parent_2")
+        assert sdk._normalize_assistant(msg).is_sub_agent is True
+        own = AssistantMessage(content=[TextBlock(text="own")], model="m")
+        assert sdk._normalize_assistant(own).is_sub_agent is False
+
     def test_no_parent_tool_use_id_is_not_sub_agent(self):
         """Missing parent_tool_use_id means this is a normal user message."""
         sdk = _sdk()

@@ -1,0 +1,25 @@
+{
+  "_about": "Models the picker offers before any session has run them. Read on every model-list request, so an edit here shows in the picker without a restart. Models the Claude CLI reports are added on their own (confirmed_models.json); list one here only to offer it sooner.",
+  "always_offer": [
+    {"id": "claude-fable-5-2", "name": "Fable 5.2"},
+    {"id": "claude-fable-5-1", "name": "Fable 5.1"},
+    {"id": "claude-opus-5-5", "name": "Opus 5.5"},
+    {"id": "claude-opus-5", "name": "Opus 5"},
+    {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5"},
+    {"id": "claude-sonnet-5", "name": "Sonnet 5"},
+    {"id": "claude-haiku-5-5", "name": "Haiku 5.5"}
+  ],
+  "fallback": [
+    {"id": "claude-fable-5-2", "name": "Fable 5.2"},
+    {"id": "claude-fable-5-1", "name": "Fable 5.1"},
+    {"id": "claude-fable-5", "name": "Fable 5"},
+    {"id": "claude-opus-5-5", "name": "Opus 5.5"},
+    {"id": "claude-opus-5", "name": "Opus 5"},
+    {"id": "claude-opus-4-8", "name": "Opus 4.8"},
+    {"id": "claude-opus-4-7", "name": "Opus 4.7"},
+    {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5"},
+    {"id": "claude-sonnet-5", "name": "Sonnet 5"},
+    {"id": "claude-haiku-5-5", "name": "Haiku 5.5"},
+    {"id": "claude-haiku-4-5", "name": "Haiku 4.5"}
+  ]
+}

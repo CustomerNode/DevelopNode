@@ -424,6 +424,49 @@ def approve_look_problem(card: dict) -> Optional[str]:
             "looked at, not what the user approves.")
 
 
+# A card that asks one question opens ONE thing.  An Approve or Decide whose
+# needs.look lists two or three pages draws the first as its "Look at it" /
+# Decide button and every other page as another button beside it, so the
+# section reads as several equal calls to action before the one answer the
+# card waits for.  Several pages to judge are laid out on ONE review page (a
+# section or tab per page, each labelled, framed live) and that page is the
+# one entry; pictures of it may stay beside it.  An action (log in here,
+# then there) is steps, not a review, and is left alone.
+MAX_LOOK_PAGES = 1
+
+
+def _look_pages(needs: dict) -> list:
+    """The entries of needs.look that open a page, not a picture."""
+    out = []
+    for it in _items(needs.get("look")):
+        if not isinstance(it, dict) or _s(it.get("kind")) == "image":
+            continue
+        url = _s(it.get("url") or it.get("href"))
+        if url and not _PIC.search(url):
+            out.append(it)
+    return out
+
+
+def look_pages_problem(card: dict) -> Optional[str]:
+    """Why an Approve or Decide card opens more than one page beside its answer
+    buttons, or None."""
+    if not isinstance(card, dict) or _s(card.get("type")) != "needs_you":
+        return None
+    needs = card.get("needs") if isinstance(card.get("needs"), dict) else {}
+    if _s(needs.get("kind")) not in ("approve", "decision"):
+        return None
+    pages = _look_pages(needs)
+    if len(pages) <= MAX_LOOK_PAGES:
+        return None
+    names = ", ".join(f"\"{_s(p.get('label')) or _s(p.get('url'))[:40]}\"" for p in pages[:4])
+    return (f"This card asks one question but needs.look opens {len(pages)} pages ({names}): each is drawn as "
+            "its own button, so the section shows several equal calls to action before the one answer it "
+            "waits for, and the user cannot tell which to press. Put ONE page in needs.look: when there are "
+            "several things to judge, build one review page in src/web/static/scratch/<topic>-review.html "
+            "that frames each of them live, a labelled section or tab per page, and link only that; at most "
+            f"{MAX_LOOSE_PICTURES} screenshots of it may stay beside it.")
+
+
 # A pile of screenshots is not a review.  Six or eight loose pictures on a
 # card (Before / After for three places, each a separate image row) leave
 # the user to pair them up and judge them one thumbnail at a time, with no
@@ -1655,6 +1698,9 @@ def format_problems(card: dict) -> list[str]:
     pile = picture_pile_problem(card)
     if pile:
         out.append(pile)
+    many_pages = look_pages_problem(card)
+    if many_pages:
+        out.append(many_pages)
     dup = duplicate_choice_problem(card)
     if dup:
         out.append(dup)
@@ -3216,7 +3262,10 @@ never redrawn by hand on a scratch page. An approval of something \
 the user must see ("ship the new dashboard?") puts ONE page to review in needs.look[0] \
 (the live page, or a review page in the scratch folder laying the screens out the way they \
 are judged: Before | After side by side for each place, each labelled) and at most two \
-screenshots of it; links are only what you looked at. Never a pile of pictures: a card \
+screenshots of it; links are only what you looked at. A Decide or Approve card opens ONE \
+page: two or three pages in needs.look draw as two or three buttons competing with the \
+answer, so several pages to judge go on one review page that frames each, labelled, and \
+only it is linked. Never a pile of pictures: a card \
 with more than two loose screenshots and no page to open them on, or more than four in \
 all, is sent back.
 - working: idle on purpose while YOUR background work runs. needs.eta_minutes is required \

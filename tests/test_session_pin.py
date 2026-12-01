@@ -282,7 +282,8 @@ def test_the_pin_on_a_card_pins_and_unpins_without_opening_it(browser):
         assert app.eval(op, rest) == 0
         app.page.click(pin)
         app.page.wait_for_function(f"({CARD_ORDER})()[0] === {json.dumps(ids[3])}", timeout=3000)
-        assert posts == [{"pinned": True, "project": PROJECT}]
+        # The card moves at once; the save follows, so wait for it to land.
+        assert _wait_posts(app, posts, 1) == [{"pinned": True, "project": PROJECT}]
         app.page.mouse.move(2, 2)
         pinned = app.eval("(s) => { const c = getComputedStyle(document.querySelector(s));"
                           " return [c.opacity, c.color, getComputedStyle(document.documentElement).getPropertyValue('--accent')]; }", pin)
@@ -294,7 +295,7 @@ def test_the_pin_on_a_card_pins_and_unpins_without_opening_it(browser):
         app.page.click(pin)
         app.page.wait_for_function(f"({CARD_ORDER})()[0] === {json.dumps(ids[0])}", timeout=3000)
         assert app.eval(CARD_ORDER) == ids
-        assert posts[-1] == {"pinned": False, "project": PROJECT}
+        assert _wait_posts(app, posts, 2)[-1] == {"pinned": False, "project": PROJECT}
         assert not app.errors, app.errors
     finally:
         app.close()

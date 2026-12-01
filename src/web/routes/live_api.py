@@ -1128,7 +1128,10 @@ def put_folder_tree():
 # Available models API
 # ---------------------------------------------------------------------------
 
-_models_cache: dict = {"data": None, "ts": 0}
+# "data" is the list served; "stamp" the model-source files it was built from
+# (rebuilt the moment one changes); "api" / "cli_model" what the hourly
+# background refresh last learned; "ts" when that refresh ran.
+_models_cache: dict = {"data": None, "ts": 0, "stamp": None, "api": [], "cli_model": ""}
 
 # The model lists and the confirmed-models file live in src/shared/models.py so the
 # web server and the Session Engine read one copy (they used to keep two that
@@ -1136,7 +1139,6 @@ _models_cache: dict = {"data": None, "ts": 0}
 from shared import models as _common_models
 
 _CONFIRMED_MODELS_FILE = _common_models.CONFIRMED_MODELS_FILE
-_FALLBACK_KNOWN_MODELS = _common_models.FALLBACK_KNOWN_MODELS
 # Default-model preference order by family: sonnet first (balanced), then opus, then haiku.
 _DEFAULT_FAMILY_PREFERENCE = ("sonnet", "opus", "haiku")
 
@@ -1148,15 +1150,11 @@ _models_refresh_lock = None  # Initialised lazily to avoid import-time threading
 # Models change rarely, so 1 hour avoids unnecessary CLI/API round-trips.
 _MODELS_CACHE_TTL = 3600
 
-# Always offered in the picker, even before a session has run them (see
-# src/shared/models.py for why the family backfill alone is not enough).
-_ALWAYS_OFFER_MODELS = _common_models.ALWAYS_OFFER_MODELS
 
 
 def _invalidate_models_cache() -> None:
     """Force the models list to be rebuilt on the next /api/models request."""
-    _models_cache["data"] = None
-    _models_cache["ts"] = 0
+    _models_cache.update(data=None, ts=0, stamp=None, api=[], cli_model="")
 
 
 def _load_confirmed_models() -> dict:
@@ -1171,7 +1169,7 @@ def record_confirmed_model(model_id: str) -> None:
     before = _common_models.load_confirmed_models()
     _common_models.record_confirmed_model(model_id)
     if _common_models.load_confirmed_models() != before:
-        _invalidate_models_cache()
+        _models_cache["stamp"] = None   # rebuilt on the next request
 
 
 def _model_id_to_display_name(model_id: str) -> str:
@@ -1275,7 +1273,7 @@ def _finalize_model_list(result: list, cli_model: str) -> list:
     # 3.5. Always offer current models (e.g. newly launched Sonnet 5) even when a
     #      same-family model is already present from the API/CLI/confirmed cache.
     _always_ids = {m["id"] for m in result}
-    for extra in _ALWAYS_OFFER_MODELS:
+    for extra in _common_models.always_offer_models():
         if extra["id"] not in _always_ids:
             result.append(dict(extra))
             _always_ids.add(extra["id"])
@@ -1287,7 +1285,7 @@ def _finalize_model_list(result: list, cli_model: str) -> list:
         fam for fam in _KNOWN_FAMILIES
         if any(fam in m["id"] for m in result)
     }
-    for fallback in _FALLBACK_KNOWN_MODELS:
+    for fallback in _common_models.fallback_known_models():
         fam = next((f for f in _KNOWN_FAMILIES if f in fallback["id"]), None)
         if fam and fam not in present_families and fallback["id"] not in existing_ids:
             result.append(fallback)
@@ -1328,17 +1326,26 @@ def _finalize_model_list(result: list, cli_model: str) -> list:
     return result
 
 
-def _build_models_quickly() -> list:
-    """Build a model list instantly from disk data only — no network, no subprocess.
+def _compose_models() -> list:
+    """Build the served list from disk plus what the last background refresh
+    learned — no network, no subprocess, under a millisecond.
 
-    Uses the confirmed-models persistent cache (which grows as sessions run) plus
-    the hardcoded fallbacks.  This is the fast path used for every /api/models
-    response so the UI never waits for external sources.
+    The API's list (when there is a key) and every model a session's CLI has
+    confirmed or reported are merged, so a model the Session Engine records
+    shows up even when the API list is cached.
     """
-    confirmed = _load_confirmed_models()
-    result = [{"id": mid, "name": name} for mid, name in confirmed.items()]
-    # No CLI call here — mark default by family preference only.
-    return _finalize_model_list(result, cli_model="")
+    result = [dict(m) for m in _models_cache.get("api") or []]
+    ids = {m["id"] for m in result}
+    for mid, name in _load_confirmed_models().items():
+        if mid not in ids:
+            result.append({"id": mid, "name": name})
+            ids.add(mid)
+    return _finalize_model_list(result, cli_model=_models_cache.get("cli_model") or "")
+
+
+def _build_models_quickly() -> list:
+    """The disk-only list (kept for callers): see :func:`_compose_models`."""
+    return _compose_models()
 
 
 def _refresh_models_background() -> None:
@@ -1362,24 +1369,17 @@ def _refresh_models_background() -> None:
             api_models = api_future.result()
             cli_model = cli_future.result()
 
-        result = list(api_models)
+        # Record the CLI-reported model through record_confirmed_model —
+        # NEVER verbatim: the CLI reports display markers like "[1m]" that
+        # are not valid SDK ids (a verbatim write once made the picker offer
+        # "claude-opus-5-5[1m]", which the API rejected with a 400).
+        if cli_model and cli_model.startswith("claude-"):
+            record_confirmed_model(cli_model)
 
-        if not result:
-            # No API results — fall back to confirmed-models cache.
-            # Record the CLI-reported model through record_confirmed_model —
-            # NEVER verbatim: the CLI reports display markers like "[1m]"
-            # that are not valid SDK ids, and a verbatim write here polluted
-            # the cache with "claude-opus-5-5[1m]", which the picker then
-            # offered and the API rejected with a 400.
-            if cli_model and cli_model.startswith("claude-"):
-                record_confirmed_model(cli_model)
-            confirmed = _load_confirmed_models()
-            if confirmed:
-                result = [{"id": mid, "name": name} for mid, name in confirmed.items()]
-
-        result = _finalize_model_list(result, cli_model)
-
-        _models_cache["data"] = result
+        _models_cache["api"] = list(api_models)
+        _models_cache["cli_model"] = cli_model or ""
+        _models_cache["stamp"] = _common_models.sources_stamp()
+        _models_cache["data"] = _compose_models()
         _models_cache["ts"] = _time.time()
     except Exception:
         pass
@@ -1393,8 +1393,10 @@ def get_models():
     """Return available Claude models — always responds immediately.
 
     Fast path (every request):
-      Build the list from confirmed_models.json + hardcoded fallbacks.
-      No network calls, no subprocess — returns in < 1 ms.
+      Serve the cached list, rebuilt from confirmed_models.json +
+      src/shared/model_list.json whenever either file changed.  No network
+      calls, no subprocess — returns in < 1 ms.  This is what makes a new
+      model show up without restarting VibeNode.
 
     Background refresh (triggered when cache is stale or empty):
       A daemon thread runs the Anthropic /v1/models API call and the Claude CLI
@@ -1415,11 +1417,15 @@ def get_models():
     if _models_refresh_lock is None:
         _models_refresh_lock = _threading.Lock()
 
-    # Always respond instantly — return whatever we have right now.
-    if not _models_cache["data"]:
-        # Very first call (cold start): build quickly from disk and return.
-        _models_cache["data"] = _build_models_quickly()
-        _models_cache["ts"] = 0  # Force a background refresh immediately.
+    # Always respond instantly.  Rebuild from disk whenever a source file
+    # changed since the list was built: a model the Session Engine recorded
+    # (it records every model a session's CLI reports) or an edit to
+    # src/shared/model_list.json appears on the very next request, with no
+    # restart and no waiting for the hourly refresh.
+    stamp = _common_models.sources_stamp()
+    if not _models_cache["data"] or stamp != _models_cache.get("stamp"):
+        _models_cache["stamp"] = stamp
+        _models_cache["data"] = _compose_models()
 
     # Trigger background refresh if the cache is stale (or was just force-expired).
     if _time.time() - _models_cache["ts"] >= _MODELS_CACHE_TTL:

@@ -540,7 +540,12 @@ class ClaudeAgentSDK(AgentSDK):
                 blocks.append({
                     "kind": BlockKind.THINKING.value,
                 })
-        return VibeNodeMessage(kind=MessageKind.ASSISTANT, blocks=blocks, raw=msg)
+        # A background agent's own steps stream on the same buffer with
+        # parent_tool_use_id set; they are not the session's turn.
+        return VibeNodeMessage(
+            kind=MessageKind.ASSISTANT, blocks=blocks, raw=msg,
+            is_sub_agent=bool(getattr(msg, 'parent_tool_use_id', None)),
+        )
 
     def _normalize_user(self, msg: UserMessage) -> VibeNodeMessage:
         """Convert UserMessage to VibeNodeMessage.

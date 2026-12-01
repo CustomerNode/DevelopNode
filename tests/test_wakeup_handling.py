@@ -532,6 +532,79 @@ class TestListenerPreDetectAutoResume:
             "and stranding queued messages on sessions that aren't sleeping"
         )
 
+    def test_background_agent_steps_do_not_wake_an_idle_session(self):
+        """A session that ended its turn while a background agent runs is
+        idle: its summary may be asking the person something.  The agent's
+        own steps keep streaming on the same buffer (parent_tool_use_id
+        set, plus task_progress); they must not flip the session to
+        WORKING, which drew it as Working and queued the person's answer
+        until the agent finished."""
+        sm = SessionManager()
+        info = self._make_session(sm, wakeup_pending=False)
+        tool_step = VibeNodeMessage(
+            kind=MessageKind.ASSISTANT, is_sub_agent=True,
+            blocks=[{"kind": "tool_use", "name": "Bash", "id": "tu_x",
+                     "input": {"command": "echo hi"}}],
+        )
+        tool_result = VibeNodeMessage(
+            kind=MessageKind.USER, is_sub_agent=True,
+            blocks=[{"kind": "tool_result", "text": "hi",
+                     "tool_use_id": "tu_x", "is_error": False}],
+        )
+        progress = VibeNodeMessage(
+            kind=MessageKind.SYSTEM, subtype='task_progress',
+            data={'task_id': 't1', 'description': 'helper'},
+        )
+        states, _dispatch = self._run_listener_to_completion(
+            sm, info, batches=[[tool_step, progress, tool_result, tool_step]]
+        )
+        assert not any(s[0] == 'working' for s in states), states
+        assert info.state == SessionState.IDLE
+
+    def test_background_agent_finishing_still_wakes_the_session(self):
+        """Its completion (task_notification) opens a real turn."""
+        sm = SessionManager()
+        info = self._make_session(sm, wakeup_pending=False)
+        step = VibeNodeMessage(kind=MessageKind.ASSISTANT, is_sub_agent=True,
+                               blocks=[{"kind": "text", "text": "working"}])
+        note = VibeNodeMessage(kind=MessageKind.SYSTEM,
+                               subtype='task_notification',
+                               data={'task_id': 't1', 'status': 'completed'})
+        states, _dispatch = self._run_listener_to_completion(
+            sm, info, batches=[[step, note]]
+        )
+        assert any(s[0] == 'working' for s in states), states
+
+    def test_session_own_content_after_result_still_wakes_it(self):
+        """Main-thread content (no parent) is still a resume signal."""
+        sm = SessionManager()
+        info = self._make_session(sm, wakeup_pending=False)
+        own = VibeNodeMessage(kind=MessageKind.ASSISTANT,
+                              blocks=[{"kind": "text", "text": "back"}])
+        states, _dispatch = self._run_listener_to_completion(
+            sm, info, batches=[[own]]
+        )
+        assert any(s[0] == 'working' for s in states), states
+
+
+class TestBackgroundAgentChatter:
+    def test_classifies_helper_steps_and_progress_only(self):
+        f = SessionManager._is_background_agent_chatter
+        assert f(VibeNodeMessage(kind=MessageKind.ASSISTANT, is_sub_agent=True))
+        assert f(VibeNodeMessage(kind=MessageKind.USER, is_sub_agent=True))
+        assert f(VibeNodeMessage(kind=MessageKind.SYSTEM, subtype='task_progress'))
+        assert not f(VibeNodeMessage(kind=MessageKind.ASSISTANT))
+        assert not f(VibeNodeMessage(kind=MessageKind.SYSTEM, subtype='init'))
+        assert not f(VibeNodeMessage(kind=MessageKind.SYSTEM,
+                                     subtype='task_notification'))
+        assert not f(VibeNodeMessage(kind=MessageKind.RESULT))
+
+    def test_quick_drain_does_not_wait_on_helper_steps(self):
+        """The drain before a new message must not treat a helper's steps
+        as a turn in progress (it would wait for 30 s of quiet)."""
+        src = inspect.getsource(SessionManager._send_query)
+        assert "_is_background_agent_chatter(_msg)" in src
+
 
 # ── 5b. queue_message has its OWN dispatch path that must also gate ─────
 

@@ -2109,6 +2109,35 @@ class SessionManager:
                 session_id, _cb_err,
             )
 
+    def _record_cli_models(self, info) -> None:
+        """Record every model this session's CLI lists in its ``initialize``
+        response (``ClaudeAgentSDK.supported_models``: family aliases resolved
+        to the CLI's newest model) into the confirmed-models file the picker
+        is built from.  Once per CLI process: the list does not change while
+        it runs.  Never raises, and does no I/O when nothing is new."""
+        try:
+            client = getattr(info, "client", None)
+            if client is None:
+                return
+            seen = self.__dict__.setdefault("_cli_models_recorded", set())
+            key = id(client)
+            if key in seen:
+                return
+            seen.add(key)
+            ids = []
+            for m in self._sdk.supported_models(client) or []:
+                for k in ("resolvedModel", "value"):
+                    v = m.get(k)
+                    if isinstance(v, str) and v.startswith("claude-"):
+                        ids.append(v)
+                        break
+            if ids:
+                from shared.models import record_confirmed_models
+                if record_confirmed_models(ids):
+                    logger.info("Recorded models the CLI reports: %s", ids)
+        except Exception:
+            pass
+
     def _set_confirmed_model(self, info, model: str, *,
                              save_registry: bool = False) -> bool:
         """Single sink for a CLI/daemon-confirmed session model.
@@ -4449,7 +4478,14 @@ class SessionManager:
                                         aiter.__anext__(),
                                         timeout=LONG if got_any_in_cycle else SHORT,
                                     )
-                                    got_any_in_cycle = True
+                                    # A background agent's own steps keep
+                                    # streaming for as long as it runs and
+                                    # never end in a RESULT; counting them
+                                    # as a cycle in progress would hold the
+                                    # person's message until the agent
+                                    # went quiet for LONG seconds.
+                                    if not self._is_background_agent_chatter(_msg):
+                                        got_any_in_cycle = True
                                     logger.debug("Drained stale msg for %s: %s",
                                                  session_id, type(_msg).__name__)
                                 except asyncio.TimeoutError:
@@ -6555,6 +6591,12 @@ class SessionManager:
                                                  save_registry=True):
                         self._broadcast_model_changed(
                             session_id, info, info.model)
+
+                # Every model this CLI can run goes into the picker's list,
+                # so a model released after VibeNode was updated shows up
+                # with no restart (the web rebuilds /api/models when the
+                # file changes).
+                self._record_cli_models(info)
 
                 # Adopt the CLI's real session id the instant it announces it,
                 # not only when a turn completes.  A first turn that crashes
@@ -9559,7 +9601,7 @@ class SessionManager:
                                 is_resume = True
                         elif msg.kind in (MessageKind.ASSISTANT,
                                           MessageKind.USER):
-                            is_resume = True
+                            is_resume = not getattr(msg, 'is_sub_agent', False)
                         if is_resume:
                             if not self._model_switch_pending(info):
                                 auto_resume_seen = True
@@ -9801,7 +9843,17 @@ class SessionManager:
                                 # race this pre-detect exists to prevent, and
                                 # a real turn always follows it with content
                                 # or init within a message.
-                                is_resume_signal = True
+                                # A background agent's own steps
+                                # (is_sub_agent: parent_tool_use_id set)
+                                # stream here for as long as it runs; they
+                                # are not a turn of this session.  Taking
+                                # them as one drew a session whose summary
+                                # asks the person something as Working and
+                                # queued his answer until the agent ended.
+                                # Its completion arrives as a
+                                # task_notification, which does count.
+                                is_resume_signal = not getattr(
+                                    msg, 'is_sub_agent', False)
                             if is_resume_signal:
                                 if not self._model_switch_pending(info):
                                     self._enter_auto_resume(info)
@@ -9985,6 +10037,16 @@ class SessionManager:
             logger.exception("Arming a post-turn auto-retry failed for %s", session_id)
             info._api_retry_needed = False
             return False
+
+    @staticmethod
+    def _is_background_agent_chatter(msg) -> bool:
+        """A message a background agent sends while the session itself is
+        not in a turn: its own steps (``is_sub_agent``) or its progress
+        report (``task_progress``).  Neither opens a turn of the session."""
+        if getattr(msg, 'is_sub_agent', False):
+            return True
+        return (getattr(msg, 'kind', None) == MessageKind.SYSTEM
+                and (getattr(msg, 'subtype', '') or '') == 'task_progress')
 
     def _enter_auto_resume(self, info: SessionInfo) -> None:
         """Flip a session back to WORKING when the SDK auto-resumes.

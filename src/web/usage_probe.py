@@ -82,8 +82,8 @@ def _enabled() -> bool:
 
 def _fable_model() -> str:
     try:
-        from .routes.live_api import _FALLBACK_KNOWN_MODELS
-        for m in _FALLBACK_KNOWN_MODELS:
+        from shared.models import fallback_known_models
+        for m in fallback_known_models():
             if "fable" in m.get("id", ""):
                 return m["id"]
     except Exception:

@@ -96,12 +96,26 @@ def typed_text(text: str) -> str:
     return "\n".join(kept)
 
 
+def code_shaped(run) -> bool:
+    """True for a run no sentence produces: pasted code or data, not typed words.
+
+    A number on its own, or two or more words holding a digit (hex pairs, ids);
+    at most two distinct words (``image image image ...``); or every word one or
+    two letters long (a table of codes). Prose carries at most one such word
+    ("the v2 page", "my 1st try"), so those runs stay guarded."""
+    g = run.split() if isinstance(run, str) else list(run)
+    return (any(x.isdigit() for x in g)
+            or sum(any(c.isdigit() for c in x) for x in g) >= 2
+            or len(set(g)) <= 2
+            or all(len(x) <= 2 for x in g))
+
+
 def runs(text: str) -> set:
     w = words(text)
     out = set()
     for i in range(len(w) - RUN + 1):
         g = w[i:i + RUN]
-        if not any(x.isdigit() for x in g):
+        if not code_shaped(g):
             out.add(" ".join(g))
     return out
 
@@ -313,7 +327,8 @@ def known_runs(index: Path = None, refresh_now: bool = True) -> frozenset:
     except OSError:
         return frozenset()
     if mtime != _cache["mtime"]:
-        r = frozenset(_load(index)["runs"])
+        # Filtered here too, so runs indexed before the code-shape rule stop matching.
+        r = frozenset(g for g in _load(index)["runs"] if not code_shaped(g))
         _cache.update(mtime=mtime, runs=r, firsts=frozenset(g.split(" ", 1)[0] for g in r))
     return _cache["runs"]
 

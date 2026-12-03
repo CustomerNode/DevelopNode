@@ -382,6 +382,14 @@ src/web/static/scratch/
 # Session Engine durable state and the per-session hosts (daemon/session_durable.py, session-host spec)
 data/session_durable/
 data/session_aliases.json
+# Freeform: the per-session switch, the unfinished-work observation log (holds a
+# few words of a person's own session text) and the summary-tab-use log.
+data/session_freeform.json
+data/session_freeform.json.*
+data/freeform_observation.jsonl
+data/freeform_observation.jsonl.*
+data/summary_tab_use.jsonl
+data/summary_tab_use.jsonl.*
 data/session_hosts/
 logs/session_hosts/
 

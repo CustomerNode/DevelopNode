@@ -149,6 +149,9 @@ class ClaudeAgentSDK(AgentSDK):
         # these rules, for CLIs an older engine starts) that this engine runs
         # them itself, so a session is never checked twice.
         st_env = {"VIBENODE_SMART_TERMINATION_ENGINE": "1"} if options.turn_end_callback else {}
+        if getattr(options, "freeform", False):
+            from shared.freeform import ENV_SESSION as _FF_ENV   # imported here: shared/ stays optional for tests of old paths
+            st_env[_FF_ENV] = "1"
 
         claude_options = ClaudeCodeOptions(
             cwd=os.path.normpath(options.cwd) if options.cwd else None,

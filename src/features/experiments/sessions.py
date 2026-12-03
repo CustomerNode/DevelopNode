@@ -116,7 +116,7 @@ class VibeNodeClient:
         raise RuntimeError("No active project in VibeNode.")
 
     def launch(self, name: str, prompt: str, model: str = "", cwd: str = "",
-               permission_mode: str = "") -> dict:
+               permission_mode: str = "", freeform: bool | None = None) -> dict:
         """Start a new session. Returns ``{ok, launch_id, project_dir, applied, error}``.
 
         ``applied`` is what the server says it used. A server that predates the
@@ -129,6 +129,8 @@ class VibeNodeClient:
             body["cwd"] = cwd
         if permission_mode:
             body["permission_mode"] = permission_mode
+        if freeform is not None:
+            body["freeform"] = bool(freeform)
         r = self._http("POST", "/api/new-session", body)
         if not r.get("ok"):
             return {"ok": False, "error": r.get("error") or "launch failed"}
@@ -405,6 +407,7 @@ class Run:
     model: str = ""
     cwd: str = ""
     permission_mode: str = ""
+    freeform: bool | None = None   # the arm's Freeform switch; None = the engine's default
     launch_id: str = ""
     session_id: str = ""
     id_history: list = field(default_factory=list)
@@ -428,7 +431,8 @@ class Run:
 
 def launch_all(client, runs: list) -> None:
     for r in runs:
-        res = client.launch(r.name, r.prompt, model=r.model, cwd=r.cwd, permission_mode=r.permission_mode)
+        kw = {} if r.freeform is None else {"freeform": r.freeform}
+        res = client.launch(r.name, r.prompt, model=r.model, cwd=r.cwd, permission_mode=r.permission_mode, **kw)
         r.sent_at = time.time()
         if not res.get("ok"):
             r.status, r.error, r.ended_at = LAUNCH_FAILED, res.get("error", ""), r.sent_at

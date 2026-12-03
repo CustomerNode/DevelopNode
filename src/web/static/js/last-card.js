@@ -775,10 +775,18 @@
     // and it sits right under the headline on every kind of summary.
     const fa = typeof m.full_answer === 'string' && m.full_answer.trim() ? m.full_answer.trim() : '';
     const dv = m.deliverable && typeof m.deliverable === 'object' ? m.deliverable : null;
-    if (m.answer) {
-      const vers = [['short', 'Short', paras(m.answer), String(m.answer)]];
-      if (ex) vers.push(['plain', 'Plain words', dvBodyHtml('markdown', ex), ex]);
-      if (fa) vers.push(['full', 'Full', dvBodyHtml('markdown', fa), fa]);
+    // Freeform: the optional fourth version, the reply the session would give as
+    // a plain chat message.  It joins the MAIN Summary switch only (the info
+    // popups keep three), shows whenever the card has the text (whatever the
+    // session's switch says now), and is never trimmed.  Short stays the tab the
+    // card opens on.
+    const ff = typeof m.freeform === 'string' && m.freeform.trim() ? m.freeform : '';
+    if (m.answer || ff) {
+      const vers = [];
+      if (m.answer) vers.push(['short', 'Short', paras(m.answer), String(m.answer)]);
+      if (ex && m.answer) vers.push(['plain', 'Plain words', dvBodyHtml('markdown', ex), ex]);
+      if (fa && m.answer) vers.push(['full', 'Full', dvBodyHtml('markdown', fa), fa]);
+      if (ff) vers.push(['freeform', 'Freeform', dvBodyHtml('markdown', ff), ff]);
       // The Summary band draws the three depths as a horizontal Short /
       // Plain words / Full switch, one pane visible at a time, the same depth
       // shape as the info popups' depthPanel.  Like Details and Review &
@@ -1721,6 +1729,7 @@
     if (fresh) { const again = () => { _syncTiming(); _tick(); }; setTimeout(again, 0); setTimeout(again, 400); setTimeout(again, 1500); }
     _hookSocket();
     requestAnimationFrame(() => { _syncDone(); _syncAnswered(); _queueSoon(); _syncEarlier(); _syncRides(); });
+    _tabUse.observe(container);
   }
 
   // ── Full screen: a large handle beside every summary ─────────────────
@@ -4019,6 +4028,93 @@
     });
   }
 
+  // ── Which Summary tab is used (src/web/summary_tab_use.py) ──────────────
+  // Three kinds of event, only about the MAIN Summary switch: an impression (a
+  // card with the switch on screen, at least half of it or half the window for
+  // a second: the denominator), a tab the person switched to, and a Copy.  An
+  // event holds an enum, a flag and short hashes, never any of the card's text.
+  // Sent in small batches with a beacon: it never delays a draw or a click, and
+  // any failure is swallowed.
+  const _tabUse = (function () {
+    const queue = [], seen = new Set();
+    let timer = 0, io = null;
+    function hash(str, n) {   // a short stable hash (not secret: it only tells cards apart)
+      let h1 = 0xdeadbeef ^ 0, h2 = 0x41c6ce57 ^ 0;
+      for (let i = 0; i < str.length; i++) {
+        const c = str.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677);
+      }
+      h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+      h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+      return ((h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0')).slice(0, n);
+    }
+    function flush() {
+      timer = 0;
+      if (!queue.length) return;
+      const events = queue.splice(0, 50);
+      try {
+        const body = JSON.stringify({ events });
+        const url = '/api/summary-tab-use';
+        if (navigator.sendBeacon && navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))) return;
+        fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {});
+      } catch (_e) { /* never in the way */ }
+    }
+    function push(ev) {
+      try {
+        queue.push(ev);
+        if (queue.length >= 20) flush();
+        else if (!timer) timer = setTimeout(flush, 2500);
+      } catch (_e) { /* never in the way */ }
+    }
+    function ids(card) {
+      const raw = card && card.getAttribute && card.getAttribute('data-card');
+      if (!raw) return null;
+      return { card: hash(raw, 12), sid: card.dataset.sid ? hash(card.dataset.sid, 8) : '', ff: !!card.querySelector('.lm-answer .lm-depth-b[data-depth="freeform"]') };
+    }
+    /** A tab switch or a Copy on the main Summary switch. */
+    function note(kind, el, tabName) {
+      try {
+        if (!el.closest('.lm-answer')) return;   // the info popups are not the Summary
+        const card = el.closest('.lm[data-card]'), id = ids(card);
+        if (!id) return;
+        const tab = tabName || el.dataset.depth || '';
+        push({ k: kind, tab, ff: id.ff, card: id.card, sid: id.sid, ts: Date.now() });
+      } catch (_e) { /* never in the way */ }
+    }
+    function visible(en) {
+      const vh = (en.rootBounds && en.rootBounds.height) || window.innerHeight || 0;
+      return en.isIntersecting && (en.intersectionRatio >= 0.5 || (vh && en.intersectionRect.height >= vh * 0.5));
+    }
+    /** Watch every card with a Summary switch under ``root`` for its impression. */
+    function observe(root) {
+      try {
+        if (typeof IntersectionObserver !== 'function' || !root || !root.querySelectorAll) return;
+        if (!io) {
+          io = new IntersectionObserver(entries => entries.forEach(en => {
+            const card = en.target;
+            if (visible(en)) {
+              if (card._vnImpT || card._vnImpDone) return;
+              card._vnImpT = setTimeout(() => {
+                card._vnImpT = 0;
+                const id = ids(card);
+                if (!id || seen.has(id.card)) { card._vnImpDone = true; return; }
+                seen.add(id.card); card._vnImpDone = true;
+                push({ k: 'impression', tab: '', ff: id.ff, card: id.card, sid: id.sid, ts: Date.now() });
+              }, 1000);
+            } else if (card._vnImpT) { clearTimeout(card._vnImpT); card._vnImpT = 0; }
+          }), { threshold: [0, 0.25, 0.5, 0.75, 1] });
+          document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+          window.addEventListener('pagehide', flush);
+        }
+        root.querySelectorAll('.lm[data-card] .lm-answer').forEach(a => {
+          const card = a.closest('.lm[data-card]');
+          if (card && !card._vnImpWatched) { card._vnImpWatched = true; io.observe(card); }
+        });
+      } catch (_e) { /* never in the way */ }
+    }
+    return { note, observe, _flushForTest: flush };
+  })();
+
   // "Explain more" opens and closes in place (its own listener, so it never
   // depends on the order of the card's other click handling).
   document.addEventListener('click', e => {
@@ -4026,6 +4122,8 @@
     // The Answer band's Short / Full / Plain words switch: one version at a time.
     const db = e.target && e.target.closest && e.target.closest('.lm-depth-b');
     if (db) {
+      // A tab the person switched to counts as a choice; the one the card opened on, never.
+      if (db.getAttribute('aria-pressed') !== 'true') _tabUse.note('tab', db);
       const dd = db.closest('.lm-depth-scope') || db.closest('.dd') || db.parentElement.parentElement;
       dd.querySelectorAll('.lm-depth-b').forEach(b => b.setAttribute('aria-pressed', String(b === db)));
       dd.querySelectorAll('.lm-depth-p').forEach(p => { p.hidden = p.dataset.depth !== db.dataset.depth; });
@@ -4036,6 +4134,7 @@
     if (dc) {
       const dd = dc.closest('.lm-depth-scope') || dc.closest('.dd'), p = dd && [...dd.querySelectorAll('.lm-depth-p')].find(x => !x.hidden);
       if (!p) return;
+      _tabUse.note('copy', dc, p.dataset.depth);
       _copy(p.dataset.raw || p.innerText || '').then(ok => {
         if (!ok) return;
         const lb = dc.querySelector('span'), old = lb.textContent;
@@ -4049,7 +4148,7 @@
     const o = xm.parentElement.classList.toggle('open');
     xm.setAttribute('aria-expanded', String(o));
   });
-  const _api = { render, renderIn, _answersForTest: _answers, shapeCard: _shapeCard, openReview: _openReview, closeReview: _closeReview, reviewSrc: _reviewSrc,
+  const _api = { tabUse: _tabUse, render, renderIn, _answersForTest: _answers, shapeCard: _shapeCard, openReview: _openReview, closeReview: _closeReview, reviewSrc: _reviewSrc,
     openDecide: _openDecide, closeDecide: _closeDecide, syncDone: _syncDone, syncAnswered: _syncAnswered, markAnswered: _markAnswered, themedSrc: _themedSrc, screenOption: _screenOption, explainHTML: _explainHTML, tplStage: _tplStage, switchInPlace: _switchInPlace, deliverableBody: dvBodyHtml,
     flagReasons: FLAG_REASONS, openFlag: _openFlag, closeFlag: _closeFlag, redoKinds: _redoKinds, redoMessage: (card, key, note) => _redoMessage(card || {}, _redoKinds().find(x => x.k === key), note || ''), redoWantedName: _redoWantedName, redoTag: _redoTag, flagRedoMessage: (card, reasons, note) => _flagRedoMessage(card || {}, reasons || [], note || '') };
   window.VNLastCard = _api;

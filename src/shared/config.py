@@ -107,6 +107,15 @@ def _kanban_config_defaults() -> dict:
         # do is sent back once to think again.  On by default; only an explicit
         # false turns it off.
         "smart_termination": True,
+        # Freeform (src/engine/freeform_rules.py): an optional fourth tab on a summary.
+        # Config file only.  ``freeform_default`` is what a NEW session captures
+        # (off unless true; a session never changes mid-life);
+        # ``freeform_emergency_disable`` retires it for every session at once (no
+        # requirement, shape check, word count or log; the truth and hand-off rules stay);
+        # ``freeform_unfinished_mode`` is "observe" (log only) or "enforce".
+        "freeform_default": False,
+        "freeform_emergency_disable": False,
+        "freeform_unfinished_mode": "observe",
         # ── Validation URL preferences ──
         "validation_url_enabled": False,
         "validation_base_url": "",

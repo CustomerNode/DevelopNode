@@ -2553,6 +2553,13 @@ paths:
                   enum: [plan, default]
                   description: >
                     "plan" runs the session read-only (AI Compare). Nothing looser is accepted.
+                freeform:
+                  type: boolean
+                  description: >
+                    New sessions only. Sets the session's Freeform switch (the optional
+                    fourth Summary tab), captured once and fixed for the session's life.
+                    Omitted means the configured default (off unless freeform_default is
+                    true in the config file).
       responses:
         "200":
           description: Session started
@@ -2577,6 +2584,9 @@ paths:
                         type: string
                       model:
                         type: string
+                      freeform:
+                        type: boolean
+                        description: The Freeform switch the engine captured; absent when the engine predates it
         "400":
           $ref: "#/components/responses/BadRequest"
         "500":
@@ -2791,6 +2801,57 @@ paths:
                     type: string
         "400":
           description: Bad id or body
+
+  /api/summary-tab-use:
+    post:
+      tags: [Live]
+      summary: Record which Summary tab was shown, opened or copied
+      description: >
+        One event or a batch of up to 50. Only an enum, a boolean, a 12-character
+        card digest, an 8-character session hash and a timestamp are accepted; no
+        response text can be sent. A batch with one refused event stores none of it.
+      operationId: recordSummaryTabUse
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                events:
+                  type: array
+                  maxItems: 50
+                  items:
+                    type: object
+                    properties:
+                      k:
+                        type: string
+                        enum: [impression, tab, copy]
+                      tab:
+                        type: string
+                        enum: ["", short, plain, full, freeform]
+                      ff:
+                        type: boolean
+                      card:
+                        type: string
+                      sid:
+                        type: string
+                      ts:
+                        type: integer
+      responses:
+        "200":
+          description: Recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  accepted:
+                    type: integer
+        "400":
+          description: An event with a field outside the whitelist
 
   /api/live/state/{session_id}:
     get:

@@ -10,7 +10,7 @@ import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("stop_plugins/__init__.py", "handoff_evidence.py", "handoff_rules.py", "smart_termination.py",
+FILES = ("stop_plugins/__init__.py", "freeform_rules.py", "handoff_evidence.py", "handoff_rules.py", "smart_termination.py",
          "smart_termination_live.py")
 
 SCRIPT = textwrap.dedent(r"""
@@ -66,3 +66,12 @@ def test_the_add_on_loader_reloads_with_the_rules():
     assert "stop_plugins/__init__.py" in live.FILES
     assert live._module_name("stop_plugins/__init__.py") == "engine.stop_plugins"
     assert live.FILES.index("stop_plugins/__init__.py") < live.FILES.index("handoff_rules.py")
+
+
+def test_freeform_rules_reload_before_the_modules_that_import_them():
+    """handoff_rules and smart_termination import freeform_rules, so a reload
+    that put it after them would give them the old copy."""
+    from engine import smart_termination_live as live
+    assert "freeform_rules.py" in live.FILES
+    assert live.FILES.index("freeform_rules.py") < live.FILES.index("handoff_rules.py")
+    assert live.FILES.index("freeform_rules.py") < live.FILES.index("smart_termination.py")

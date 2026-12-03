@@ -3890,7 +3890,7 @@ def signin_wall_problems(card: dict) -> list[str]:
     return out
 
 
-def review(message: str, facts=None) -> Optional[str]:
+def review(message: str, facts=None, freeform=None) -> Optional[str]:
     """The reason to send the session back, or None when the card passes.
 
     ``facts``: a ``handoff_evidence.TurnFacts`` for this session (its tool
@@ -3903,9 +3903,27 @@ def review(message: str, facts=None) -> Optional[str]:
     a person, not an error or usage-limit stop, send-back cap not reached).
     """
     card, prose, err = extract(message)
+    # Freeform (src/engine/freeform_rules.py): the session's captured switch.
+    # The key is removed here, so every check below runs on the card exactly as
+    # it always has; the checks on freeform's own text are added at the end.
+    # With the switch off nothing in this block runs.
+    _ff = _ff_state = _ff_value = None
+    stray_problems = []
+    if freeform:
+        from engine import freeform_rules as _ff
+        _ff_state = _ff.coerce_state(freeform, facts)
     if err:
-        return ("Smart termination: " + err + " End every turn with one ```" + FENCE_LANG
+        hint = _ff.parse_hint(message, _ff_state) if _ff else ""
+        return ("Smart termination: " + err + (" " + hint if hint else "") + " End every turn with one ```" + FENCE_LANG
                 + " card as the last thing in your message.\n\n" + INSTRUCTIONS)
+    if _ff is not None:
+        card, _ff_value = _ff.split(card, _ff_state)
+    elif isinstance(card, dict) and isinstance(card.get("freeform"), str) and card["freeform"].strip():
+        # A session judged OFF whose card carries a top-level freeform text anyway (for example when the
+        # capture record was lost): the key stays an ordinary field for every other rule, and its
+        # text is held to the truth and hand-off rules only.  Cards without the key are not touched.
+        from engine import freeform_rules as _ffmod
+        stray_problems = _ffmod.stray_governance(card, facts)
     problems = (format_problems(card) + download_problems(card) + proof_link_problems(card)
                 + email_tail_problems(card) + deliverable_pointer_problems(card)
                 + handover_problems(card) + typing_button_problems(card)
@@ -3917,7 +3935,9 @@ def review(message: str, facts=None) -> Optional[str]:
     labels = label_problems(card, prose)
     from engine import handoff_evidence
     evidence = handoff_evidence.problems(card, facts)
-    if not problems and not hits and not labels and not evidence:
+    ff_problems = (_ff.governance_problems(card, _ff_value, facts, _ff_state) if _ff is not None
+                   else stray_problems)
+    if not problems and not hits and not labels and not evidence and not ff_problems:
         return None
 
     parts = ["Smart termination: your handoff card was sent back."]
@@ -3941,5 +3961,8 @@ def review(message: str, facts=None) -> Optional[str]:
         parts.append("Labels the user may not know: " + ", ".join(seen)
                      + ". Say what each one is, e.g. \"option C (the Expanded/Collapsed links "
                        "in the preview header)\".")
+    if ff_problems:
+        parts.append("Freeform (free in how it is written, held to the same truth and hand-off rules):\n"
+                     + "\n".join("- " + p for p in ff_problems))
     parts.append(_REWRITE)
     return "\n\n".join(parts)

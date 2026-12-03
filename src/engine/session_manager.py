@@ -579,6 +579,10 @@ class SessionInfo:
     # i.e. the model's own default).  Pinned again on every resume — see
     # SessionManager._resolve_resume_effort.
     effort: str = ""
+    # Freeform (src/engine/freeform_rules.py): captured ONCE when the session was
+    # first launched and fixed for its life (src/shared/freeform.py keeps the
+    # record).  False for every session that has no record.
+    freeform: bool = False
     session_type: str = ""  # "planner" for AI task planner sessions
     cost_usd: float = 0.0
     error: Optional[str] = None
@@ -1206,6 +1210,11 @@ class SessionManager:
             return
         if self._id_aliases.get(old_id) == new_id:
             return  # already remapped (init did it; RESULT is re-firing)
+        try:   # the session's Freeform switch follows it to the CLI's id
+            from shared import freeform as _sw
+            _sw.copy_record(old_id, new_id)
+        except Exception:
+            pass
         logger.info(
             "SDK assigned session_id %s (we used %s) — remapping",
             new_id, old_id,
@@ -1297,8 +1306,14 @@ class SessionManager:
         parent_deleted_at: Optional[str] = None,
         auto_report_on_idle: bool = False,
         effort_reset: bool = False,
+        freeform: Optional[bool] = None,
     ) -> dict:
         """Start or resume an SDK session. Returns immediately.
+
+        ``freeform`` (new sessions only) sets the session's Freeform switch;
+        None takes the configured default.  It is captured once and fixed for
+        the session's life: a resume or wake reads the captured value and
+        ignores this argument.
 
         ``effort_reset=True`` means the caller explicitly chose "model default"
         effort: no ``--effort`` flag is sent and the session's remembered
@@ -1408,12 +1423,14 @@ class SessionManager:
                 pass
         extra_args, _effort = self._resolve_resume_effort(
             session_id, resume, extra_args, _prev_effort, effort_reset)
+        _freeform = self._capture_freeform(session_id, resume, freeform, session_type)
         info = SessionInfo(
             session_id=session_id,
             name=name,
             cwd=cwd,
             model=_seeded_model,
             effort=_effort,
+            freeform=_freeform,
             state=SessionState.STARTING,
             session_type=session_type or "",
             parent_session_id=parent_session_id,
@@ -1464,7 +1481,28 @@ class SessionManager:
             )),
             self._loop,
         )
-        return {"ok": True}
+        return {"ok": True, "freeform": _freeform}
+
+    def _capture_freeform(self, session_id: str, resume: bool, requested: Optional[bool],
+                          session_type: str = "") -> bool:
+        """The session's Freeform switch.  A NEW session captures ``requested``
+        (an explicit launch choice) or else the configured default, once, in
+        ``data/session_freeform.json``; a resume reads what was captured and a
+        session with no record is OFF for life.  Never raises: a switch that
+        cannot be read or written means OFF."""
+        try:
+            from shared import freeform as _sw
+            if session_type in ("planner", "title"):
+                return False
+            if resume:
+                return _sw.lookup(session_id) is True
+            on = bool(requested) if requested is not None else _sw.config_default()
+            # A launch while the emergency disable is set is OFF, for life.
+            on = on and not _sw.emergency_disabled()
+            return _sw.capture(session_id, on, "launch" if requested is not None else "default")
+        except Exception:
+            logger.exception("Freeform capture failed for %s; the session is OFF", session_id)
+            return False
 
     def send_message(self, session_id: str, text: str, _self_heal: bool = False,
                      _auto_retry: bool = False, _ttft_t0_ns: int = 0) -> dict:
@@ -3491,7 +3529,9 @@ class SessionManager:
                         permission_callback=self._make_permission_callback(session_id),
                         pre_compact_callback=self._make_pre_compact_callback(session_id),
                         turn_end_callback=self._make_turn_end_callback(session_id),
-                        append_system_prompt=self._smart_termination_prompt(info.session_type),
+                        append_system_prompt=self._smart_termination_prompt(
+                            info.session_type, getattr(info, "freeform", False)),
+                        freeform=bool(getattr(info, "freeform", False)),
                         # Marker-stripped: info.model can carry the CLI's
                         # "[1m]" display suffix, which is an API 400 as --model.
                         model=self._cli_model_id(info.model) or None,
@@ -3617,7 +3657,9 @@ class SessionManager:
                 turn_end_callback=self._make_turn_end_callback(session_id),
                 model=model or None,
                 system_prompt=system_prompt or None,
-                append_system_prompt=self._smart_termination_prompt(info.session_type),
+                append_system_prompt=self._smart_termination_prompt(
+                    info.session_type, getattr(info, "freeform", False)),
+                freeform=bool(getattr(info, "freeform", False)),
                 max_turns=max_turns or None,
                 allowed_tools=allowed_tools or [],
                 permission_mode=_effective_mode,
@@ -5645,16 +5687,28 @@ class SessionManager:
         except Exception:
             return False
 
-    def _smart_termination_prompt(self, session_type: str) -> Optional[str]:
+    def _smart_termination_prompt(self, session_type: str, freeform: bool = False) -> Optional[str]:
         """The handoff instruction appended to a launch's system prompt, or
-        None for sessions that never talk to a person (planner, title)."""
+        None for sessions that never talk to a person (planner, title).
+
+        ``freeform``: the session's captured Freeform switch.  Off, the text is
+        exactly the instructions a session has always had; on, the Freeform
+        block is added, whatever the emergency disable says now: a session captured
+        ON is always taught, so clearing the disable later finds it ready (while the
+        disable is set the stop tolerates the key).  New launches during it are
+        captured OFF (``_capture_freeform``)."""
         if session_type in ("planner", "title") or not self._smart_termination_on():
             return None
         try:
             # The rules as they are on disk now, not as they were when the
             # engine started (src/engine/smart_termination_live.py).
             from engine.smart_termination_live import module as _st_live
-            return _st_live().INSTRUCTIONS
+            _st = _st_live()
+            if freeform:
+                build = getattr(_st, "instructions_for", None)
+                if build is not None:
+                    return build(True)
+            return _st.INSTRUCTIONS
         except Exception:
             return None
 
@@ -5724,11 +5778,14 @@ class SessionManager:
                 facts = None
             # The session it judges: the self-check's stamp is per session,
             # so a card checked in another session never passes.
+            # The session's captured Freeform switch (only passed when on, so a
+            # rules module from before Freeform is called exactly as it was).
+            ff_kw = {"freeform": True} if getattr(info, "freeform", False) else {}
             try:
                 reason = _st.review(message, continued=continued, sendbacks=sendbacks,
                                     background_in_flight=background_in_flight, facts=facts,
-                                    session_id=cli_session_id or sid)
-            except TypeError:   # rules hot-loaded from before session_id existed
+                                    session_id=cli_session_id or sid, **ff_kw)
+            except TypeError:   # rules hot-loaded from before session_id (or Freeform) existed
                 reason = _st.review(message, continued=continued, sendbacks=sendbacks,
                                     background_in_flight=background_in_flight, facts=facts)
             if reason:
@@ -5742,9 +5799,12 @@ class SessionManager:
             try:
                 released = getattr(_st, "released_faults", None)
                 try:
-                    faults = released(message, sendbacks, facts=facts) if released else []
-                except TypeError:   # rules from before the facts argument
-                    faults = released(message, sendbacks) if released else []
+                    faults = released(message, sendbacks, facts=facts, **ff_kw) if released else []
+                except TypeError:   # rules from before the facts (or Freeform) argument
+                    try:
+                        faults = released(message, sendbacks, facts=facts) if released else []
+                    except TypeError:
+                        faults = released(message, sendbacks) if released else []
             except Exception:
                 faults = []
             if faults:
@@ -9340,6 +9400,7 @@ class SessionManager:
             cwd=cwd,
             model=reg.get("model", "") or "",
             effort=reg.get("effort", "") or "",
+            freeform=self._capture_freeform(resolved, True, None, reg.get("session_type", "") or ""),
             state=SessionState.STARTING,
             session_type=reg.get("session_type", "") or "",
             parent_session_id=reg.get("parent_session_id"),
@@ -9367,6 +9428,7 @@ class SessionManager:
             pre_compact_callback=self._make_pre_compact_callback(resolved),
             turn_end_callback=self._make_turn_end_callback(resolved),
             include_partial_messages=True,
+            freeform=bool(info.freeform),
             hosted=True,
             host_sid=sid,
             attach=record,

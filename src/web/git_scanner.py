@@ -553,10 +553,19 @@ def _pii_findings(norm: str, content: str) -> list:
     return out
 
 
+# Third-party libraries copied verbatim from upstream (each with its own licence
+# header). Their text is the library's, never the person's: library code pasted
+# into a session puts repetitive runs ("image, image, image, ...") in the index,
+# and those then match the library file itself. Only the own-words check skips
+# them; identity, personal-data and key checks still run on these files.
+_OWN_WORDS_SKIP = re.compile(r'(?:^|/)src/web/static/vendor/')
+
+
 def _own_words_findings(norm: str, content: str) -> list:
     """Runs of what the person typed into a session (src/shared/user_words.py).
-    Checked on every non-binary file: their words are private wherever they sit."""
-    if _BINARY_EXT.search(norm):
+    Checked on every non-binary file outside the vendored libraries: their words
+    are private wherever they sit."""
+    if _BINARY_EXT.search(norm) or _OWN_WORDS_SKIP.search(norm):
         return []
     try:
         from shared import user_words

@@ -28,10 +28,11 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 _DIR = Path(__file__).resolve().parent
-# Reload order: what a module imports comes before it.  The project add-on
+# Reload order: what a module imports comes before it (freeform_rules is
+# imported by handoff_rules and smart_termination, so it comes first).  The project add-on
 # loader is here too, so a change to it does not wait for an engine restart
 # (a scoping bug there would hold unrelated sessions to another project's checks).
-FILES = ("stop_plugins/__init__.py", "handoff_evidence.py", "handoff_rules.py", "smart_termination.py")
+FILES = ("stop_plugins/__init__.py", "freeform_rules.py", "handoff_evidence.py", "handoff_rules.py", "smart_termination.py")
 
 
 def _module_name(file: str) -> str:

@@ -430,6 +430,38 @@ def _no_machine_stop_add_ons(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_freeform(tmp_path_factory, monkeypatch):
+    """Freeform's three local files (the per-session switch, the observation log,
+    the summary-tab-use log) live in a sandbox, no real ``freeform_*`` config is
+    read, and neither environment name is set: every test starts with Freeform
+    off, exactly as a machine that never enabled it.  A test that wants it on
+    sets what it needs (``tests/_freeform_helpers.py``)."""
+    try:
+        from shared import freeform as _sw
+    except Exception:
+        yield
+        return
+    box = _box_path(tmp_path_factory)
+    os.makedirs(box, exist_ok=True)
+    monkeypatch.setattr(_sw, "STORE_PATH", box / "session_freeform.json")
+    monkeypatch.setattr(_sw, "OBSERVATION_PATH", box / "freeform_observation.jsonl")
+    monkeypatch.setattr(_sw, "TAB_USE_PATH", box / "summary_tab_use.jsonl")
+    monkeypatch.setattr(_sw, "_config", lambda: {})
+    monkeypatch.delenv(_sw.ENV_SESSION, raising=False)
+    monkeypatch.delenv(_sw.ENV_DISABLE, raising=False)
+    # The observation log writes once per (session, card): that memory is process-wide, so every
+    # test starts and ends with it empty, whatever ran before it in the same process.
+    try:
+        from engine import freeform_rules as _ffr
+        _ffr._observed.clear()
+    except Exception:
+        _ffr = None
+    yield
+    if _ffr is not None:
+        _ffr._observed.clear()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_compose_projects(request, tmp_path_factory, monkeypatch):
     global _compose_sandbox
     try:

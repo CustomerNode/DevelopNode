@@ -423,7 +423,13 @@ def is_pipeline_call(command: str, module: str) -> bool:
     # python -m features.pipeline.run_check …``, ``env X=1 …``, ``$env:X='…'; …``)
     # changes what the verified command does while the program records a
     # genuine passing run.
-    return _ALLOWED_PREFIX_RE.fullmatch(cmd[:idx]) is not None
+    prefix = cmd[:idx]
+    # The guide documents ``python -m features.pipeline.<cmd>`` (run from src) and the harness has always
+    # credited ``python -m pipeline.<cmd>`` (run from src/features).  Both run the same program, so a
+    # ``features.`` package prefix directly before ``pipeline.`` does not change the rule.
+    if prefix.endswith("features."):
+        prefix = prefix[: -len("features.")]
+    return _ALLOWED_PREFIX_RE.fullmatch(prefix) is not None
 
 
 def is_run_check_call(command: str) -> bool:

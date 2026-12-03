@@ -407,6 +407,14 @@ def api_new_session():
         perm = (data.get("permission_mode") or "").strip() or None
         if perm and perm not in ("plan", "default"):
             return jsonify({"error": "Invalid permission_mode (plan or default)"}), 400
+        # Optional, for experiment arms: set the NEW session's Freeform switch
+        # (captured once, fixed for its life).  Only a real boolean is accepted;
+        # absent means the configured default.  It never applies to a resume.
+        freeform = data.get("freeform") if "freeform" in data else None
+        if "freeform" in data and not isinstance(freeform, bool):
+            return jsonify({"error": "freeform must be true or false"}), 400
+        if freeform is not None and resume_id:
+            return jsonify({"error": "freeform applies to a new session only"}), 400
         if req_cwd:
             if resume_id:
                 return jsonify({"error": "cwd applies to a new session only"}), 400
@@ -494,12 +502,18 @@ def api_new_session():
         )
         if perm:
             start_kwargs["permission_mode"] = perm
+        if freeform is not None:
+            start_kwargs["freeform"] = freeform
         result = sm.start_session(**start_kwargs)
 
         if result.get("ok"):
-            return jsonify({"ok": True, "new_id": new_id, "applied": {
-                "cwd": proj_dir, "project": session_project,
-                "permission_mode": perm or "", "model": model or ""}})
+            applied = {"cwd": proj_dir, "project": session_project,
+                       "permission_mode": perm or "", "model": model or ""}
+            # What the engine captured; absent when it predates the field, so
+            # an arm that needs it is refused rather than assumed.
+            if isinstance(result.get("freeform"), bool):
+                applied["freeform"] = result["freeform"]
+            return jsonify({"ok": True, "new_id": new_id, "applied": applied})
         return jsonify({"error": result.get("error", "Failed to start session")}), 500
 
     except Exception as e:

@@ -473,6 +473,8 @@ def test_an_environment_prefix_before_the_program_is_not_a_producer():
     good = [
         f"{PY} -m pipeline.run_check C:/run unit",
         f"cd C:/repo && {PY} -m pipeline.run_check C:/run unit",
+        f"cd C:/repo/src && {PY} -m features.pipeline.run_check C:/run unit",
+        f"cd C:/repo/src && {PY} -m features.pipeline.attest C:/run 04-test.md",
         f'cd "C:/my repo" ; {PY} -m pipeline.run_check C:/run unit',
         f'& "C:/x y/python.exe" -m pipeline.run_check C:/run unit',
         f"Set-Location C:/repo; {PY} -m pipeline.attest C:/run 04-test.md",
@@ -487,6 +489,9 @@ def test_an_environment_prefix_before_the_program_is_not_a_producer():
         f"set X=1 && {PY} -m pipeline.run_check C:/run unit",
         f"echo hi && {PY} -m pipeline.run_check C:/run unit",
         f"true; {PY} -m pipeline.run_check C:/run unit",
+        f"{PY} -m xfeatures.pipeline.run_check C:/run unit",
+        f"PYTEST_ADDOPTS='-k test_one' {PY} -m features.pipeline.run_check C:/run unit",
+        f"{PY} -m features.pipeline.run_check C:/run unit; python forge.py",
     ]
     for cmd in good:
         assert is_pipeline_call(cmd, cmd.split("pipeline.")[1].split()[0]), cmd

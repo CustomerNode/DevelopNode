@@ -830,6 +830,12 @@ class DaemonClient:
         # remembered effort anyway, so dropping the key there is equivalent.
         if kwargs.get("effort_reset"):
             params["effort_reset"] = True
+        # Freeform (src/engine/freeform_rules.py): sent ONLY when the caller chose a
+        # value (an experiment arm).  An engine that predates it rejects the
+        # unknown key, and that rejection is returned as is, never retried
+        # without it: a run that asked for an arm must not silently run the other.
+        if kwargs.get("freeform") is not None:
+            params["freeform"] = bool(kwargs["freeform"])
         result = self._send_request("start_session", params)
         if params.get("effort_reset") and isinstance(result, dict) \
                 and not result.get("ok") \

@@ -62,7 +62,8 @@ from shared.paths import claude_home, claude_projects_dir, encode_cwd
 
 RECORDS = S.REPO / "data" / "experiments"
 WORK_ROOT = Path.home() / ".vibenode-experiments"
-SPEC_FIELDS_COMPARED = ("prompt_template", "model", "provenance")
+# "freeform" is the per-session Freeform switch (true / false); left out it is the engine's default.
+SPEC_FIELDS_COMPARED = ("prompt_template", "model", "provenance", "freeform")
 
 SPEC_HELP = """{
   "id": "pipeline-vs-normal",                       # kebab-case name of the experiment
@@ -240,6 +241,10 @@ def validate(spec: dict) -> list:
         if "{assignment}" not in str(variant_settings(spec, v)["prompt_template"]):
             p.append(f"variant {v.get('name')}: prompt_template must contain {{assignment}}, "
                      "so every contestant gets the same task")
+    for v in vs:
+        ff = variant_settings(spec, v)["freeform"]
+        if ff is not None and not isinstance(ff, bool):
+            p.append(f"variant {v.get('name')}: freeform must be true or false")
     differs = spec.get("differs") or []
     if not differs:
         p.append("differs: name the field(s) that intentionally differ between variants")
@@ -1000,7 +1005,8 @@ def _run(spec, exp, record, client, out, poll, settle, catalog, stop_quiet, watc
             t["executed_prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
             t["pre_files"] = sorted(_hash_tree(wd)) if wd.exists() else []
             r = S.Run(key=rid, name=f"{frozen['id']} · {v['name']} · trial {k}", prompt=prompt,
-                      model=model, cwd=str(wd.resolve()) if wd.exists() else "")
+                      model=model, cwd=str(wd.resolve()) if wd.exists() else "",
+                      freeform=eff["freeform"])
             rnd.append((t, r))
         iso = isolation_problems_now(exp)
         for t, _ in rnd:
@@ -1016,6 +1022,12 @@ def _run(spec, exp, record, client, out, poll, settle, catalog, stop_quiet, watc
             applied = r.applied or {}
             if r.status == S.LAUNCH_FAILED:
                 record["infrastructure"].append(f"{t['run_id']}: could not start the session: {r.error}")
+            elif r.status == "running" and r.freeform is not None and applied.get("freeform") is not r.freeform:
+                # The arm differs by the Freeform switch: a server or engine that did not
+                # confirm exactly that value would run the other arm in its place.
+                t["isolation_problems"].append("freeform: the server did not confirm the arm's Freeform setting "
+                                               "(restart the web server and the Session Engine to load it)")
+                r.status, r.ended_at, r.error = S.CANCELLED, time.time(), "not isolated"
             elif r.status == "running" and Path(applied.get("cwd") or "/nonexistent").resolve() != Path(r.cwd).resolve():
                 t["isolation_problems"].append("isolation: the web server did not confirm the session runs in "
                                                "the trial's copy (restart the web server to load the route)")

@@ -60,12 +60,12 @@ class FakeClient:
     def models(self):
         return self.catalog
 
-    def launch(self, name, prompt, model="", cwd="", permission_mode=""):
+    def launch(self, name, prompt, model="", cwd="", permission_mode="", freeform=None):
         lid = "launch-" + uuid.uuid4().hex[:8]
         pdir = self.project_dir / (Path(cwd).name if cwd else "active")
         pdir.mkdir(parents=True, exist_ok=True)
         self.launches.append({"name": name, "prompt": prompt, "model": model, "cwd": cwd,
-                              "permission_mode": permission_mode, "launch_id": lid})
+                              "permission_mode": permission_mode, "freeform": freeform, "launch_id": lid})
         real = self.behave(name=name, prompt=prompt, model=model, cwd=cwd, launch_id=lid, project_dir=pdir) or lid
         if real != lid:
             rp = pdir / "_remapped_sessions.json"
@@ -80,6 +80,10 @@ class FakeClient:
                 applied["permission_mode"] = ""
             if self.applied == "ignore_cwd":
                 applied["cwd"] = str(pdir)
+            # Freeform: echoed as the engine would, unless a test plays an engine that predates
+            # it ("ignore_freeform") or one that captured the other value ("flip_freeform").
+            if freeform is not None and self.applied != "ignore_freeform":
+                applied["freeform"] = (not freeform) if self.applied == "flip_freeform" else freeform
         return {"ok": True, "launch_id": lid, "project_dir": pdir, "applied": applied}
 
     def close(self, sid):

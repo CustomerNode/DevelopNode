@@ -291,6 +291,19 @@ def api_card_feedback_redo(rid):
         return jsonify({"ok": False, "error": str(e)}), 400
 
 
+@bp.route("/api/summary-tab-use", methods=["POST"])
+def api_summary_tab_use():
+    """One event, or ``{"events": [...]}``, from the card's Summary switch
+    (src/web/summary_tab_use.py): an impression, a tab opened, a Copy.  Only
+    enums, a boolean and short hashes are accepted, so no response text can be
+    sent.  Fire-and-forget for the page; a refused event is a 400."""
+    from web import summary_tab_use
+    try:
+        return jsonify(summary_tab_use.record(request.get_json(silent=True)))
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+
+
 @bp.route("/api/live/state/<session_id>")
 def api_live_state(session_id):
     """Lightweight endpoint returning just the session state + entry count.

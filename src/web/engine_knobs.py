@@ -126,6 +126,10 @@ KNOBS = [
      "Where the saved summary pictures are kept; default data/card_pictures. The tests point it at a temp folder."),
     ("VIBENODE_HANDOFF_SELF_CHECK", "Session Engine", "1",
      "Set to 0 to let Smart termination accept a summary the session never ran through the self-check (daemon/handoff_check.py). The test suite sets it to 0 for its made-up cards."),
+    ("VIBENODE_FREEFORM_DISABLE", "Session Engine", "",
+     "Set to 1 to retire Freeform (the optional fourth Summary tab) for every session at once: it stops being required, shape-checked, counted toward the word limits and logged, while the truth and hand-off rules keep applying to its text and a session already using it still receives its instructions. New sessions start without it. The same switch exists as freeform_emergency_disable in kanban_config.json."),
+    ("VIBENODE_FREEFORM_SESSION", "Session Engine", "",
+     "Set by the Session Engine in the environment of each CLI whose session captured Freeform ON, so the self-check and the settings-file hook agree with the stop. Not for manual use."),
     ("VIBENODE_SMART_TERMINATION_ENGINE", "Session Engine", "",
      "Set by the Session Engine in the environment of each CLI it starts with its own Smart termination check, so the settings-file copy (daemon/smart_termination_hook.py) stays out of the way. Not for manual use; the on/off switch is the Smart termination preference."),
     ("VIBENODE_ENGINE_AUTO_RESTART", "Session Engine", "1",
@@ -225,7 +229,7 @@ _INTERNAL = {"VIBENODE_PRESERVE_DAEMON", "VIBENODE_DAEMON_PATH_AUGMENTED",
              "VIBENODE_NO_BROWSER",
              "VIBENODE_HOST_FORBID_REAL_CLI", "VIBENODE_HOST_TEST_OWNER",
              # Engine → settings-hook handshake (src/engine/smart_termination_hook.py)
-             "VIBENODE_SMART_TERMINATION_ENGINE",
+             "VIBENODE_SMART_TERMINATION_ENGINE", "VIBENODE_FREEFORM_SESSION",
              # Publish gate → test run handshake (src/web/routes/test_api.py → tests/conftest.py):
              # who started the run and whether the A/B tests were reused
              "VIBENODE_TEST_SOURCE", "VIBENODE_TEST_AB_REUSED",

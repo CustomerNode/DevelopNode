@@ -142,11 +142,27 @@ def _transcript_shows_cards(path) -> bool:
         return False
 
 
+def _freeform() -> bool:
+    """Whether the CLI this hook runs in belongs to a session that captured
+    Freeform ON (the engine sets VIBENODE_FREEFORM_SESSION when it launches it)
+    and the emergency disable is off.  A CLI an older engine started has no
+    such variable, so this is False: the feature is inert there."""
+    try:
+        from shared import freeform as sw
+        return sw.session_env_on() and not sw.emergency_disabled()
+    except Exception:
+        return False
+
+
+def _instructions() -> str:
+    from engine import smart_termination as st
+    return st.instructions_for(_freeform()) if hasattr(st, "instructions_for") else st.INSTRUCTIONS
+
+
 def _note(on: bool) -> str:
     if not on:
         return TURNED_OFF
-    from engine import smart_termination as st
-    return TURNED_ON + st.INSTRUCTIONS
+    return TURNED_ON + _instructions()
 
 
 def _context(event: str, text: str) -> dict:
@@ -167,9 +183,8 @@ def _session_start(data: dict, on: bool):
         _save_state(sid, {"base": base, "told": on})
         return None if on == base else _context("SessionStart", _note(on))
     if on:
-        from engine import smart_termination as st
         _save_state(sid, {"base": False, "told": True})
-        return _context("SessionStart", st.INSTRUCTIONS)
+        return _context("SessionStart", _instructions())
     was_told = rec.get("told") is True
     _save_state(sid, {"base": False, "told": False})
     return _context("SessionStart", TURNED_OFF) if was_told else None
@@ -263,10 +278,11 @@ def handle(data: dict):
             facts.session_id = str(data.get("session_id") or "")
         except Exception:
             facts = None
+    extra = {"freeform": True} if _freeform() else {}
     reason = st.review(data.get("last_assistant_message"), continued=continued,
                        sendbacks=sendbacks, facts=facts,
                        background_in_flight=bool(data.get("background_tasks")),
-                       session_id=str(data.get("session_id") or ""))
+                       session_id=str(data.get("session_id") or ""), **extra)
     try:
         counter.write_text(str(sendbacks + 1 if reason else sendbacks))
     except Exception:

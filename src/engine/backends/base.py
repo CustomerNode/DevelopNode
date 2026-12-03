@@ -143,6 +143,10 @@ class SessionOptions:
     # None lets the turn end.  Backends without a turn-end hook ignore it.
     append_system_prompt: Optional[str] = None
     turn_end_callback: Optional[Callable] = None
+    # Freeform (src/engine/freeform_rules.py): this session captured the switch ON
+    # at launch.  The backend puts it in the CLI's environment so the
+    # self-check and the settings-file hook, which run inside the CLI, agree.
+    freeform: bool = False
 
     # Session Host (src/engine/session_host.py).  ``hosted``: run the CLI inside
     # its own host process so it outlives a Session Engine restart;

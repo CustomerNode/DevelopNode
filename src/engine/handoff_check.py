@@ -152,16 +152,46 @@ def facts_for(session_id: str, cwd: str = ""):
         return None
 
 
-def check(draft: str, facts=None, session_id: str = "") -> dict:
-    """{ok, words, limit, reason, table} for one draft."""
+def freeform_on() -> bool:
+    """Whether this CLI's session captured Freeform ON (the engine sets the
+    environment name when it launches the CLI).  Advisory: the stop re-judges
+    from the engine's own record, and the stamp never lets a bad card through."""
+    try:
+        from shared import freeform as sw
+        return sw.session_env_on()
+    except Exception:
+        return False
+
+
+def check(draft: str, facts=None, session_id: str = "", freeform=None) -> dict:
+    """{ok, words, limit, reason, table} for one draft.
+
+    ``freeform`` is the session's Freeform switch (default: this CLI's
+    environment).  With it on, the word count and table are of the card
+    WITHOUT freeform, which is shown as a "not counted" row."""
     from engine import handoff_rules as rules
     from engine import smart_termination as st
+    if freeform is None:
+        freeform = freeform_on()
     message = as_message(draft)
     card, _prose, err = rules.extract(message)
     have_card = isinstance(card, dict) and not err
-    words = rules.card_words(card) if have_card else None
-    table = rules.word_table(card) if have_card else []
-    reason = st.review(message, continued=False, sendbacks=0, facts=facts, self_check=False)
+    counted, ff_words = card, None
+    if have_card and freeform:
+        from engine import freeform_rules as ff
+        fs = ff.coerce_state(freeform, facts)
+        counted, ffv = ff.split(card, fs)
+        if isinstance(ffv, str):
+            ff_words = len(ffv.split())
+    words = rules.card_words(counted) if have_card else None
+    table = rules.word_table(counted) if have_card else []
+    if ff_words is not None:
+        table = [("freeform", ff_words, False, None)] + table
+    if freeform:
+        reason = st.review(message, continued=False, sendbacks=0, facts=facts, self_check=False,
+                           freeform=freeform)
+    else:
+        reason = st.review(message, continued=False, sendbacks=0, facts=facts, self_check=False)
     if have_card and facts is not None and getattr(facts, "started", True) is False:
         # No stamp without the skeleton: the stop refuses an unstamped card,
         # so a session cannot skip the step that sets the target lengths.
@@ -245,9 +275,11 @@ def suggested_type(facts) -> str:
     return "done"
 
 
-def skeleton(kind: str, facts=None) -> dict:
+def skeleton(kind: str, facts=None, freeform: bool = False) -> dict:
     """A card of ``kind`` with every required key, placeholders naming each
-    budget, and what history fixes filled in."""
+    budget, and what history fixes filled in.  With ``freeform`` (the session
+    captured it ON) the first key is "freeform", except on a working card, which
+    does not carry one."""
     from engine import handoff_rules as rules
     from engine import smart_termination as st
     # A split-view template ("form", "pairs") is a needs_you decision whose
@@ -336,6 +368,9 @@ def skeleton(kind: str, facts=None) -> dict:
         card["_open_choice"] = ("The user has not answered this earlier choice; ask it again with its buttons or "
                                 "carry it in back_to, then DELETE this key: "
                                 + _short(" ".join(str(open_choice.get(k, "")) for k in ("title", "ask")), 14))
+    if freeform and kind != "working":
+        from engine import freeform_rules as ff
+        card = ff.skeleton_with_freeform(card)
     return card
 
 
@@ -411,14 +446,17 @@ def _split_hint(kind: str) -> str:
     return ""
 
 
-def start_text(kind: str, facts=None, limit: int = 120) -> str:
+def start_text(kind: str, facts=None, limit: int = 120, freeform: bool = False) -> str:
     from engine import handoff_rules as rules
-    card = skeleton(kind, facts)
+    card = skeleton(kind, facts, freeform=freeform)
     pre = _PREAMBLE.format(limit=limit, command=_command(), banned=banned_text(),
                            target=int(limit * 0.8), target_headline=int(rules.MAX_HEADLINE_WORDS * 0.7),
                            target_answer=int(rules.MAX_ANSWER_WORDS * 0.75), target_line=int(rules.MAX_LINE_WORDS * 0.8),
                            max_headline=rules.MAX_HEADLINE_WORDS, max_answer=rules.MAX_ANSWER_WORDS,
                            max_line=rules.MAX_LINE_WORDS)
+    if freeform and kind != "working":
+        from engine import freeform_rules as ff
+        pre += ff.PREAMBLE_LINE
     return pre + project_guides(getattr(facts, "cwd", "") if facts else "") + _split_hint(kind) \
         + json.dumps(card, indent=1, ensure_ascii=False)
 
@@ -440,7 +478,28 @@ def project_guides(cwd: str) -> str:
     return "\n".join(parts) + "\n"
 
 
+def _freeform_for_skeleton() -> bool:
+    """On when this CLI's session captured Freeform and the emergency disable is off."""
+    try:
+        from shared import freeform as sw
+        return sw.session_env_on() and not sw.emergency_disabled()
+    except Exception:
+        return False
+
+
+def _safe_stdout() -> None:
+    """Printing a problem that quotes the card must never fail on a lone surrogate:
+    escape what the console cannot hold instead of raising."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(errors="backslashreplace")
+            except Exception:
+                pass
+
+
 def main(argv=None) -> int:
+    _safe_stdout()
     argv = list(sys.argv[1:] if argv is None else argv)
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if "--session" in argv:
@@ -453,7 +512,7 @@ def main(argv=None) -> int:
         facts = facts_for(sid, os.getcwd())
         kind = kind or suggested_type(facts)
         try:
-            print(start_text(kind, facts))
+            print(start_text(kind, facts, freeform=_freeform_for_skeleton()))
         except ValueError as e:
             print(str(e))
             return 2

@@ -47,6 +47,10 @@ HARD_CEILING = 5
 # The last-message card: the schema, the types and the banned-phrase rules live in
 # src/engine/handoff_rules.py; this module adds the guards around them.
 from engine import handoff_rules as _rules
+# Freeform, a fourth optional tab with its own rules (src/engine/freeform_rules.py).
+# The card's other fields are reviewed with the key removed, so nothing below
+# changes for them; with a session's switch off none of it runs.
+from engine import freeform_rules as _ff
 
 # Zoom lines are capped in characters, not words, so they fit.  Lines of 74-85 characters wrapped to
 # three lines on a phone; 40 fits one line on desktop and most phones and
@@ -187,6 +191,13 @@ INSTRUCTIONS = _rules.INSTRUCTIONS + (
     "changed after its last check, is sent back whatever else is right about it.\n").replace("{split_instructions}", _rules.split_instructions())
 
 
+def instructions_for(freeform: bool = False) -> str:
+    """The launch instructions for a session whose Freeform switch was
+    captured ``freeform``: ``INSTRUCTIONS`` itself when off (byte for byte),
+    with the Freeform block inserted before the schema example when on."""
+    return _ff.instructions_for(INSTRUCTIONS, True) if freeform else INSTRUCTIONS
+
+
 # ── The check is not optional ─────────────────────────────────────────────
 # Some models skip the self-check unless it is enforced.  So the check leaves a stamp for every
 # card it passed, named by the card's own content, and the stop refuses a card
@@ -206,7 +217,14 @@ def card_digest(card: dict) -> str:
     key order in the message do not matter but a changed word does."""
     import hashlib
     raw = json.dumps(card, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+    try:
+        data = raw.encode("utf-8")
+    except UnicodeEncodeError:
+        # A lone surrogate (a JSON escape such as \ud800 in a text field) cannot be encoded as
+        # UTF-8.  Only then is the ASCII-escaped form used, so no card that digested before
+        # changes its name, and the self-check and the stop still name every card the same way.
+        data = json.dumps(card, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(data).hexdigest()[:32]
 
 
 def stamp_dir() -> "Path":
@@ -380,6 +398,20 @@ _ERROR_STOP = re.compile(
 )
 
 
+# The value of a "freeform" key in the card's JSON text.  Freeform is the card's FIRST key, so its
+# opening words fall inside the window the error-stop test reads; they are taken out first, so
+# text the session wrote can neither switch the review off (a limit message inside freeform)
+# nor be mistaken for the stop it is not.  A message with no "freeform" is untouched.
+_FREEFORM_VALUE = re.compile(r'"freeform"\s*:\s*"(?:[^"\\]|\\.)*"?')
+
+
+def _error_stop(text: str) -> bool:
+    """Whether the message is an API-error or usage-limit stop (``_ERROR_STOP``)."""
+    if '"freeform"' in text:
+        text = _FREEFORM_VALUE.sub('"freeform": ""', text)
+    return bool(_ERROR_STOP.search(text[:400]))
+
+
 def unexplained_labels(text: str) -> list:
     return sorted({m.group(0).strip() for m in _LABEL.finditer(_norm(text))})
 
@@ -411,13 +443,40 @@ _FORMAT_HELP = (
 
 def review(message: str, *, continued: bool, sendbacks: int,
            background_in_flight: bool = False, facts=None,
-           self_check: bool = True, session_id: str = "") -> Optional[str]:
+           self_check: bool = True, session_id: str = "", freeform=None) -> Optional[str]:
     """``_review``, then, when the summary passes, a copy of every picture it
     shows (``src/shared/card_pictures.py``): sessions delete or move their
-    screenshots after the summary, and it must still draw them."""
+    screenshots after the summary, and it must still draw them.
+
+    ``freeform`` is the session's captured Freeform switch (a bool; None or
+    False is off).  When the stop runs for real (``self_check``) and the
+    session is on, the freeform text is also logged for the unfinished-work
+    observation, after the verdict is decided and without changing it."""
     reason = _review(message, continued=continued, sendbacks=sendbacks,
                      background_in_flight=background_in_flight, facts=facts,
-                     self_check=self_check, session_id=session_id)
+                     self_check=self_check, session_id=session_id, freeform=freeform)
+    if reason and message:
+        # A session judged OFF whose card still has the key: say why it is refused.
+        try:
+            full, _p, ferr = _rules.extract(_norm(message).strip())
+            note = _ff.stray_key_notice(full, _ff.coerce_state(freeform, facts) if freeform else _ff.OFF)
+            if note and not ferr:
+                reason = reason + "\n\n" + note
+        except Exception:  # noqa: BLE001 - a hint never changes the verdict
+            pass
+    if self_check and message:
+        try:
+            fs = _ff.coerce_state(freeform, facts) if freeform else _ff.OFF
+            full, _p, ferr = _rules.extract(_norm(message).strip())
+            if full and not ferr:
+                if fs.on:
+                    _ff.observe(full, fs, facts, session_id)
+                elif not fs.active and isinstance(full.get("freeform"), str):
+                    # A session judged OFF whose card carries the text anyway: its unfinished
+                    # work is observed too (the verdict is not changed).
+                    _ff.observe(full, _ff.State(on=True), facts, session_id)
+        except Exception:  # noqa: BLE001 - observation never changes a verdict
+            pass
     if reason is None and message:
         try:
             card, _prose, err = _rules.extract(_norm(message).strip())
@@ -431,7 +490,7 @@ def review(message: str, *, continued: bool, sendbacks: int,
 
 def _review(message: str, *, continued: bool, sendbacks: int,
             background_in_flight: bool = False, facts=None,
-            self_check: bool = True, session_id: str = "") -> Optional[str]:
+            self_check: bool = True, session_id: str = "", freeform=None) -> Optional[str]:
     """The reason to send the session back, or None to let the turn end.
 
     The final message must end with the approved ```handoff card
@@ -445,15 +504,22 @@ def _review(message: str, *, continued: bool, sendbacks: int,
     if message is None or sendbacks >= HARD_CEILING:
         return None
     text = _norm(message).strip()
-    if not text or _ERROR_STOP.search(text[:400]):
+    if not text or _error_stop(text):
         return None
     card, prose, err = _rules.extract(text)
     if facts is not None and background_in_flight:
         facts.background_live = True   # the CLI itself says work is out
-    unchecked = unchecked_problems(card, err, session_id) if self_check else []
+    # The whole card (stamp, project add-ons); everything else below sees it
+    # without freeform, so no existing rule is told about the key.
+    full_card = card
+    fs = _ff.coerce_state(freeform, facts) if freeform else _ff.OFF
+    ff_value = _ff.ABSENT
+    if fs.active and isinstance(card, dict):
+        card, ff_value = _ff.split(card, fs)
+    unchecked = unchecked_problems(full_card, err, session_id) if self_check else []
     # A project's own add-ons (src/engine/stop_plugins): never polish, so they
     # keep sending back past MAX_SENDBACKS too, up to HARD_CEILING.
-    addons = addon_problems(card, text, facts) if not err else []
+    addons = addon_problems(full_card, text, facts) if not err else []
     if sendbacks >= MAX_SENDBACKS:
         # The polish rules have had their two tries; only a summary the user
         # cannot use at all goes back again.
@@ -461,8 +527,10 @@ def _review(message: str, *, continued: bool, sendbacks: int,
         # keeps going back too: let through, it reads as verified.
         # The three tabs keep going back too: otherwise a session that cuts its
         # card for "too long" can shrink Plain words below Short and get through.
-        bad = (unusable_problems(card, err) + tab_problems(card, err)
-               + unproven_claims(card, facts) + false_working(card, facts) + unchecked + addons)
+        bad = (unusable_problems(card, err) + tab_problems(full_card, err, freeform=fs, facts=facts)
+               + unproven_claims(card, facts) + false_working(card, facts)
+               + _ff.unproven_claims(card, ff_value, facts, fs)
+               + _ff.stray_unproven_claims(card, facts, fs) + unchecked + addons)
         if not bad:
             return None
         return ("Smart termination: this summary cannot be used as it stands, so it was sent back "
@@ -470,7 +538,7 @@ def _review(message: str, *, continued: bool, sendbacks: int,
                 + "\n".join("- " + b for b in bad)
                 + "\n\nRewrite only your final message: the ```handoff card alone.")
     outside = (not err) and bool(prose.strip())
-    reason = _rules.review(text, facts)
+    reason = _rules.review(text, facts, freeform=fs) if fs.active else _rules.review(text, facts)
     if outside:
         # Report the text outside the card AND every fault in the card in the
         # same pass, so no send-back is spent on one layer alone.
@@ -478,10 +546,12 @@ def _review(message: str, *, continued: bool, sendbacks: int,
                   + ("\n\n" + reason.split("\n\n", 1)[1] if reason and "\n\n" in reason else ""))
     zoom = zoom_problems(card) if not err else []
     expl = (explained_problems(card) + depth_problems(card)) if not err else []
-    if not zoom and not expl and not unchecked and not addons:
+    ffp = _ff.freeform_problems(card, ff_value, fs, facts) if not err else []
+    if not zoom and not expl and not ffp and not unchecked and not addons:
         return reason
     note = "\n\n".join(([("Zoom levels:\n" + "\n".join("- " + z for z in zoom))] if zoom else [])
                        + (["Short / Plain words / Full:\n" + "\n".join("- " + x for x in expl)] if expl else [])
+                       + (["Freeform:\n" + "\n".join("- " + x for x in ffp)] if ffp else [])
                        + (["This project's own checks:\n" + "\n".join("- " + a for a in addons)] if addons else [])
                        + (["Self-check:\n" + "\n".join("- " + u for u in unchecked)] if unchecked else []))
     if reason:
@@ -582,28 +652,42 @@ def false_working(card, facts) -> list:
         return []
 
 
-def released_faults(message: str, sendbacks: int, facts=None) -> list:
+def released_faults(message: str, sendbacks: int, facts=None, freeform=None) -> list:
     """When the summary is let through at HARD_CEILING still unusable or
     still claiming what it did not prove, the faults it carries, so the
     engine can say so on screen; [] otherwise."""
     if message is None or sendbacks < HARD_CEILING:
         return []
     text = _norm(message).strip()
-    if not text or _ERROR_STOP.search(text[:400]):
+    if not text or _error_stop(text):
         return []
     card, _prose, err = _rules.extract(text)
-    return (unusable_problems(card, err) + tab_problems(card, err)
+    full_card = card
+    fs = _ff.coerce_state(freeform, facts) if freeform else _ff.OFF
+    ff_value = _ff.ABSENT
+    if fs.active and isinstance(card, dict):
+        card, ff_value = _ff.split(card, fs)
+    return (unusable_problems(card, err) + tab_problems(full_card, err, freeform=fs, facts=facts)
             + unproven_claims(card, facts) + false_working(card, facts)
-            + unchecked_problems(card, err))
+            + _ff.unproven_claims(card, ff_value, facts, fs)
+            + _ff.stray_unproven_claims(card, facts, fs)
+            + unchecked_problems(full_card, err))
 
 
-def tab_problems(card, err=None) -> list:
-    """Short / Plain words / Full: a tab that is missing, too thin, or a Plain
-    words that says less than Short leaves a tab the user cannot use, so these
-    keep going back past MAX_SENDBACKS, up to HARD_CEILING."""
+def tab_problems(card, err=None, freeform=None, facts=None) -> list:
+    """Short / Plain words / Full (and Freeform, when the session has it): a tab
+    that is missing, too thin, or a Plain words that says less than Short leaves
+    a tab the user cannot use, so these keep going back past MAX_SENDBACKS, up
+    to HARD_CEILING.  ``card`` is the whole card; the three tabs are judged on
+    it without the freeform key, and freeform only on whether it exists and
+    holds text."""
     if err or not isinstance(card, dict):
         return []
-    return explained_problems(card) + depth_problems(card)
+    fs = _ff.coerce_state(freeform) if freeform else _ff.OFF
+    if not fs.active:
+        return explained_problems(card) + depth_problems(card)
+    rest, value = _ff.split(card, fs)
+    return explained_problems(rest) + depth_problems(rest) + _ff.freeform_problems(rest, value, fs, facts)
 
 
 # Big picture / this task / just now: three lines under the title.  Every card

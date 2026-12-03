@@ -124,6 +124,19 @@ def test_the_publish_scan_reports_them(world, monkeypatch):
     assert any(f["type"] == "Your Own Words" for f in out)
 
 
+def test_vendored_libraries_skip_only_the_own_words_check(world, monkeypatch):
+    from web import git_scanner
+    base, index, repo = world
+    _transcript(base / "proj-a" / "s1.jsonl", TYPED)
+    known = _known(base, index, repo)
+    monkeypatch.setattr(uw, "findings", lambda content, _k=None: _orig_findings(content, known))
+    lib = "src/web/static/vendor/lib/lib.module.js"
+    assert not any(f["type"] == "Your Own Words" for f in git_scanner.scan_text(lib, "// " + TYPED + "\n"))
+    key = "const k = 'AKIA" + "ABCDEFGHIJKLMNOP';\n"
+    assert git_scanner.scan_text(lib, key) == git_scanner.scan_text("src/web/static/js/x.js", key)
+    assert git_scanner.scan_text("src/web/static/js/vendor-ish.js", "// " + TYPED + "\n")
+
+
 def test_the_index_file_is_never_published():
     from pathlib import Path
     root = Path(uw.__file__).resolve().parents[2]
@@ -141,3 +154,35 @@ def test_a_tapped_summary_button_is_not_typed_words(world):
     _transcript(f, [{"type": "text", "text": card}], kind="assistant")
     _transcript(f, "Build the striped awning with a folding frame.")
     assert not uw.findings("striped awning with a folding frame", _known(base, index, repo))
+
+
+def test_pasted_code_and_data_are_not_typed_words(world):
+    base, index, repo = world
+    hex_table = "const t = [ 'e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7' ]"
+    repeated = "images = [ pic, pic, pic, pic, pic, pic ]"
+    codes = "ab cd ef gh ij kl mn op"
+    pasted = "\n".join(["have a look at this", "e1, e2, e3, e4, e5, e6, e7",
+                        "pic, pic, pic, pic, pic, pic", codes])
+    _transcript(base / "proj-a" / "s1.jsonl", pasted, TYPED)
+    known = _known(base, index, repo)
+    for text in (hex_table, repeated, codes):
+        assert _orig_findings(text + "\n", known) == []
+    assert _orig_findings("// " + TYPED + "\n", known)
+
+
+def test_prose_with_one_version_number_stays_guarded(world):
+    base, index, repo = world
+    said = "the v2 banner on the porch lamp keeps flickering again"
+    _transcript(base / "proj-a" / "s1.jsonl", said)
+    assert _orig_findings(said + "\n", _known(base, index, repo))
+
+
+def test_code_shaped_runs_already_indexed_stop_matching(world, monkeypatch):
+    base, index, repo = world
+    index.parent.mkdir(parents=True, exist_ok=True)
+    old = "pic pic pic pic pic pic"
+    index.write_text(json.dumps({"version": uw._VERSION, "files": {}, "runs": [old, " ".join(TYPED.split()[:6])],
+                                 "app": []}), encoding="utf-8")
+    monkeypatch.setitem(uw._cache, "mtime", None)
+    runs = uw.known_runs(index=index, refresh_now=False)
+    assert old not in runs and " ".join(TYPED.split()[:6]) in runs

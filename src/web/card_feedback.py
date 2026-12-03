@@ -49,7 +49,7 @@ def _fit(rec: dict) -> str:
         c = rec.get(key)
         if isinstance(c, dict):
             c = dict(c)
-            for big in ("deliverable", "full_answer", "explained"):
+            for big in ("deliverable", "full_answer", "explained", "freeform"):
                 if big in c:
                     c[big] = "(trimmed: too long to keep)"
             rec[key] = c

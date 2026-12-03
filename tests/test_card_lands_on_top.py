@@ -145,11 +145,12 @@ def _open_with_reply(browser):
 @pytest.mark.slow
 def test_a_card_arriving_live_lands_with_its_top_at_the_top(browser):
     """When the answer card arrives, the top of the card goes to the top of
-    the screen. Auto scroll is off (the default); the card arrives live while
-    the reader watches the bottom."""
+    the screen. Auto scroll is on (the default): following never drags a
+    landed card down to its last line; the card arrives live while the reader
+    watches the bottom."""
     app, sid, cwd = _open_with_reply(browser)
     try:
-        assert app.eval("() => ThreadScroll.isLiveScroll()") is False
+        assert app.eval("() => ThreadScroll.isLiveScroll()") is True
         app.push("session_entry", {"session_id": sid, "index": 9,
                                    "entry": {"kind": "asst", "text": _tall_card()}})
         app.page.wait_for_function("!!document.querySelector('#live-log .lm')", timeout=5000)

@@ -193,9 +193,39 @@
       _driving = false;
       _maybeSettle();
     }, DRIVE_DECAY_MS);
-    // If we already know we're off the bottom, drop out immediately rather than
-    // waiting for the observer to fire.
-    if (!_atBottom && _state !== READING) _setState(READING, 'user-scroll');
+    // A touch or a wheel tick is not a pause by itself: a tap while a reply
+    // streams lands a frame after the content grew and before the follow
+    // caught up, and used to read as "scrolled away". Only moving the view UP
+    // pauses (_onScrollDirection).
+  }
+
+  /**
+   * The reader's scroll direction decides the pause, nothing else:
+   *   moved UP while driving        → READING (paused while you read)
+   *   moved DOWN to the bottom      → FOLLOW at once, even mid-stream
+   * Waiting for a quiet moment at the bottom (the settle) never came while a
+   * reply streamed, so a paused thread stayed paused: auto scroll looked off.
+   */
+  var _prevTop = 0;
+  var _selfTop = null;     // the scrollTop this module itself last set
+  function _markSelf() { _selfTop = _logEl ? _logEl.scrollTop : null; }
+  function _onScrollDirection() {
+    if (!_logEl) return;
+    var top = _logEl.scrollTop;
+    var delta = top - _prevTop;
+    _prevTop = top;
+    // The view sits exactly where this module put it: a follow or a card
+    // landing, not the reader. (A timer would swallow real scrolls mid-stream,
+    // where the follow runs many times a second.)
+    if (_selfTop != null && Math.abs(top - _selfTop) <= 1) { _selfTop = null; return; }
+    _selfTop = null;
+    if (!_driving) return;                       // our own scrolls carry no intent
+    if (delta < -2 && _state !== READING) { _setState(READING, 'user-scroll-up'); return; }
+    if (delta > 0 && _state === READING &&
+        _logEl.scrollHeight - top - _logEl.clientHeight <= BOTTOM_SLOP) {
+      _setState(FOLLOW, 'user-scrolled-to-bottom');
+      if (_liveScroll) _follow();
+    }
   }
 
   function _maybeSettle() {
@@ -257,24 +287,33 @@
   // button still announces what lands below.
   //
   // Two levels:
-  //   DEFAULT   System → Preferences. Per device (localStorage 'liveScroll').
-  //             Every session starts with it.
+  //   DEFAULT   System → Preferences. Per device (localStorage 'liveScroll'),
+  //             ON unless set to 'off'. Every session starts with it.
   //   SESSION   the Auto switch on the jump pill and the ••• menu item. Changes
-  //             only the session on screen, for as long as this tab is open
-  //             (sessionStorage, so a reload keeps it).
+  //             only the session on screen, kept on this device
+  //             (localStorage, so a closed tab or an evicted phone tab keeps it;
+  //             per-tab storage silently fell back to the default).
   // Changing the default clears the session overrides: "default off" means off.
+  // Nothing but the person's own tap ever changes either value.
   var LIVE_SCROLL_KEY = 'liveScroll';
   var LIVE_SCROLL_SESSIONS_KEY = 'liveScrollSessions';
 
   function _readDefault() {
-    try { return localStorage.getItem(LIVE_SCROLL_KEY) === 'on'; } catch (e) { return false; }
+    try { return localStorage.getItem(LIVE_SCROLL_KEY) !== 'off'; } catch (e) { return true; }
   }
   function _readOverrides() {
-    try { return JSON.parse(sessionStorage.getItem(LIVE_SCROLL_SESSIONS_KEY) || '{}') || {}; }
-    catch (e) { return {}; }
+    var o = {};
+    // Older builds kept the per-session choices per tab: carry them over once.
+    try { o = JSON.parse(sessionStorage.getItem(LIVE_SCROLL_SESSIONS_KEY) || '{}') || {}; } catch (e) { o = {}; }
+    try {
+      var kept = JSON.parse(localStorage.getItem(LIVE_SCROLL_SESSIONS_KEY) || '{}') || {};
+      for (var k in kept) if (Object.prototype.hasOwnProperty.call(kept, k)) o[k] = kept[k];
+    } catch (e) { /* unreadable: start clean */ }
+    return o;
   }
   function _writeOverrides(o) {
-    try { sessionStorage.setItem(LIVE_SCROLL_SESSIONS_KEY, JSON.stringify(o)); } catch (e) { /* in-memory */ }
+    try { localStorage.setItem(LIVE_SCROLL_SESSIONS_KEY, JSON.stringify(o)); } catch (e) { /* in-memory */ }
+    try { sessionStorage.removeItem(LIVE_SCROLL_SESSIONS_KEY); } catch (e) { /* none */ }
   }
 
   var _liveDefault = _readDefault();
@@ -313,8 +352,7 @@
   function setDefaultLiveScroll(on) {
     _liveDefault = !!on;
     try {
-      if (_liveDefault) localStorage.setItem(LIVE_SCROLL_KEY, 'on');
-      else localStorage.removeItem(LIVE_SCROLL_KEY);
+      localStorage.setItem(LIVE_SCROLL_KEY, _liveDefault ? 'on' : 'off');
     } catch (e) { /* private mode: in-memory only */ }
     _liveOverrides = {};
     _writeOverrides(_liveOverrides);
@@ -331,6 +369,7 @@
     if (!_logEl) return;
     if (typeof window._autoScrollLiveLog === 'function') window._autoScrollLiveLog(_logEl);
     else _logEl.scrollTop = _logEl.scrollHeight;
+    _markSelf();
     if (_tailInView()) _clearNew();
     _renderPill();
   }
@@ -374,10 +413,9 @@
       return;
     }
 
-    // Scrolled off the bottom. Only a USER-driven scroll demotes us to READING;
-    // a programmatic top-align must not. This is the replacement for the old
-    // 150ms `_autoScrollTopAlignTs` blind spot.
-    if (_driving && _state !== READING) _setState(READING, 'user-scroll-away');
+    // Off the bottom. Being here is not a pause: content growing under a
+    // resting finger puts the tail out of view too. Only a user scroll UP
+    // demotes to READING (_onScrollDirection); a programmatic top-align never.
     _renderPill();
   }
 
@@ -465,6 +503,7 @@
       var t = _finalBoxScrollTop();
       if (t == null) return;
       _logEl.scrollTop = t;
+      _markSelf();
       // No longer at the bottom: holdBottom() (composer redraw on the turn's
       // end) must not pull the view back down before the observer says so.
       if (!_tailInView()) _atBottom = false;
@@ -649,6 +688,9 @@
       el.setAttribute('aria-label', t);
       el.title = t;
     }
+    var sub = _menuEl && _menuEl.querySelector ? _menuEl.querySelector('[data-act="auto"] small') : null;
+    if (sub) sub.textContent = (_liveScroll && _state === READING)
+      ? 'This session · paused while you read' : 'This session';
   }
 
   var _ARROW_SVG =
@@ -721,15 +763,22 @@
     var mode = act === 'working' ? 'working'
              : act === 'waiting' ? 'waiting'
              : fresh ? 'done' : 'quiet';
-    if (mode !== _pillKey) {      // don't churn the DOM on every streamed chunk
-      _pillKey = mode;
+    // Auto scroll is on but holding still because the reader scrolled up:
+    // say so on the button, so following never stops without a visible sign.
+    var paused = _liveScroll && _state === READING;
+    var key = mode + (paused ? ':paused' : '');
+    if (key !== _pillKey) {      // don't churn the DOM on every streamed chunk
+      _pillKey = key;
       var m = _MODES[mode];
+      var tip = paused ? 'Auto scroll paused while you read. Scroll to the bottom or tap to resume'
+                       : m[2];
       _pillEl.innerHTML = _ARROW_SVG +
         (m[0] ? '<span>' + m[0] + '</span>' : '') +
-        (mode === 'working' ? '<span class="vn-jump-dots"><i></i><i></i><i></i></span>' : '');
-      _pillEl.className = 'vn-jump-pill' + (m[1] ? ' ' + m[1] : '');
-      _pillEl.setAttribute('aria-label', m[2]);
-      _pillEl.title = m[2];
+        (mode === 'working' ? '<span class="vn-jump-dots"><i></i><i></i><i></i></span>' : '') +
+        (paused ? '<span class="vn-jump-paused">Auto paused</span>' : '');
+      _pillEl.className = 'vn-jump-pill' + (m[1] ? ' ' + m[1] : '') + (paused ? ' is-paused' : '');
+      _pillEl.setAttribute('aria-label', tip);
+      _pillEl.title = tip;
     }
     _renderAuto();
     _pillWrap.classList.add('visible');
@@ -806,6 +855,10 @@
     // Position-only listener: drains the deferred-collapse queue. Never used
     // to decide intent.
     _on(_logEl, 'scroll', _onScrollPassive, { passive: true });
+    // Direction of a user scroll: the one input that pauses or resumes.
+    _prevTop = _logEl.scrollTop || 0;
+    _selfTop = null;
+    _on(_logEl, 'scroll', _onScrollDirection, { passive: true });
   }
 
   function detach() {
@@ -921,6 +974,7 @@
   function scrollToBottom() {
     if (!_logEl) return;
     _logEl.scrollTop = _logEl.scrollHeight;
+    _markSelf();
     _atBottom = true;
     _clearNew();
     _renderPill();

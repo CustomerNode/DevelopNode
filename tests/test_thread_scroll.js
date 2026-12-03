@@ -141,7 +141,7 @@ global.requestAnimationFrame = (f) => { _rafQueue.push(f); return _rafQueue.leng
 global.cancelAnimationFrame = () => {};
 // live-panel.js normally declares this; thread-scroll.js owns its value.
 global.liveAutoScroll = true;
-const _ls = {};
+const _ls = { liveScroll: 'off' };   // most cases pin Auto off; the default itself is tested below
 global.localStorage = { getItem: (k) => (k in _ls ? _ls[k] : null), setItem: (k, v) => { _ls[k] = String(v); }, removeItem: (k) => { delete _ls[k]; } };
 const _ss = {};
 global.sessionStorage = { getItem: (k) => (k in _ss ? _ss[k] : null), setItem: (k, v) => { _ss[k] = String(v); }, removeItem: (k) => { delete _ss[k]; } };
@@ -167,6 +167,16 @@ function setup() {
   flushMutations();
   fireIO(true);            // start caught up
   return log;
+}
+
+/** A real upward scroll by the reader: input event, then the view moves up. */
+function scrollUp(kind) {
+  log.scrollTop = 400;
+  log.dispatch('scroll', {});            // where the view was
+  log.dispatch(kind || 'wheel', {});     // the reader is driving
+  log.scrollTop = 100;
+  log.dispatch('scroll', {});            // ...and it moved UP
+  fireIO(false);
 }
 
 function msg(topPx, bottomPx) {
@@ -204,10 +214,12 @@ test('PROGRAMMATIC scroll off the bottom does NOT drop out of LIVE', () => {
   assert.strictEqual(global.liveAutoScroll, true);
 });
 
-test('user scroll off the bottom drops to READING and disables auto-scroll', () => {
+test('a user scroll UP drops to READING and disables auto-scroll', () => {
   setup();
-  log.dispatch('wheel', {});           // real input event => user is driving
+  log.dispatch('wheel', {});           // an input event alone is not a pause
   fireIO(false);
+  assert.strictEqual(TS.state(), 'LIVE', 'no movement up, no pause');
+  scrollUp();                          // the view actually moved up under the reader
   assert.strictEqual(TS.state(), 'READING');
   assert.strictEqual(TS.mayAutoScroll(), false);
   assert.strictEqual(global.liveAutoScroll, false, 'legacy global must mirror READING');
@@ -215,8 +227,7 @@ test('user scroll off the bottom drops to READING and disables auto-scroll', () 
 
 test('touchmove counts as driving (mobile path)', () => {
   setup();
-  log.dispatch('touchmove', {});
-  fireIO(false);
+  scrollUp('touchmove');
   assert.strictEqual(TS.state(), 'READING');
 });
 
@@ -235,8 +246,7 @@ test('expanding a message drops to READING', () => {
 
 test('returning to the bottom restores FOLLOW, not LIVE (after settle)', async () => {
   setup();
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   assert.strictEqual(TS.state(), 'READING');
 
   fireIO(true);                        // back at the bottom
@@ -249,8 +259,7 @@ test('returning to the bottom restores FOLLOW, not LIVE (after settle)', async (
 
 test('a flick that overshoots the bottom does not promote mid-flick', async () => {
   setup();
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   fireIO(true);                        // momentum carries through the bottom
   await sleep(60);
   log.dispatch('touchmove', {});       // still moving
@@ -261,8 +270,7 @@ test('a flick that overshoots the bottom does not promote mid-flick', async () =
 
 test('send restores full LIVE from READING and jumps to bottom', () => {
   setup();
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   assert.strictEqual(TS.state(), 'READING');
   log.scrollTop = 0;
   log.scrollHeight = 4000;
@@ -273,8 +281,7 @@ test('send restores full LIVE from READING and jumps to bottom', () => {
 
 test('catchUp (jump pill) restores full LIVE', () => {
   setup();
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   TS.catchUp();
   assert.strictEqual(TS.state(), 'LIVE');
   assert.strictEqual(TS.mayAutoCollapse(), true);
@@ -328,8 +335,7 @@ test('a message JUST off screen is kept alive (scroll-back-up is lossless)', () 
 
 test('FOLLOW never collapses, even off screen', async () => {
   setup();
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   fireIO(true);
   await sleep(450);
   assert.strictEqual(TS.state(), 'FOLLOW');
@@ -342,8 +348,7 @@ test('FOLLOW never collapses, even off screen', async () => {
 
 test('queued collapses flush on re-entering LIVE', async () => {
   setup();
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   const a = msg(-2000, -1700);
   const b = msg(-1600, -1300);
   let n = 0;
@@ -396,8 +401,7 @@ test('detach tears down observers and listeners', () => {
 
 test('attach resets state — READING must not leak across sessions', () => {
   setup();
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   assert.strictEqual(TS.state(), 'READING');
   setup();                             // simulate switching sessions
   assert.strictEqual(TS.state(), 'LIVE');
@@ -482,8 +486,7 @@ test('streaming growth below the fold lights the button; scrolling to it clears'
 
 test('quiet arrow shows when scrolled up with nothing new', () => {
   setup();
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   assert.ok(pillWrap().classList.contains('visible'));
   assert.ok(!pill().classList.contains('is-done'));
 });
@@ -516,8 +519,8 @@ test('the button lands on the TOP of the final message; a second tap goes to the
   log.scrollTop = 0; log.scrollHeight = 3000; log.clientHeight = 500;
   msg(100, 400);
   msg(1200, 2900);                    // final message: top 1200px down the log
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
+  log.scrollTop = 0;                  // the fake does not reflow: measure from the top
   TS.catchUp();
   assert.strictEqual(log.scrollTop, 1192, 'top of final box (minus 8px pad), not the bottom');
   assert.strictEqual(TS.hasNew(), false);
@@ -532,8 +535,7 @@ test('a short final message clamps to the bottom', () => {
   setup();
   log.scrollTop = 0; log.scrollHeight = 1000; log.clientHeight = 500;
   msg(900, 960);                      // top would need 892, max is 500
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   TS.catchUp();
   assert.strictEqual(log.scrollTop, 500);
 });
@@ -556,8 +558,7 @@ test('while the session works the button says "Working", even with nothing new',
   global.liveSessionId = 'sess-1';
   global.sessionKinds = { 'sess-1': 'working' };
   try {
-    log.dispatch('wheel', {});
-    fireIO(false);
+    scrollUp();
     assert.ok(pill().classList.contains('is-working'));
     assert.ok(/Working/.test(pill().innerHTML));
     // the turn finishes with output the reader has not seen -> "Done"
@@ -584,8 +585,7 @@ test('a session waiting on its own work says "Working", never a green "Done"', (
   let drawn = 'waiting';                        // ...but its summary says it is still working
   global.SessionVerb = { display: () => drawn };
   try {
-    log.dispatch('wheel', {});
-    fireIO(false);
+    scrollUp();
     tailBelowFold();
     msg(600, 900);
     TS.refresh();
@@ -604,7 +604,7 @@ test('a session waiting on its own work says "Working", never a green "Done"', (
 
 // ── Live scroll preference ───────────────────────────────
 
-test('live scroll is OFF by default (static)', () => {
+test('with the default set off, live scroll is off (static)', () => {
   setup();
   assert.strictEqual(TS.isLiveScroll(), false);
 });
@@ -629,20 +629,20 @@ test('the DEFAULT (Preferences) persists per device and every session starts wit
     TS.attach(log, 'sess-other');
     assert.strictEqual(TS.isLiveScroll(), true, 'a new session starts with the default');
   } finally { TS.setDefaultLiveScroll(false); }
-  assert.strictEqual(global.localStorage.getItem('liveScroll'), null);
+  assert.strictEqual(global.localStorage.getItem('liveScroll'), 'off', 'off is stored, never inferred');
 });
 
 test('the pill switch changes ONLY the session on screen, never the default', () => {
   setup();                                 // sess-1, default off
   TS.setLiveScroll(true);
   assert.strictEqual(TS.getDefaultLiveScroll(), false, 'default untouched');
-  assert.strictEqual(global.localStorage.getItem('liveScroll'), null);
+  assert.strictEqual(global.localStorage.getItem('liveScroll'), 'off');
   TS.attach(log, 'sess-2');
   assert.strictEqual(TS.isLiveScroll(), false, 'another session keeps the default');
   TS.attach(log, 'sess-1');
   assert.strictEqual(TS.isLiveScroll(), true, 'coming back keeps the choice made for this session');
   TS.setLiveScroll(false);                 // back to the default: override dropped
-  assert.strictEqual(global.sessionStorage.getItem('liveScrollSessions'), '{}');
+  assert.strictEqual(global.localStorage.getItem('liveScrollSessions'), '{}');
 });
 
 test('changing the default clears per-session choices', () => {
@@ -657,8 +657,7 @@ test('live scroll still never moves a reader who scrolled away', () => {
   setup();
   TS.setLiveScroll(true);
   try {
-    log.dispatch('wheel', {});
-    fireIO(false);
+    scrollUp();
     assert.strictEqual(TS.state(), 'READING');
     log.scrollTop = 123; log.scrollHeight = 2000;
     tailBelowFold();
@@ -685,8 +684,7 @@ test('live scroll uses the live panel follow rule when it is loaded', () => {
 
 test('the selector Auto scroll row flips auto scroll for this session', () => {
   setup();
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   const auto = pillWrap().children[1];
   assert.strictEqual(auto.style.display, 'none', 'standalone switch hidden while the bubble shows');
   log.scrollHeight = 2500;
@@ -706,8 +704,7 @@ test('the selector Auto scroll row flips auto scroll for this session', () => {
 
 test('tapping the bubble again closes the selector', () => {
   setup();
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   pill().dispatch('click', NOEV);
   assert.ok(menu().classList.contains('open'));
   pill().dispatch('click', NOEV);
@@ -716,8 +713,7 @@ test('tapping the bubble again closes the selector', () => {
 
 test('a change made from a menu repaints the pill switch', () => {
   setup();
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   const auto = pillWrap().children[1];
   TS.setLiveScroll(true);
   try { assert.strictEqual(auto.getAttribute('aria-checked'), 'true'); }
@@ -761,8 +757,7 @@ test('the Auto chip is PERSISTENT at the bottom: turning Auto off never hides it
 
 test('followWork follows new content with Auto scroll OFF, without changing the setting', () => {
   setup();                                 // sess-1, Auto off
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   assert.strictEqual(TS.state(), 'READING');
   TS.followWork();                         // the person answered a card
   assert.strictEqual(TS.state(), 'LIVE', 'a decision restores following from anywhere');
@@ -777,8 +772,7 @@ test('followWork follows new content with Auto scroll OFF, without changing the 
 test('followWork stops at the first scroll away and does not re-arm', () => {
   setup();
   TS.followWork();
-  log.dispatch('wheel', {});
-  fireIO(false);
+  scrollUp();
   assert.strictEqual(TS.state(), 'READING');
   log.scrollTop = 123; log.scrollHeight = 2000;
   tailBelowFold();
@@ -799,6 +793,102 @@ test('followWork belongs to the session it was armed in', () => {
   tailBelowFold();
   msg(600, 900);
   assert.strictEqual(log.scrollTop, 0, 'another session is not followed');
+});
+
+// ── Auto scroll stays on unless the person turns it off ──────────────────
+
+test('Auto scroll is ON by default when nothing is stored, and per-session choices survive the tab', () => {
+  const saved = Object.assign({}, _ls);
+  const old = global.window.ThreadScroll;
+  try {
+    Object.keys(_ls).forEach((k) => delete _ls[k]);
+    _ss.liveScrollSessions = JSON.stringify({ 'sess-old': false });   // an older build's per-tab choice
+    // eslint-disable-next-line no-eval
+    (0, eval)(fs.readFileSync(SRC, 'utf8'));
+    const fresh = global.window.ThreadScroll;
+    assert.strictEqual(fresh.getDefaultLiveScroll(), true, 'nothing stored means ON');
+    const el = new FakeEl('div');
+    fresh.attach(el, 'sess-new');
+    assert.strictEqual(fresh.isLiveScroll(), true, 'a new session follows');
+    fresh.attach(el, 'sess-old');
+    assert.strictEqual(fresh.isLiveScroll(), false, 'the per-tab choice was carried over');
+    fresh.setLiveScroll(false);   // differs from the default (on), so it is kept
+    assert.strictEqual(JSON.parse(_ls.liveScrollSessions)['sess-old'], false,
+      'kept on the device, not in the tab');
+    assert.ok(!('liveScrollSessions' in _ss), 'the per-tab copy is gone');
+    fresh.detach();
+  } finally {
+    global.window.ThreadScroll = old;
+    Object.keys(_ls).forEach((k) => delete _ls[k]);
+    Object.assign(_ls, saved);
+    delete _ss.liveScrollSessions;
+  }
+});
+
+test('a tap while a reply grows past the bottom does NOT pause Auto scroll', () => {
+  setup();
+  TS.setLiveScroll(true);
+  try {
+    fireIO(false);                         // content grew; the follow has not caught up
+    log.dispatch('touchstart', {});        // the reader taps something
+    log.dispatch('touchmove', {});         // ...even with a finger wobble
+    fireIO(false);
+    assert.notStrictEqual(TS.state(), 'READING', 'no upward scroll, no pause');
+    log.scrollTop = 0; log.scrollHeight = 2000;
+    tailBelowFold();
+    msg(600, 900);
+    assert.strictEqual(log.scrollTop, 2000, 'still following');
+  } finally { TS.setLiveScroll(false); }
+});
+
+test('scrolling back down to the bottom resumes at once, even while a reply streams', () => {
+  setup();
+  TS.setLiveScroll(true);
+  try {
+    scrollUp();
+    assert.strictEqual(TS.state(), 'READING');
+    log.scrollHeight = 2000; log.clientHeight = 500;
+    log.dispatch('touchmove', {});
+    log.scrollTop = 1450;                  // within the bottom slop
+    log.dispatch('scroll', {});
+    assert.strictEqual(TS.state(), 'FOLLOW', 'no waiting for a quiet moment');
+    log.scrollTop = 1450; log.scrollHeight = 2600;
+    tailBelowFold();
+    msg(1700, 2600);
+    assert.strictEqual(log.scrollTop, 2600, 'new output is followed again');
+  } finally { TS.setLiveScroll(false); }
+});
+
+test('a pause shows on the button as "Auto paused"; with Auto off it does not', () => {
+  setup();
+  TS.setLiveScroll(true);
+  try {
+    scrollUp();
+    assert.ok(/Auto paused/.test(pill().innerHTML), 'the pause is visible');
+    assert.ok(pill().classList.contains('is-paused'));
+    assert.strictEqual(TS.isLiveScroll(), true, 'the setting itself never changed');
+    TS.catchUp();
+    assert.ok(!/Auto paused/.test(pill().innerHTML), 'resumed: label gone');
+  } finally { TS.setLiveScroll(false); }
+  scrollUp();
+  assert.ok(!/Auto paused/.test(pill().innerHTML), 'nothing to pause when Auto is off');
+});
+
+test('the module moving the view under a finger is not read as a scroll up', () => {
+  setup();
+  TS.setLiveScroll(true);
+  try {
+    global._autoScrollLiveLog = (el) => { el.scrollTop = 900; };   // top-aligns a long reply
+    log.scrollTop = 1500; log.dispatch('scroll', {});
+    log.dispatch('touchstart', {});        // a finger is on the glass
+    tailBelowFold();
+    TS.noteNewContent();                   // the follow moves the view UP to 900
+    log.dispatch('scroll', {});
+    assert.notStrictEqual(TS.state(), 'READING');
+    log.scrollTop = 700;                   // now the reader really scrolls up
+    log.dispatch('scroll', {});
+    assert.strictEqual(TS.state(), 'READING', 'a real scroll right after is still seen');
+  } finally { TS.setLiveScroll(false); delete global._autoScrollLiveLog; }
 });
 
 // ── Report ────────────────────────────────────────────────────────────────

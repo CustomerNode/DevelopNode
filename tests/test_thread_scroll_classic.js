@@ -138,7 +138,7 @@ global.requestAnimationFrame = (f) => { _rafQueue.push(f); return _rafQueue.leng
 global.cancelAnimationFrame = () => {};
 // live-panel.js normally declares this; thread-scroll.js owns its value.
 global.liveAutoScroll = true;
-const _ls = {};
+const _ls = { liveScroll: 'off' };   // these cases check the current design with Auto scroll off
 global.localStorage = { getItem: (k) => (k in _ls ? _ls[k] : null), setItem: (k, v) => { _ls[k] = String(v); }, removeItem: (k) => { delete _ls[k]; } };
 const _ss = {};
 global.sessionStorage = { getItem: (k) => (k in _ss ? _ss[k] : null), setItem: (k, v) => { _ss[k] = String(v); }, removeItem: (k) => { delete _ss[k]; } };

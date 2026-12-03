@@ -3260,6 +3260,9 @@ mark.search-hit { background:#7c7cff44; color:inherit; border-radius:2px; paddin
 .vn-jump-pill.is-done:hover,    .vn-jump-pill.is-done:focus-visible {
   color:#fff; border-color: var(--vn-jump-c); filter: brightness(1.12);
 }
+/* Auto scroll is on but paused because the reader scrolled up. */
+.vn-jump-paused { font-weight:500; opacity:.75; white-space:nowrap; }
+.vn-jump-pill > span + .vn-jump-paused::before { content:'· '; }
 /* "Working" dots: three dots breathing in turn. */
 .vn-jump-dots { display:inline-flex; gap:2px; margin-left:-2px; }
 .vn-jump-dots i {

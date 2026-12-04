@@ -245,16 +245,25 @@ def _load(path: Path) -> dict:
         data = json.loads(path.read_text(encoding="utf-8"))
         if data.get("version") == _VERSION:
             return {"version": _VERSION, "files": dict(data.get("files") or {}),
-                    "runs": set(data.get("runs") or ()), "app": set(data.get("app") or ())}
+                    "runs": set(data.get("runs") or ()), "app": set(data.get("app") or ()),
+                    "shaped": data.get("shaped") is True}
     except (OSError, ValueError, AttributeError):
         pass
-    return {"version": _VERSION, "files": {}, "runs": set(), "app": set()}
+    return {"version": _VERSION, "files": {}, "runs": set(), "app": set(), "shaped": True}
 
 
 def _save(path: Path, data: dict) -> None:
+    """Save the index with every code-shaped run already removed ("shaped").
+
+    The removal costs seconds on a large index; done here once, a reader never
+    repeats it. The write guard (src/engine/publish_guard.py) runs this check in a
+    new interpreter with a time limit, and a slow load let a write through."""
+    if not data.get("shaped"):
+        data["runs"] = {g for g in data["runs"] if not code_shaped(g)}
+        data["shaped"] = True
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"version": _VERSION, "files": data["files"],
+    tmp.write_text(json.dumps({"version": _VERSION, "shaped": True, "files": data["files"],
                                "runs": sorted(data["runs"]), "app": sorted(data["app"])}),
                    encoding="utf-8")
     os.replace(tmp, path)
@@ -304,7 +313,7 @@ def refresh(base: Path = None, index: Path = None, repo: Path = None) -> dict:
         app = _app_text(new, repo)
         data["app"] |= app
         data["runs"] |= new - app
-    if changed:
+    if changed or not data["shaped"]:
         _save(index, data)
     return data
 
@@ -327,8 +336,10 @@ def known_runs(index: Path = None, refresh_now: bool = True) -> frozenset:
     except OSError:
         return frozenset()
     if mtime != _cache["mtime"]:
-        # Filtered here too, so runs indexed before the code-shape rule stop matching.
-        r = frozenset(g for g in _load(index)["runs"] if not code_shaped(g))
+        # An index saved before the code-shape rule is filtered here; a "shaped"
+        # one already was (_save), so a fresh interpreter skips seconds of work.
+        data = _load(index)
+        r = frozenset(data["runs"] if data["shaped"] else (g for g in data["runs"] if not code_shaped(g)))
         _cache.update(mtime=mtime, runs=r, firsts=frozenset(g.split(" ", 1)[0] for g in r))
     return _cache["runs"]
 

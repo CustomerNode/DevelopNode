@@ -177,6 +177,29 @@ def test_prose_with_one_version_number_stays_guarded(world):
     assert _orig_findings(said + "\n", _known(base, index, repo))
 
 
+def test_a_saved_index_is_filtered_once_so_readers_skip_the_filter(world, monkeypatch):
+    base, index, repo = world
+    index.parent.mkdir(parents=True, exist_ok=True)
+    old = "pic pic pic pic pic pic"
+    keep = " ".join(TYPED.split()[:6])
+    index.write_text(json.dumps({"version": uw._VERSION, "files": {}, "runs": [old, keep], "app": []}),
+                     encoding="utf-8")
+    uw.refresh(base=base, index=index, repo=repo)     # an unmarked index is filtered and saved
+    saved = json.loads(index.read_text(encoding="utf-8"))
+    assert saved["shaped"] is True and old not in saved["runs"] and keep in saved["runs"]
+
+    def boom(_):
+        raise AssertionError("a shaped index must not be filtered again on load")
+    monkeypatch.setattr(uw, "code_shaped", boom)
+    monkeypatch.setitem(uw._cache, "mtime", None)
+    assert keep in uw.known_runs(index=index, refresh_now=False)
+
+
+def test_the_write_guard_leaves_itself_room_on_a_busy_machine():
+    from engine import publish_guard
+    assert publish_guard._TIMEOUT_S >= 20
+
+
 def test_code_shaped_runs_already_indexed_stop_matching(world, monkeypatch):
     base, index, repo = world
     index.parent.mkdir(parents=True, exist_ok=True)

@@ -34,7 +34,10 @@ from pathlib import Path
 
 NAME = "publish scan"
 ROOT = Path(__file__).resolve().parents[2]
-_TIMEOUT_S = 8
+# The check takes about 1.5 s on a large word index; 20 s leaves room for a busy
+# machine.  A time-out lets the write through (fails open), so too tight a limit
+# turns the guard off exactly when sessions are busiest.
+_TIMEOUT_S = 20
 
 _WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 

@@ -3128,7 +3128,8 @@
     el.setAttribute('role', 'dialog');
     el.setAttribute('aria-modal', 'true');
     el.innerHTML = '<div class="lm-ov-top"><span class="t">' + esc(title) + '</span>' +
-      '<a class="nt" href="' + esc(href || src) + '" target="_blank" rel="noopener" aria-label="Open in a new tab" title="Open in a new tab">' + I.arrow + '</a>' +
+      // The home-screen app has no tabs: "new tab" there replaces the app with the bare page and no way back.
+      (_iosHomeScreen() ? '' : '<a class="nt" href="' + esc(href || src) + '" target="_blank" rel="noopener" aria-label="Open in a new tab" title="Open in a new tab">' + I.arrow + '</a>') +
       '<button type="button" class="x" aria-label="Close">' + I.close + '</button></div>' +
       (isImage ? '<div class="lm-view-img"><img alt="' + esc(title) + '"></div>' : '<iframe class="lm-ov-frame" title="' + esc(title) + '"></iframe>');
     document.body.appendChild(el);
@@ -3565,6 +3566,25 @@
       a.dataset.dlState = 'ready';
       _dlLabel(a, 'Tap again to save');
     }).catch(() => { delete a.dataset.dlState; _dlLabel(a, 'Download'); window.open(href, '_blank'); });
+  }, true);
+
+  // The same trap for any link to this app's own server (a picture, a scratch
+  // page) in the home-screen app: iOS keeps a same-site "new tab" inside the
+  // app, so the picture replaces DevelopNode with no Back or Close.  Open it
+  // in the in-app viewer instead, which has a Close button.
+  const _OWN_PIC = /^\/api\/(?:preview\/(?:asset|thumb)|card-picture)\b|\.(?:png|jpe?g|gif|webp|svg|bmp|heic)$/i;
+  document.addEventListener('click', e => {
+    if (window.VNLastCard !== _api || !_iosHomeScreen() || e.defaultPrevented) return;
+    const a = e.target && e.target.closest && e.target.closest('a[href]');
+    if (!a || a.hasAttribute('download') || a.closest('.lm-ov')) return;
+    let u;
+    try { u = new URL(a.href, location.href); } catch (_e) { return; }
+    if (u.origin !== location.origin || u.pathname === '/' || /^#/.test(a.getAttribute('href') || '')) return;
+    if (a.target !== '_blank' && !_OWN_PIC.test(u.pathname)) return;   // in-app routes keep working
+    e.preventDefault();
+    e.stopPropagation();
+    const title = (a.getAttribute('title') || a.textContent || '').trim().slice(0, 80) || (_OWN_PIC.test(u.pathname) ? 'Picture' : 'Page');
+    _openViewer(title, u.pathname + u.search + u.hash, _OWN_PIC.test(u.pathname), u.href);
   }, true);
 
   document.addEventListener('click', async e => {

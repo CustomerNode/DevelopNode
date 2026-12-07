@@ -392,6 +392,44 @@ def visual_choice_problem(card: dict) -> Optional[str]:
             "that named the look.")
 
 
+# A pick between things to buy (products, gifts, plans, services) is judged
+# by looking at each one: its picture, price and shop page.  A card that
+# links or pictures only the recommended choice leaves the user to look the
+# others up.  A choice is "priced" when its own words carry an amount.
+_PRICE = re.compile(r"(?:[$£€]\s?\d|\b\d[\d,.]*\s?(?:dollars|usd|eur|gbp)\b|\b\d[\d,.]*\s?/\s?(?:mo|month|yr|year)\b)", re.I)
+
+
+def priced_replies(card: dict) -> list:
+    """The decision's replies that name a price, when two or more do."""
+    needs = card.get("needs") if isinstance(card.get("needs"), dict) else {}
+    if _s(needs.get("kind")) != "decision":
+        return []
+    replies = [r for r in _items(needs.get("replies")) if isinstance(r, dict)]
+    priced = [r for r in replies
+              if _PRICE.search(" ".join(_s(r.get(k)) for k in ("label", "detail", "what", "gain")))]
+    return priced if len(priced) >= 2 else []
+
+
+def product_choice_problem(card: dict) -> Optional[str]:
+    """Why a pick between things to buy leaves choices with nothing to see, or None."""
+    priced = priced_replies(card)
+    if not priced:
+        return None
+    bare = [r for r in priced if not any(_viewable(s) for s in _items(r.get("screens")))]
+    if not bare:
+        return None
+    names = ", ".join(f"\"{_s(r.get('label'))[:40]}\"" for r in bare[:4])
+    return ("This decision is a pick between things to buy (its choices carry prices), but "
+            f"{names} show nothing of their own: no picture, no shop page. The user would "
+            "have to look them up, a job that was yours. Build one comparison page, "
+            "src/web/static/scratch/<topic>.html, with a data-option=\"<key>\" section per "
+            "choice: its photo (saved into src/web/static/scratch/), price, the facts that "
+            "decide it and a working link to the shop page. Give EVERY reply \"screens\": "
+            "[{\"label\": \"...\", \"url\": \"/static/scratch/<topic>.html#<key>\", \"device\": "
+            "\"web\"}] and put the page in needs.look. One link for the recommended choice is "
+            "not enough.")
+
+
 _SHIP_IT = re.compile(r"\b(?:ship|look(?:s)?\s+(?:right|good|ok|okay|fine)|approve|accept|go\s+live|publish|"
                       r"roll\s+out|release|keep\s+(?:it|this|them|both)|use\s+(?:it|this))\b", re.I)
 _STEP_ASK = re.compile(r"\b(?:restart|reload|reboot|log\s*in|sign\s*in|merge)\b", re.I)
@@ -810,7 +848,8 @@ def screens_like_now_problem(card: dict) -> Optional[str]:
     try:
         name = page.rsplit("/", 1)[-1]
         f = (_SCRATCH_DIR / name).resolve()
-        if f.parent == _SCRATCH_DIR.resolve() and f.is_file() and \
+        # A pick between things to buy has no "today" to show beside them.
+        if not priced_replies(card) and f.parent == _SCRATCH_DIR.resolve() and f.is_file() and \
                 not re.search(r"""data-option\s*=\s*["']now["']""", f.read_text(encoding="utf-8", errors="replace"), re.I):
             bad.append("the page has no Now section (data-option=\"now\")")
     except OSError:
@@ -1768,6 +1807,9 @@ def format_problems(card: dict) -> list[str]:
             seen = visual_choice_problem(card)
             if seen:
                 out.append(seen)
+            shop = product_choice_problem(card)
+            if shop:
+                out.append(shop)
         elif kind == "approve":
             # An approval answered on its own page (a project's release
             # approval page) has no reply buttons: the user
@@ -3329,7 +3371,13 @@ page: two or three pages in needs.look draw as two or three buttons competing wi
 answer, so several pages to judge go on one review page that frames each, labelled, and \
 only it is linked. Never a pile of pictures: a card \
 with more than two loose screenshots and no page to open them on, or more than four in \
-all, is sent back.
+all, is sent back. A pick between things to buy or sign up for (products, \
+gifts, plans, services: choices with a price) shows EVERY choice the same way: \
+a comparison page in the scratch folder with one data-option section per \
+choice, each with its photo, price, the facts that decide it and a working \
+link to the shop page, and each reply's "screens" pointing at its own \
+section. One link or one picture for the recommended choice leaves the user \
+to look the others up; such a card is sent back.
 - working: idle on purpose while YOUR background work runs. needs.eta_minutes is required \
 (a number: the card counts it down live). Give the job's stages too: needs.stages (2 to 8 \
 short names in order) and needs.stage (the one running). The card fills them in and shows a \

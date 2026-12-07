@@ -2054,6 +2054,37 @@
     if (typeof vnCopyText === 'function') { try { return (await vnCopyText(t)) !== false; } catch (_e) { /* fall through */ } }
     try { await navigator.clipboard.writeText(t); return true; } catch (_e) { return false; }
   }
+  /** A deliverable's text as email-ready HTML: drawn like the card, with
+   *  inline styles, since Gmail and Outlook drop the page's stylesheet. */
+  function _mailHtml(fmt, body) {
+    const box = document.createElement('div');
+    box.innerHTML = dvBodyHtml(fmt, body);
+    box.querySelectorAll('table').forEach(t => { t.setAttribute('cellpadding', '0'); t.style.cssText = 'border-collapse:collapse;margin:8px 0;'; });
+    box.querySelectorAll('th, td').forEach(c => {
+      c.style.cssText = 'border:1px solid #cfcfcf;padding:6px 8px;vertical-align:top;text-align:left;' + (c.tagName === 'TH' ? 'background:#f2f2f2;font-weight:bold;' : '');
+    });
+    box.querySelectorAll('h1, h2, h3, h4').forEach(h => { h.style.cssText = 'margin:16px 0 6px;'; });
+    box.querySelectorAll('[class]').forEach(x => x.removeAttribute('class'));
+    return '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.45;color:#202124">' + box.innerHTML + '</div>';
+  }
+  /** Copy a deliverable so it pastes formatted (tables, headings, bold) into
+   *  an email or a doc, and as its own text into a plain box.  Plain text
+   *  deliverables and web pages ("Copy the HTML") copy as text. */
+  async function _copyRich(fmt, body) {
+    if (fmt !== 'markdown') return _copy(body);
+    const html = _mailHtml(fmt, body);
+    let ok = false;
+    const put = e => { e.clipboardData.setData('text/html', html); e.clipboardData.setData('text/plain', body); e.preventDefault(); ok = true; };
+    document.addEventListener('copy', put, true);
+    try { document.execCommand('copy'); } catch (_e) { /* tried the next way below */ }
+    document.removeEventListener('copy', put, true);
+    if (ok) return true;
+    try {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([body], { type: 'text/plain' }) })]);
+      return true;
+    } catch (_e) { return _copy(body); }
+  }
   /** Send one reply of a card and mark it picked (the card's buttons and the
    *  review overlay's Choose both come here). */
   function _choose(root, reply) {
@@ -3263,7 +3294,7 @@
     el.addEventListener('click', async ev => {
       if (ev.target.closest('.x')) { _closeReview(); return; }
       const cp = ev.target.closest('.cp');
-      if (cp && await _copy(body)) {
+      if (cp && await _copyRich(fmt, body)) {
         cp.classList.add('done'); cp.querySelector('span').textContent = 'Copied';
         setTimeout(() => { cp.classList.remove('done'); cp.querySelector('span').textContent = 'Copy'; }, 1400);
       }
@@ -3811,7 +3842,8 @@
       _closeDvMenus();
       if (k === 'copy') {
         e.preventDefault();
-        if (!(await _copy(dva.dataset.copy || ''))) return;
+        const dvo = box && box.querySelector('.lm-dvopen');
+        if (!(await _copyRich((dvo && dvo.dataset.dv) || 'markdown', dva.dataset.copy || ''))) return;
         const sp = dva.querySelector('span'), old = sp.textContent;
         dva.classList.add('copied'); sp.textContent = 'Copied';
         setTimeout(() => { dva.classList.remove('copied'); sp.textContent = old; }, 1400);
@@ -3819,7 +3851,8 @@
       else if (k === 'gmail' && box && !/[?&]body=/.test(dva.getAttribute('href') || '')) {
         // Too long for Gmail's address: the letter goes on the clipboard and
         // the draft opens with To, Cc and Subject filled in.
-        if (await _copy(box.dataset.dvbody || '') && typeof showToast === 'function') showToast('Letter copied: paste it into the Gmail draft');
+        const gvo = box.querySelector('.lm-dvopen');
+        if (await _copyRich((gvo && gvo.dataset.dv) || 'markdown', box.dataset.dvbody || '') && typeof showToast === 'function') showToast('Letter copied: paste it into the Gmail draft');
       }
       return;
     }

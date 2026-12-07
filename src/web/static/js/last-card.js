@@ -2012,6 +2012,14 @@
     'more: it is not the user restating your reasoning, and it does not confirm any assumption the ' +
     'words carry. Where acting on it depends on something the user never actually said, check it ' +
     'against their own typed messages first. Do not mention this note.\n⟦/VN-NOTE⟧';
+  // A split popup's answer mixes picks with words the user TYPED (a note,
+  // "None of these: …", "Something else, about the whole set: …"); telling
+  // the session every word was its own would bury the user's correction.
+  const CARD_TAP_NOTE_TYPED = '⟦VN-NOTE⟧\n' + CARD_TAP_MARK + ' The user answered the picker on the summary card you ' +
+    'wrote. The picks are the option labels YOU wrote, sent on their behalf; read each as that option picked and ' +
+    'nothing more. The text after "Note:", "None of these:" and "Something else" is the user\'s own typed words: ' +
+    'it outranks your options, and "None of these" or "Something else" means your options or their framing are ' +
+    'wrong. Do not mention this note.\n⟦/VN-NOTE⟧';
   window.VN_CARD_TAP_MARK = CARD_TAP_MARK;
   /** A message without its hidden ⟦VN-…⟧ notes. */
   const _wordsOnly = t => String(t || '').replace(/⟦VN-(?:MOBILE|NOTE)⟧[\s\S]*?⟦\/VN-(?:MOBILE|NOTE)⟧\s*/g, '');
@@ -2032,7 +2040,7 @@
     }
     const kind = (typeof sessionKinds !== 'undefined') ? sessionKinds[sid] : '';
     let sent = false;
-    const marked = plain ? text : CARD_TAP_NOTE + '\n\n' + text;
+    const marked = plain === 'typed' ? CARD_TAP_NOTE_TYPED + '\n\n' + text : plain ? text : CARD_TAP_NOTE + '\n\n' + text;
     if ((kind === 'idle' || kind === 'question' || !kind) && typeof _liveSubmitDirect === 'function') { _liveSubmitDirect(sid, marked); sent = true; }
     else if (typeof _addQueue === 'function') { _addQueue(sid, marked); sent = true; }
     // A card answer is a request to watch what it starts: follow the work
@@ -2584,6 +2592,17 @@
     }
     return '<div class="lm-pr-side k-' + x.kind + '"><div class="ph">' + esc(x.label || fallback) + '</div><div class="pc">' + body + '</div></div>';
   }
+  // Every template lets the person refuse its frame: an item can be answered
+  // "None of these" with what they want instead (_OTHER), and the left panel
+  // ends on "Something else", a box for when the questions themselves are
+  // wrong, which can be sent without picking anything.
+  const _OTHER = '~other';
+  const _otherHTML = () => '<div class="lm-sp-other"><button type="button" class="lm-fm-cd lm-sp-none" data-pick="' + _OTHER + '">' +
+    '<span class="ol">None of these</span><span class="li">Say what is wrong with them and what you want instead</span></button>' +
+    '<div class="lm-sp-why" data-when="' + _OTHER + '" hidden><textarea data-other placeholder="What is wrong with these, and what do you want instead?"></textarea></div></div>';
+  const _otherStatus = (x, st) => st.pick[x.id] === _OTHER ? '<span class="rp no">None of these</span>' : '';
+  const _otherLine = (x, st) => { if (st.pick[x.id] !== _OTHER) return '';
+    const w = String(st.other[x.id] || '').trim(); return 'None of these' + (w ? ': ' + w : ''); };
   const _SPLIT = {
     form: {
       prefix: 'My answers to the', min: 2, one: 'question', many: 'questions', cls: '', hint: 'answer each, then send them together',
@@ -2596,18 +2615,19 @@
           image: /^(?:\/(?!\/)|https?:\/\/\S)/i.test(_str(o.image)) ? _str(o.image) : '' })),
       })).filter(q => q.question && q.options.length >= 2),
       title: q => q.question,
-      status: (q, st) => { const o = q.options.find(x => x.key === st.pick[q.id]); return o ? '<span class="rp ok">' + I.check + inl(o.label) + '</span>' : '<span class="rp">Not answered</span>'; },
+      status: (q, st) => { const o = q.options.find(x => x.key === st.pick[q.id]); return _otherStatus(q, st) || (o ? '<span class="rp ok">' + I.check + inl(o.label) + '</span>' : '<span class="rp">Not answered</span>'); },
+      other: true,
       pane: (q, i, k) => (q.context ? '<p class="ctx">' + inl(q.context) + '</p>' : '') +
         '<div class="lm-fm-cards">' + q.options.map(o => '<button type="button" class="lm-fm-cd' + (o.image ? ' pic' : '') + '" data-pick="' + esc(o.key) + '">' +
           (o.image ? '<img class="oi" alt="" loading="lazy" src="' + esc(o.image) + '">' : '') +
           '<span class="ol">' + inl(o.label) + (o.recommended ? '<span class="rec">Recommended</span>' : '') + '</span>' +
           (o.gain ? '<span class="li"><b>Gets you</b> ' + inl(o.gain) + '</span>' : '') +
           (o.verdict ? '<span class="li"><b>' + (o.recommended ? 'Why it wins' : 'Why not') + '</b> ' + inl(o.verdict) + '</span>' : '') + '</button>').join('') + '</div>' +
-        '<textarea data-note placeholder="Add a note (optional)"></textarea>' +
+        _otherHTML() + '<textarea data-note placeholder="Add a note (optional)"></textarea>' +
         (i < k - 1 ? '<button type="button" class="lm-fm-next" data-next>Next question' + I.chev + '</button>' : ''),
       advance: () => false,
       line: (q, st) => { const o = q.options.find(x => x.key === st.pick[q.id]), nt = String(st.note[q.id] || '').trim();
-        return q.question + '\n   ' + (o ? o.label + (o.recommended ? ' (recommended)' : '') : 'No answer') + (nt ? '\n   Note: ' + nt : ''); },
+        return q.question + '\n   ' + (_otherLine(q, st) || (o ? o.label + (o.recommended ? ' (recommended)' : '') : 'No answer')) + (nt ? '\n   Note: ' + nt : ''); },
     },
     matrix: {
       prefix: 'My picks for the', min: 2, one: 'axis', many: 'axes', cls: 'lm-mx', hint: 'pick each part; the page shows them together',
@@ -2621,13 +2641,17 @@
             key: _str(o.key) || String.fromCharCode(65 + j), label: _str(o.label), value: _str(o.value) })).filter(o => o.value),
         })).filter(a => a.question && /^[A-Za-z][\w-]*$/.test(a.param) && a.options.length >= 2); },
       title: a => a.question,
-      status: (a, st) => { const o = a.options.find(x => x.key === st.pick[a.id]); return o ? '<span class="rp ok">' + I.check + inl(o.label) + '</span>' : '<span class="rp">' + inl(a.options[0].label) + ' (not picked)</span>'; },
+      status: (a, st) => { const o = a.options.find(x => x.key === st.pick[a.id]); return _otherStatus(a, st) || (o ? '<span class="rp ok">' + I.check + inl(o.label) + '</span>' : '<span class="rp">' + inl(a.options[0].label) + ' (not picked)</span>'); },
+      other: true,
       pane: a => '<div class="lm-mx-opts">' + a.options.map(o => '<button type="button" class="lm-mx-op" data-pick="' + esc(o.key) + '">' +
-          '<span class="ok">' + esc(o.key) + '</span>' + inl(o.label) + '</button>').join('') + '</div>',
+          '<span class="ok">' + esc(o.key) + '</span>' + inl(o.label) + '</button>').join('') +
+          '<button type="button" class="lm-mx-op lm-sp-none" data-pick="' + _OTHER + '"><span class="ok">?</span>None of these</button></div>' +
+          '<div class="lm-sp-why" data-when="' + _OTHER + '" hidden><textarea data-other placeholder="What is wrong with these, and what do you want instead?"></textarea></div>' +
+          '<textarea data-note class="lm-mx-note" placeholder="Add a note on this part (optional)"></textarea>',
       stage: _matrixStage,
       advance: () => false,
-      line: (a, st) => { const o = a.options.find(x => x.key === st.pick[a.id]);
-        return a.question + '\n   ' + (o ? o.key + ': ' + o.label : 'No pick'); },
+      line: (a, st) => { const o = a.options.find(x => x.key === st.pick[a.id]), nt = String(st.note[a.id] || '').trim();
+        return a.question + '\n   ' + (_otherLine(a, st) || (o ? o.key + ': ' + o.label : 'No pick')) + (nt ? '\n   Note: ' + nt : ''); },
     },
     pairs: {
       prefix: 'My review of the', min: 1, one: 'pair', many: 'pairs', cls: 'lm-pr', hint: 'mark each Same or Not the same',
@@ -2677,6 +2701,7 @@
     }
     stage.querySelector('.lm-mx-combo').innerHTML = items.map(a => {
       const o = a.options.find(x => x.key === st.pick[a.id]) || a.options[0];
+      if (st.pick[a.id] === _OTHER) return '<span class="c">' + inl(a.question) + ': <b>None of these</b> <span class="d">(showing ' + inl(a.options[0].label) + ')</span></span>';
       return '<span class="c' + (st.pick[a.id] ? '' : ' d') + '">' + inl(a.question) + ': <b>' + inl(o ? o.label : '') + '</b></span>';
     }).join('');
     const src = _reviewSrc(_matrixUrl(items, st, cur));
@@ -2693,11 +2718,13 @@
     return null;
   }
   function _splitMessage(t, items, st) {
+    const whole = String(st.whole || '').trim();
     return t.prefix + ' ' + items.length + ' ' + (items.length > 1 ? t.many : t.one) + ':\n' +
-      items.map((x, i) => (i + 1) + '. ' + t.line(x, st)).join('\n');
+      items.map((x, i) => (i + 1) + '. ' + t.line(x, st)).join('\n') +
+      (whole ? '\nSomething else, about the whole set: ' + whole : '');
   }
   function _openSplit(btn, d) {
-    const t = _SPLIT[d.tpl], items = d.items, st = { pick: {}, note: {} };
+    const t = _SPLIT[d.tpl], items = d.items, st = { pick: {}, note: {}, other: {}, whole: '' };
     let cur = 0;
     const el = document.createElement('div');
     el.className = 'lm-dz lm-fm' + (t.cls ? ' ' + t.cls : '');
@@ -2724,30 +2751,49 @@
     const done = () => items.filter(x => st.pick[x.id]).length;
     const drawRail = () => {
       rail.innerHTML = items.map((x, i) => '<button type="button" role="tab" class="lm-fm-ri' + (i === cur ? ' on' : '') + '" data-q="' + i + '" aria-selected="' + (i === cur) + '">' +
-        '<span class="rq">' + inl(t.title(x)) + '</span>' + t.status(x, st) + '</button>').join('');
+        '<span class="rq">' + inl(t.title(x)) + '</span>' + t.status(x, st) + '</button>').join('') +
+        '<button type="button" role="tab" class="lm-fm-ri lm-sp-whole' + (cur === items.length ? ' on' : '') + '" data-q="' + items.length + '" aria-selected="' + (cur === items.length) + '">' +
+        '<span class="rq">Something else</span>' + (String(st.whole).trim() ? '<span class="rp no">Said what is wrong</span>' : '<span class="rp">These ' + esc(t.many) + ' miss the point?</span>') + '</button>';
       cnt.textContent = done() + ' of ' + items.length;
       lab.innerHTML = '<b>' + items.length + ' ' + (items.length > 1 ? t.many : t.one) + '</b><span class="dt"> · ' + esc(t.hint) + '</span>';
-      go.disabled = done() < items.length;
+      go.disabled = done() < items.length && !String(st.whole).trim();
     };
     // Picks change classes in place, so a page shown in the pane never reloads.
     const syncPane = focusNote => {
-      const x = items[cur], v = st.pick[x.id];
+      const x = items[cur];
+      if (!x) return;
+      const v = st.pick[x.id];
       pane.querySelectorAll('[data-pick]').forEach(b => { const on = b.dataset.pick === v; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
       pane.querySelectorAll('[data-when]').forEach(w => { w.hidden = w.dataset.when !== v; });
-      const ta = pane.querySelector('textarea[data-note]');
+      // "None of these" has its own box; the optional note would be a second one
+      pane.querySelectorAll('textarea.lm-mx-note').forEach(n => { n.hidden = v === _OTHER; });
+      const ta = pane.querySelector(v === _OTHER ? 'textarea[data-other]' : 'textarea[data-note]');
       if (ta && focusNote && !ta.closest('[hidden]')) setTimeout(() => ta.focus({ preventScroll: true }), 0);
     };
     const drawPane = () => {
       const x = items[cur];
+      if (!x) {
+        pane.innerHTML = '<div class="k">Something else</div><h3 class="qt">The ' + esc(t.many) + ' themselves are wrong</h3>' +
+          '<p class="ctx">Say what is off about how this was framed and what you want instead. You can send this without answering the rest.</p>' +
+          '<textarea data-whole class="lm-sp-wholebox" placeholder="What is wrong here, and what do you want instead?"></textarea>';
+        const tw = pane.querySelector('textarea[data-whole]');
+        tw.value = st.whole;
+        tw.addEventListener('input', () => { const had = !!st.whole.trim(); st.whole = tw.value; if (had !== !!st.whole.trim()) drawRail(); });
+        setTimeout(() => tw.focus({ preventScroll: true }), 0);
+        pane.scrollTop = 0;
+        return;
+      }
       pane.innerHTML = '<div class="k">' + t.one[0].toUpperCase() + t.one.slice(1) + ' ' + (cur + 1) + ' of ' + items.length + '</div>' +
         '<h3 class="qt">' + inl(t.title(x)) + '</h3>' + t.pane(x, cur, items.length);
       pane.querySelectorAll('iframe[data-src]').forEach(f => { _matchTheme(f); f.src = _themedSrc(f.dataset.src); });
       const ta = pane.querySelector('textarea[data-note]');
       if (ta) { ta.value = st.note[x.id] || ''; ta.addEventListener('input', () => { st.note[x.id] = ta.value; }); }
+      const to = pane.querySelector('textarea[data-other]');
+      if (to) { to.value = st.other[x.id] || ''; to.addEventListener('input', () => { st.other[x.id] = to.value; }); }
       syncPane(false);
       pane.scrollTop = 0;
     };
-    const goTo = i => { if (i < 0 || i >= items.length || i === cur) return; cur = i; drawRail(); drawPane(); drawStage();
+    const goTo = i => { if (i < 0 || i > items.length || i === cur) return; cur = i; drawRail(); drawPane(); drawStage();
       const on = rail.querySelector('.lm-fm-ri.on');
       if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       _stagger(pane, { transform: 'translateY(8px)' }, 0, 25); };
@@ -2775,7 +2821,8 @@
       if (ev.target.closest('[data-next]')) { goTo(cur + 1); return; }
       if (ev.target.closest('.go') && !go.disabled) {
         const text = _splitMessage(t, items, st);
-        if (!_send(text, btn)) { _sendFail('Couldn’t send that. Try again.'); return; }
+        const typed = !!String(st.whole).trim() || items.some(x => String(st.note[x.id] || '').trim() || (st.pick[x.id] === _OTHER && String(st.other[x.id] || '').trim()));
+        if (!_send(text, btn, typed ? 'typed' : false)) { _sendFail('Couldn’t send that. Try again.'); return; }
         btn.dataset.sent = '1';
         btn.classList.add('sent');
         btn.innerHTML = I.check + '<span>' + esc(t.sent(items.length)) + '</span>';
@@ -2982,7 +3029,8 @@
       if (ev.target.closest('.go') && !go.disabled) {
         const r = all[i], text = r.other ? typed.trim() : r.reply;
         if (!text) return;
-        if (!_send(text, btn)) { _sendFail('Couldn’t send that. Type your choice in the box below.'); return; }
+        // "Something else" is the user's own words: sent unmarked, never as words the session wrote.
+        if (!_send(text, btn, !!r.other)) { _sendFail('Couldn’t send that. Type your choice in the box below.'); return; }
         btn.dataset.sent = '1';
         btn.classList.add('sent');
         btn.innerHTML = I.check + '<span>Sent: “' + esc(text) + '”</span>';

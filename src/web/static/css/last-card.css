@@ -1817,3 +1817,17 @@ html[data-finish="hairline"] body #live-log .lm > .hl-edge .hl-do.hl-do:is(.k-tr
 html[data-finish="hairline"][data-theme="light"] body #live-log .lm > .hl-edge .hl-do.hl-do:is(.k-try, .main, :has(path[d^="M7 4.5"])) { color: rgb(190, 115, 0); }
 html[data-finish="hairline"] body #live-log .lm > .hl-edge .hl-do.hl-do:is(.k-try, .main, :has(path[d^="M7 4.5"])):hover { background: rgba(240, 166, 40, .2); }
 html[data-finish="hairline"] body #live-log .lm.lm-answered > .hl-edge .hl-do.hl-do:is(.k-try, .main, :has(path[d^="M7 4.5"])) { color: rgb(var(--tone)); background: rgba(var(--tone), .1); box-shadow: inset 0 0 0 1px rgba(var(--tone), .5); }
+
+/* Refusing the frame (every split template): "None of these" on an item and
+   the "Something else" entry that ends the left panel. */
+.lm-sp-other { margin-top: 10px; }
+.lm-fm-cd.lm-sp-none { width: 100%; box-shadow: inset 0 0 0 1px rgba(var(--bt), .14); background: none; }
+.lm-fm-cd.lm-sp-none .ol { font-weight: 600; }
+.lm-mx-op.lm-sp-none .ok { background: none; box-shadow: inset 0 0 0 1px rgba(var(--bt), .25); }
+.lm-sp-why textarea { width: 100%; max-width: 760px; box-sizing: border-box; }
+.lm-dz.lm-fm textarea[hidden] { display: none; }
+.lm-dz.lm-fm textarea.lm-sp-wholebox { min-height: 120px; margin-top: 16px; width: 100%; max-width: 760px; box-sizing: border-box; }
+.lm-dz.lm-fm.lm-mx textarea.lm-mx-note { min-height: 36px; width: 100%; max-width: 760px; box-sizing: border-box; }
+.lm-fm-ri.lm-sp-whole { margin-top: 8px; border-top: 1px solid rgba(var(--bt), .1); border-radius: 0 0 9px 9px; }
+.lm-fm-ri.lm-sp-whole .rq { font-weight: 500; color: var(--text-secondary); }
+@media (max-width: 720px) { .lm-fm-ri.lm-sp-whole { margin-top: 0; border-top: 0; } }

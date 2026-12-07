@@ -2097,6 +2097,10 @@ def split_instructions() -> str:
             f"message starting \"{t['prefix']}\". "
             + (f"Visuals: {t['visual']}. " if t.get("visual") else "")
             + f"Not counted in the card's length. The summary starter prints a blank one: --start {k}.\n")
+    out.append("In every one of these popups the user can refuse the frame: an item may come back as \"None of these: "
+               "<what they want>\", and the message may end with \"Something else, about the whole set: <...>\" "
+               "with the rest unanswered. That is a rejection of your options, not a pick: rebuild them from the user's "
+               "words instead of choosing among the old ones.\n")
     return "".join(out)
 FORM_MIN_OPTIONS, FORM_MAX_OPTIONS = 2, 6
 # A form question is listed on the card AND down the popup's left side, so it

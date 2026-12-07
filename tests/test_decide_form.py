@@ -169,13 +169,14 @@ def test_the_split_view_answers_every_question_and_sends_one_message(browser, tm
     page, errors = _open(browser, tmp_path)
     try:
         z = page.locator(".lm-dz.lm-fm")
-        assert z.locator(".lm-fm-ri").count() == 3
+        # the three questions, then "Something else" for when they are all wrong
+        assert z.locator(".lm-fm-ri").count() == 4 and z.locator(".lm-sp-whole").count() == 1
         assert z.locator(".lm-fm-pane .qt").inner_text() == FORM[0]["question"]
-        assert z.locator(".lm-fm-cd").count() == 3
+        assert z.locator(".lm-fm-cd:not(.lm-sp-none)").count() == 3 and z.locator(".lm-sp-none").count() == 1
         assert z.locator(".go").is_disabled() and z.locator(".cnt").inner_text() == "0 of 3"
         z.locator(".lm-fm-cd[data-pick=B]").click()
         assert "Keep many files" in z.locator(".lm-fm-ri").nth(0).inner_text()
-        z.locator("textarea").fill("a sample note")
+        z.locator("textarea[data-note]").fill("a sample note")
         z.locator(".lm-fm-next").click()
         assert z.locator(".lm-fm-pane .qt").inner_text() == FORM[1]["question"]
         z.locator(".lm-fm-cd[data-pick=A]").click()
@@ -184,7 +185,7 @@ def test_the_split_view_answers_every_question_and_sends_one_message(browser, tm
         # back to the first: the pick and the note are kept
         z.locator(".lm-fm-ri").nth(0).click()
         assert z.locator(".lm-fm-cd.on").get_attribute("data-pick") == "B"
-        assert z.locator("textarea").input_value() == "a sample note"
+        assert z.locator("textarea[data-note]").input_value() == "a sample note"
         assert z.locator(".cnt").inner_text() == "3 of 3" and not z.locator(".go").is_disabled()
         z.locator(".go").click()
         sent = page.evaluate("window.__sent")
@@ -209,6 +210,31 @@ def test_escape_closes_without_sending_and_the_phone_shows_a_strip(browser, tmp_
         page.keyboard.press("Escape")
         page.wait_for_selector(".lm-dz", state="detached", timeout=3000)
         assert page.evaluate("window.__sent") == []
+        assert not errors, errors
+    finally:
+        page.close()
+
+
+def test_the_person_can_refuse_the_options_or_the_whole_set(browser, tmp_path):
+    """No popup forces a pick among the session's options: an item can be
+    answered "None of these" with what is wanted instead, and "Something
+    else" sends a rejection of the whole set without answering the rest."""
+    page, errors = _open(browser, tmp_path)
+    try:
+        z = page.locator(".lm-dz.lm-fm")
+        z.locator(".lm-sp-none").click()
+        z.locator("textarea[data-other]").fill("none fit, keep one file per day")
+        assert "None of these" in z.locator(".lm-fm-ri").nth(0).inner_text()
+        assert z.locator(".go").is_disabled()
+        z.locator(".lm-sp-whole").click()
+        z.locator("textarea[data-whole]").fill("these questions miss the real problem")
+        assert not z.locator(".go").is_disabled()
+        z.locator(".go").click()
+        text = page.evaluate("window.__sent")[0][1]
+        assert text.startswith(hr.FORM_ANSWER_PREFIX + " 3 questions:")
+        assert "1. " + FORM[0]["question"] + "\n   None of these: none fit, keep one file per day" in text
+        assert "2. " + FORM[1]["question"] + "\n   No answer" in text
+        assert text.endswith("Something else, about the whole set: these questions miss the real problem")
         assert not errors, errors
     finally:
         page.close()

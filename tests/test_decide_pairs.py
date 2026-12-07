@@ -149,7 +149,7 @@ def test_marking_every_pair_sends_one_review_message(browser, tmp_path):
     page, errors = _open(browser, tmp_path)
     try:
         z = page.locator(".lm-dz.lm-pr")
-        assert z.locator(".lm-fm-ri").count() == 3 and z.locator(".lm-pr-side").count() == 2
+        assert z.locator(".lm-fm-ri").count() == 4 and z.locator(".lm-pr-side").count() == 2
         assert z.locator(".go").is_disabled()
         # an html side never runs its script
         assert z.locator(".lm-pr-side iframe").nth(1).get_attribute("sandbox") == ""

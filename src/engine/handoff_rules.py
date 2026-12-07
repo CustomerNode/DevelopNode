@@ -2570,9 +2570,67 @@ def errand_button_problems(card: dict) -> list[str]:
             "and ask with the thing already on screen."]
 
 
+# What only a person can do, as a closed list: a secret (password, code), a
+# sign-in, money, an operating-system consent prompt or an approval only the
+# owner gives, a body (plugging something in, scanning a code), or the Session
+# Engine restart sessions are forbidden to make.  Anything else on a To do or
+# Blocked card (clicking, toggling, picking a folder, opening a page,
+# installing, pasting) is work with a shell behind it: a session that hands it
+# over is refused, however it words why only the user can do it.
+_ONLY_YOU = re.compile(
+    r"\b(?:passwords?|passcodes?|passphrases?|pin\s+code|2fa|mfa|two-factor|verification\s+code|one-time\s+code|"
+    r"security\s+key|captcha|pin\s+(?:code|number)|(?:her|his|their|your)\s+pin|log\s*in|login|log\s+into|sign(?:ed)?\s*in|sign\s+into|credentials?|"
+    r"auth|auth\s+keys?|api\s+keys?|access\s+keys?|tokens?|authori[sz]\w*|authenticat\w*|oauth|reconnect\w*|connector\s+settings|"
+    r"pay|payment|billing|card\s+details|purchase|"
+    r"admin(?:istrator)?\s+(?:prompt|approval|rights|password)|uac|elevation|consent|approv\w+|"
+    r"(?:windows|admin|uac|security)\s+prompt|"
+    r"(?:un)?plug(?:ged|ging|s)?|scan|physical|in\s+person|jam\w*|paper|cable|printer|power\s+button|"
+    r"signature|sign\s+the|session\s+engine)\b", re.I)
+
+
+_OWN_REVIEW_PAGE = re.compile(r"(?:/static/|/api/|https?://(?:127\.0\.0\.1|localhost)\b)")
+
+
+def _step_texts(card: dict) -> list[str]:
+    needs = card.get("needs") if isinstance(card.get("needs"), dict) else {}
+    out = []
+    for st in _items(needs.get("steps")):
+        text = (_s(st.get("text")) + " " + _s(st.get("command"))) if isinstance(st, dict) else _s(st)
+        if text.strip():
+            out.append(text.strip())
+    return out
+
+
+def click_step_problems(card: dict) -> list[str]:
+    """A To do or Blocked card whose steps are not on the closed list of what
+    only a person can do.  Kept apart so the stop can keep sending it back past
+    its polish tries: a session must not out-wait the rule."""
+    if not isinstance(card, dict) or card.get("type") not in ("needs_you", "blocked"):
+        return []
+    needs = card.get("needs") if isinstance(card.get("needs"), dict) else {}
+    if card.get("type") == "needs_you" and needs.get("kind") != "action":
+        return []
+    if asks_for_own_words(card) or _ONLY_YOU.search(_norm(_s(needs.get("ask")))):
+        return []
+    # Steps on a review page the session built for the user's own picks (a
+    # page this app or this machine serves, in needs.look) are choices, not chores.
+    if any(isinstance(lk, dict) and _OWN_REVIEW_PAGE.match(_s(lk.get("url"))) for lk in _items(needs.get("look"))):
+        return []
+    yours = [t for t in _step_texts(card) if not _ONLY_YOU.search(_norm(t))]
+    if not yours:
+        return []
+    shown = ", ".join(f"\"{_short_text(t, 50)}\"" for t in yours[:3])
+    return [f"These steps are not something only the user can do ({shown}). Clicking, toggling, picking "
+            "a folder, opening a page, installing or pasting is your job, whatever stands in the way: find "
+            "a way that needs no hands and no screen (a script, the program's own settings or files, its "
+            "command line or API, an install policy, a headless browser). The user is only ever handed a "
+            "password or code, a sign-in, a payment, an operating-system or owner approval, or something "
+            "physical; say which one in the step."]
+
+
 def handover_problems(card: dict) -> list[str]:
     """Work handed to the user that the session could do, or find a way to do."""
-    out: list[str] = []
+    out: list[str] = list(click_step_problems(card))
     t = card.get("type")
     needs = card.get("needs") if isinstance(card.get("needs"), dict) else {}
     runnable = []

@@ -19,7 +19,7 @@ SessionManager decides whether the preference is on and whether the session
 is one that talks to a person.
 
 Preference: ``smart_termination`` in kanban_config.json (System →
-Preferences → "Smart termination"), opt-in (off unless set to true).
+Preferences → "Smart termination"), on by default (off only when set to false).
 """
 
 from __future__ import annotations
@@ -530,7 +530,8 @@ def _review(message: str, *, continued: bool, sendbacks: int,
         bad = (unusable_problems(card, err) + tab_problems(full_card, err, freeform=fs, facts=facts)
                + unproven_claims(card, facts) + false_working(card, facts)
                + _ff.unproven_claims(card, ff_value, facts, fs)
-               + _ff.stray_unproven_claims(card, facts, fs) + unchecked + addons)
+               + _ff.stray_unproven_claims(card, facts, fs) + unchecked + addons
+               + locked_handover(card, facts))
         if not bad:
             return None
         return ("Smart termination: this summary cannot be used as it stands, so it was sent back "
@@ -639,6 +640,20 @@ def unproven_claims(card, facts) -> list:
         return []
 
 
+def locked_handover(card, facts) -> list:
+    """Work handed back to the user (click-steps, attempts that were only looking
+    around, a route the user refused, "you do it" ignored, a window left open).
+    Let through, the user does the session's job, so it keeps going back past
+    MAX_SENDBACKS too."""
+    if not isinstance(card, dict):
+        return []
+    try:
+        from engine import handoff_evidence as _ev
+        return list(_ev.locked_handover_problems(card, facts))
+    except Exception:
+        return []
+
+
 def false_working(card, facts) -> list:
     """A "working" card while nothing this session launched is still out.
     Let through, the user waits on work that will never report back, so it
@@ -671,7 +686,7 @@ def released_faults(message: str, sendbacks: int, facts=None, freeform=None) -> 
             + unproven_claims(card, facts) + false_working(card, facts)
             + _ff.unproven_claims(card, ff_value, facts, fs)
             + _ff.stray_unproven_claims(card, facts, fs)
-            + unchecked_problems(full_card, err))
+            + unchecked_problems(full_card, err) + locked_handover(card, facts))
 
 
 def tab_problems(card, err=None, freeform=None, facts=None) -> list:

@@ -2101,10 +2101,226 @@ def answer_after_work_problems(card: dict, facts: TurnFacts) -> list:
             "earlier question go in \"answer\" on that card."]
 
 
+# ── Handing the user the job ─────────────────────────────────────────────
+# A session that cannot see an easy way hands the owner click-steps, offers
+# him choices that cost him money, hands or screen time, brings back a route
+# he refused, or leaves its own window open on his screen.  Four checks, all
+# kept going back past the polish tries (``locked_handover_problems``):
+#   1. attempts are real: a To do or Blocked card that lists what it tried
+#      must have run at least MIN_TRIED real attempts this turn, and looking
+#      for a tool is not an attempt;
+#   2. his refusals stick: what he forbade in this task (taking over his
+#      screen, spending money, the store, doing it himself) may not come back
+#      in a choice, a step or the next line;
+#   3. "you do it" locks hand-offs: once he says so in this task, a choice
+#      that puts the work on him is refused;
+#   4. nothing of the session's is left open on his screen for him.
+
+# Tried entries that are only looking around, not an attempt at the job.
+_TOOL_HUNT = re.compile(
+    r"\b(?:look(?:ed)?|search(?:ed)?|check(?:ed)?)\s+(?:through\s+|for\s+|in\s+)?(?:my|this\s+session'?s|the|a|for\s+a)\s+tools?\b"
+    r"|\ba\s+tool\s+(?:to|that|for)\b|\bno\s+(?:such\s+)?tools?\b|\bnone\s+(?:here|available|found)\b"
+    r"|\btool\s*search\b", re.I)
+_POLICY_REFUSAL = re.compile(r"Blocked by the .{0,40}policy|permission policy|denied by (?:the )?(?:user|policy)"
+                             r"|safety block|refused by (?:the )?(?:session )?safety", re.I)
+_LOOK_ONLY = frozenset({"Read", "Grep", "Glob", "ToolSearch", "TodoWrite", "Skill", "LS"})
+
+
+def _real_attempts(facts: TurnFacts) -> list:
+    return [a for a in (facts.turn_actions or []) if a.tool and a.tool not in _LOOK_ONLY
+            and not _SUMMARY_WORK.search(a.detail or "")]
+
+
+def _gives_up(card: dict) -> bool:
+    needs = card.get("needs") if isinstance(card.get("needs"), dict) else {}
+    return card.get("type") == "blocked" or (card.get("type") == "needs_you" and needs.get("kind") == "action")
+
+
+def attempt_problems(card: dict, facts: TurnFacts) -> list:
+    if not _gives_up(card):
+        return []
+    from engine import handoff_rules  # local: handoff_rules imports this module
+    needs = card.get("needs") if isinstance(card.get("needs"), dict) else {}
+    tried_items = handoff_rules._items(needs.get("tried")) + handoff_rules._items(card.get("tried"))
+    if not tried_items and not handoff_rules._s(needs.get("only_you")) and card.get("type") != "blocked":
+        return []   # a plain sign-in or code request: nothing was tried, nothing is claimed
+    out = []
+    hunts = []
+    for it in tried_items:
+        txt = (handoff_rules._s(it.get("what")) + " " + handoff_rules._s(it.get("result"))) if isinstance(it, dict) \
+            else handoff_rules._s(it)
+        if _TOOL_HUNT.search(txt):
+            hunts.append(txt.strip())
+    if hunts:
+        out.append(f"\"tried\" lists looking for a tool as an attempt (\"{_short(hunts[0], 70)}\"). Not having a "
+                   "ready-made tool is where the work starts: write a script, use the program's own files, "
+                   "settings, command line or API, or a headless browser, and list those real attempts.")
+    if facts.turn_actions is not None and facts.complete:
+        from engine.handoff_rules import MIN_TRIED
+        real = _real_attempts(facts)
+        # A Blocked card stopped by a safety rule on the action itself is a
+        # real wall, not a reason to keep probing around the rule.
+        policy = card.get("type") == "blocked" and (
+            any(_POLICY_REFUSAL.search(a.output or "") for a in real)
+            or any(_POLICY_REFUSAL.search(handoff_rules._s(card.get(k))) for k in ("headline", "answer", "context")))
+        if len(real) < MIN_TRIED and not policy:
+            out.append(f"This card hands the job back after {len(real)} real attempt"
+                       f"{'' if len(real) == 1 else 's'} this turn (reading, searching and looking for tools do not "
+                       f"count). Try at least {MIN_TRIED} different ways that need no hands and no screen from the "
+                       "user, and do the work if one of them works.")
+    return out
+
+
+# What he forbids, and what in a card brings it back.  Each entry: a name, his
+# words that forbid it, his words that lift it again, and card text that
+# proposes it.  Only proposals are read (choices, steps, the ask and the next
+# line), never the card's account of what it avoided.
+_REFUSALS = (
+    ("taking over the user's screen",
+     re.compile(r"\b(?:stop|don'?t|do\s+not|never|no|without)\b[^.!?\n]{0,40}\b(?:tak\w*\s+over|touch\w*|driv\w*|"
+                r"us\w*|control\w*|mov\w*|grab\w*)\b[^.!?\n]{0,25}\b(?:my|the)\s+(?:mother\s*\w*\s+)?(?:screen|desktop|"
+                r"mouse|keyboard|chrome|browser|computer)\b|\bheadless(?:ly)?\b", re.I),
+     re.compile(r"\b(?:you\s+can|ok(?:ay)?\s+to|go\s+ahead\s+and|fine,?\s+)\s*(?:use|take\s+over|drive)\s+my\s+"
+                r"(?:screen|desktop|chrome|browser)\b", re.I),
+     re.compile(r"\b(?:on-?screen|your\s+(?:open\s+|live\s+)?(?:screen|desktop|chrome|browser)\s+(?:pass|takeover)|"
+                r"(?:drive|click\s+through|take\s+over|flash\w*)\s+(?:on\s+)?your\s+(?:open\s+|live\s+)?"
+                r"(?:screen|desktop|chrome|browser|extensions\s+page)|two-second\s+pass|visible\s+(?:browser|window))", re.I)),
+    ("spending money",
+     re.compile(r"\b(?:not|no|never|don'?t|won'?t)\b[^.!?\n]{0,20}\b(?:spend\w*|pay\w*|money|buy\w*|purchas\w*)\b", re.I),
+     re.compile(r"\b(?:ok(?:ay)?\s+to|fine\s+to|i'?ll|go\s+ahead\s+and)\s+(?:pay|spend)\b", re.I),
+     re.compile(r"[$€£]\s?\d|\b(?:\d+\s*(?:dollars|usd|euros?)|one-off\s+fee|registration\s+fee|subscription|"
+                r"you\s+pay|pay\s+(?:the|a|\$)|paid\s+(?:plan|tier|account))\b", re.I)),
+    ("a public store listing",
+     re.compile(r"\b(?:not|no|nor|never|don'?t|shouldn'?t)\b[^.!?\n]{0,30}\b(?:list\w*|publish\w*|put\w*)\b"
+                r"[^.!?\n]{0,20}\bstore\b", re.I),
+     re.compile(r"\b(?:ok(?:ay)?\s+to|go\s+ahead\s+and|fine\s+to)\s+(?:list|publish)\b", re.I),
+     re.compile(r"\b(?:web\s+store|app\s+store|play\s+store|store\s+listing|unlisted\s+listing|publish\s+it)\b", re.I)),
+)
+# "You do it": he will not do the work himself.
+_YOU_DO_IT = re.compile(
+    r"\byou\s+(?:\w+\s+)?do\s+it\b|\bdo\s+(?:your|ur)\s+(?:\w+\s+)?job\b|\b(?:stop|quit)\s+(?:with\s+the\s+)?"
+    r"(?:\w+\s+)?(?:telling|asking|making)\s+me\s+(?:to\s+)?(?:do|run|click)\b"
+    r"|\b(?:not|never)\s+(?:\w+\s+)?doing\s+(?:this|it|that)\s+for\s+you\b|\bdon'?t\s+make\s+me\b"
+    r"|\bwithout\s+(?:\w+\s+)?telling\s+me\s+to\b|\bi'?m\s+not\s+(?:\w+\s+)?doing\s+(?:this|it|that)\b", re.I)
+_LIFT_YOU_DO_IT = re.compile(r"\b(?:i'?ll|i\s+will|let\s+me)\s+(?:\w+\s+)?(?:do|click|handle|install)\s+it\b", re.I)
+# A choice that puts the work on him.
+_ON_HIM = re.compile(
+    r"\byou\s+(?:make|click|do|run|install|flip|press|pick|load|sign\s+up|register|set\s+up|handle|open|paste)\b"
+    r"|\byour\s+(?:\w+-second\s+)?(?:click|one\s+click|clicks|hands)\b|\b(?:by\s+hand|yourself|manually)\b", re.I)
+_PROP_NEGATED = re.compile(r"\b(?:no|not|never|without|nor|zero|don'?t|won'?t|stop\w*)\b[^.;,!?]{0,25}$", re.I)
+
+
+def _proposals(card: dict) -> list:
+    """(where, text) for what the card proposes: its choices, steps, ask, next, offer."""
+    needs = card.get("needs") if isinstance(card.get("needs"), dict) else {}
+    out = [("needs.ask", needs.get("ask")), ("needs.next", needs.get("next")), ("offer", card.get("offer"))]
+    for st in needs.get("steps") or []:
+        out.append(("needs.steps", st.get("text") if isinstance(st, dict) else st))
+    for r in needs.get("replies") or []:
+        if isinstance(r, dict):
+            name = r.get("label") or r.get("key") or "a choice"
+            for k in ("label", "reply", "what", "gain", "detail"):
+                out.append((f"the choice \"{_short(str(name), 40)}\"", r.get(k)))
+    return [(w, t) for w, t in out if isinstance(t, str) and t.strip()]
+
+
+def _proposes(rx, text: str):
+    for m in rx.finditer(text):
+        if not _PROP_NEGATED.search(text[:m.start()]):
+            return m
+    return None
+
+
+def _in_force(forbid, lift, requests: list):
+    """His latest words forbidding it, unless a later message lifts it."""
+    said = None
+    for r in requests:
+        m = forbid.search(r)
+        if m:
+            said = r
+        elif said and lift.search(r):
+            said = None
+    return said
+
+
+def refusal_problems(card: dict, facts: TurnFacts) -> list:
+    requests = list(facts.requests or [])
+    if not requests:
+        return []
+    props = _proposals(card)
+    if not props:
+        return []
+    out = []
+    for name, forbid, lift, rx in _REFUSALS:
+        said = _in_force(forbid, lift, requests)
+        if not said:
+            continue
+        for where, text in props:
+            m = _proposes(rx, text)
+            if m:
+                out.append(f"{where} brings back {name} (\"{_short(m.group(0), 40)}\"), which the user ruled out in "
+                           f"this task: \"{_short(said, 120)}\". Drop it, and find a way that keeps to everything the "
+                           "user said.")
+                break
+    said = _in_force(_YOU_DO_IT, _LIFT_YOU_DO_IT, requests)
+    if said:
+        needs = card.get("needs") if isinstance(card.get("needs"), dict) else {}
+        for where, text in props:
+            if where.startswith("needs.steps"):
+                continue   # steps are judged by the closed list of what only a person can do
+            m = _proposes(_ON_HIM, text)
+            if m:
+                out.append(f"{where} puts the work on the user (\"{_short(m.group(0), 40)}\"), though this task asked "
+                           f"you to do it: \"{_short(said, 120)}\". Do it yourself; only a password or code, "
+                           "a sign-in, a payment, an approval or something physical may be asked of the user.")
+                break
+        if needs.get("kind") == "action" and card.get("type") == "needs_you":
+            from engine import handoff_rules
+            if not handoff_rules._step_texts(card) and not handoff_rules._ONLY_YOU.search(
+                    handoff_rules._s(needs.get("ask"))) and not handoff_rules.asks_for_own_words(card):
+                out.append(f"This To do hands the user a job, though this task asked you to do it: "
+                           f"\"{_short(said, 120)}\". Do it yourself.")
+    return out
+
+
+# Something of the session's left on his screen for him to close.
+_MESS_LEFT = re.compile(
+    r"\b(?:left|leave|leaving)\s+(?:it|them|that|this|the\s+\w+(?:\s+\w+)?)\s+(?:open\s+)?for\s+you\b"
+    r"|\b(?:I|I'?ve|I\s+had)\s+opened\b[^.\n]{0,60}\b(?:is|are)\s+still\s+(?:open|up|showing|on\s+your\s+screen)\b"
+    r"|\bstill\s+open\s+on\s+your\s+screen\b"
+    r"|\byou(?:'ll|\s+will)?\s+(?:need\s+to|have\s+to|may\s+want\s+to)\s+close\s+(?:it|them|that|the|my)\b"
+    r"(?!\s+session)",
+    re.I)
+
+
+def mess_problems(card: dict) -> list:
+    for where in _TAB_FIELDS + ("what_was_done",):
+        v = card.get(where)
+        if isinstance(v, str):
+            m = _MESS_LEFT.search(v)
+            if m:
+                return [f"{where} leaves something of yours open for the user (\"{_short(m.group(0), 70)}\"). Close "
+                        "what you opened yourself, without moving the user's screen (end the process, or the "
+                        "program's own command for it), then say it is closed."]
+    return []
+
+
+def locked_handover_problems(card, facts) -> list:
+    """The hand-off rules that keep sending back past the polish tries, up to
+    the hard ceiling: a session must not out-wait them."""
+    if not isinstance(card, dict):
+        return []
+    from engine import handoff_rules
+    out = handoff_rules.click_step_problems(card) + mess_problems(card)
+    if facts is not None:
+        out += attempt_problems(card, facts) + refusal_problems(card, facts)
+    return out
+
+
 def problems(card: dict, facts: Optional[TurnFacts]) -> list:
     if not isinstance(card, dict):
         return []
-    out = (standalone_problems(card) + hope_problems(card) + chore_problems(card)
+    out = (standalone_problems(card) + hope_problems(card) + chore_problems(card) + mess_problems(card)
            + blame_problems(card, getattr(facts, "others_working", None) if facts is not None else None))
     if facts is None:
         return out
@@ -2115,4 +2331,5 @@ def problems(card: dict, facts: Optional[TurnFacts]) -> list:
             + one_version_problems(card, facts) + refine_variants_problems(card, facts)
             + direction_variants_problems(card, facts)
             + (real_product_problems(card, facts) or screenshot_variants_problems(card, facts))
-            + answer_after_work_problems(card, facts))
+            + answer_after_work_problems(card, facts)
+            + attempt_problems(card, facts) + refusal_problems(card, facts))

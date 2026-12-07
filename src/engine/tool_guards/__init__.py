@@ -85,6 +85,13 @@ def decide(tool_name: str, tool_input, cwd: str = "", config=None):
     why = publish_guard.decide(tool_name, tool_input, cwd)
     if why:
         return f"[{publish_guard.NAME}] {why}"
+    try:
+        from engine import screen_guard
+        why = screen_guard.decide(tool_name, tool_input, cwd)
+    except Exception:   # noqa: BLE001 - a broken screen guard never stops every session
+        why = None
+    if why:
+        return f"[{screen_guard.NAME}] {why}"
     hay = _text(tool_name, tool_input)
     # Buttons only a person may press: a session is refused any tool call
     # that names them, whatever the tool (a request, a script, a file edit).

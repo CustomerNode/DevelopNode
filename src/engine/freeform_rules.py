@@ -791,6 +791,7 @@ CLASSIFICATION = {
     "_checks": "enforced:HAND_BACK,CHORES; observed:UNFINISHED,BLAME,PARKED; excluded:style",
     "label_problems": "excluded",
     "standalone_problems": "not seen", "hope_problems": "not seen", "chore_problems": "enforced",
+    "attempt_problems": "not seen", "refusal_problems": "not seen", "mess_problems": "not seen",
     "blame_problems": "observed",
     "drift_problems": "not seen", "claim_problems": "enforced", "research_problems": "enforced",
     "request_problems": "not seen", "reviewer_problems": "not seen", "working_problems": "not seen",

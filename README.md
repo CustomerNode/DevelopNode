@@ -38,7 +38,7 @@ The vocabulary, used the same way in the app, the settings and this document: a 
 
 ### Smart termination: every session ends in something you can act on in seconds
 
-Turn it on under **System → Preferences → Smart termination** (it is off by default).
+It is on by default; turn it off under **System → Preferences → Smart termination**.
 
 Every turn of every session ends in a **handoff card** with the same shape, whatever the session did:
 

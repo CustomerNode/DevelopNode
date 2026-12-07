@@ -124,6 +124,8 @@ KNOBS = [
      "Set to 0 to stop saving a copy of each picture a passing summary shows (common/card_pictures.py); without the copies, a summary whose picture a session later deleted draws it broken. The test suite sets it to 0."),
     ("VIBENODE_CARD_PICTURES_DIR", "Session Engine", "",
      "Where the saved summary pictures are kept; default data/card_pictures. The tests point it at a temp folder."),
+    ("VIBENODE_SCREEN_GUARD", "Session Engine", "1",
+     "Set to 0 to let sessions run commands that drive the visible desktop (UI Automation, simulated keys or mouse, a browser started without --headless). On by default: such a command is refused before it runs (src/engine/screen_guard.py)."),
     ("VIBENODE_HANDOFF_SELF_CHECK", "Session Engine", "1",
      "Set to 0 to let Smart termination accept a summary the session never ran through the self-check (daemon/handoff_check.py). The test suite sets it to 0 for its made-up cards."),
     ("VIBENODE_FREEFORM_DISABLE", "Session Engine", "",

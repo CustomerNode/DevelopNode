@@ -75,6 +75,12 @@ def api_projects():
         if not display.replace("\\", "/").lower().startswith(filter_base + "/"):
             continue
         count = sum(1 for _ in d.glob("*.jsonl"))
+        # A project with no session whose folder does not exist is a stub the
+        # CLI or this app left behind (e.g. "CustomerNode.<hash>", holding only
+        # a connector-downloads folder and bookkeeping files): never shown.
+        # A real project just added has its folder on disk, so it still shows.
+        if count == 0 and not Path(display).is_dir():
+            continue
         results.append({
             "encoded": d.name,
             "display": display,

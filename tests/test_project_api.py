@@ -56,6 +56,22 @@ class TestListProjects:
         assert len(data) >= 1
         assert data[0]["session_count"] >= 1
 
+    def test_hides_empty_project_whose_folder_is_gone(self, project_app, monkeypatch, tmp_path):
+        """A sessionless stub pointing at a folder that does not exist is hidden;
+        an empty project whose folder exists (just added) still shows."""
+        _, client, projects_dir = project_app
+        real = tmp_path / "realproj"
+        real.mkdir()
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        base = str(tmp_path).replace("\\", "/")
+        paths = {"stub": base + "/CustomerNode.184a74d5edecc25e", "real": base + "/realproj"}
+        monkeypatch.setattr("web.routes.project_api._decode_project", lambda name: paths[name])
+        (projects_dir / "stub").mkdir()
+        (projects_dir / "stub" / "connector-downloads").mkdir()
+        (projects_dir / "real").mkdir()
+        data = client.get('/api/projects').get_json()
+        assert [p["encoded"] for p in data] == ["real"]
+
 
 class TestSetProject:
 

@@ -171,7 +171,131 @@ function _renderSubsessionToolbar(panelEl, sess) {
   }
 }
 
+// ── Subsession in the top bar: the parent's name before the title (a path,
+// "Parent › this session") and Report to parent + Auto beside the ••• menu.
+// The banner and the strip above the composer are still rendered: on a desktop
+// with the top bar CSS hides them (topbar.css), everywhere else they are the
+// only place these controls live (a phone has no top bar).
+const _SUB_SEP_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+const _SUB_UP_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
+
+// The title a subsession was created with starts "[sub] Board task: …"; the
+// path in front of it already says it is a subsession of what.
+function _subsessionShortTitle(text) {
+  return String(text || '').replace(/^\s*\[sub\]\s*/i, '').replace(/^Board task:\s*/i, '') || String(text || '');
+}
+
+function _syncSubsessionTopbar(sid) {
+  const tb = document.getElementById('main-toolbar');
+  const title = document.getElementById('main-title');
+  if (!tb || !title) return;
+  const sess = sid ? _findSessionInList(sid) : null;
+  const isSub = _isSubsessionForUI(sess);
+  const kids = (!isSub && sess && typeof allSessions !== 'undefined' && Array.isArray(allSessions))
+    ? allSessions.filter(x => x && x.parent_session_id === sess.id) : [];
+  ['vn-sub-crumb', 'vn-sub-acts', 'vn-sub-kids'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.remove();
+  });
+  if (!isSub && kids.length) { _renderSubsessionKidsButton(tb, sid, kids); return; }
+  if (!isSub) return;
+
+  // Shorten the shown title; renames read data-custom-title, so the full
+  // name is still what the rename box offers.
+  if (/^\s*\[sub\]/i.test(title.textContent)) title.textContent = _subsessionShortTitle(title.textContent);
+  if (!title._vnSubObs) {
+    title._vnSubObs = new MutationObserver(() => {
+      const cur = document.getElementById('vn-sub-crumb');
+      if (cur && /^\s*\[sub\]/i.test(title.textContent)) title.textContent = _subsessionShortTitle(title.textContent);
+    });
+    title._vnSubObs.observe(title, { childList: true, characterData: true, subtree: true });
+  }
+
+  const parent = _findSessionInList(sess.parent_session_id);
+  const parentName = parent
+    ? (parent.custom_title || parent.display_title || sess.parent_session_id.slice(0, 8))
+    : sess.parent_session_id.slice(0, 8);
+
+  let crumb = document.getElementById('vn-sub-crumb');
+  if (!crumb) {
+    crumb = document.createElement('span');
+    crumb.id = 'vn-sub-crumb';
+    crumb.dataset.sid = sid;
+    tb.insertBefore(crumb, title);
+  }
+  crumb.innerHTML = parent
+    ? '<a href="#" class="vn-sub-parent" title="Open the parent session">' + escHtml(parentName) + '</a>'
+      + '<span class="vn-sub-sep">' + _SUB_SEP_SVG + '</span>'
+    : '<span class="vn-sub-parent deleted" title="The parent session was deleted">' + escHtml(parentName) + '</span>'
+      + '<span class="vn-sub-sep">' + _SUB_SEP_SVG + '</span>';
+  const link = crumb.querySelector('a.vn-sub-parent');
+  if (link) link.addEventListener('click', ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    if (typeof openInGUI === 'function') openInGUI(sess.parent_session_id);
+  });
+
+  let acts = document.getElementById('vn-sub-acts');
+  if (!acts) {
+    acts = document.createElement('span');
+    acts.id = 'vn-sub-acts';
+    acts.dataset.sid = sid;
+    const dots = document.getElementById('grp-analyze');
+    tb.insertBefore(acts, dots && dots.parentNode === tb ? dots : null);
+  }
+  acts.innerHTML =
+    (parent
+      ? '<button type="button" class="vn-sub-report">' + _SUB_UP_SVG + 'Report to parent</button>'
+      : '<button type="button" class="vn-sub-report" disabled title="Parent session no longer exists">' + _SUB_UP_SVG + 'Report to parent</button>')
+    + '<label class="vn-sub-auto" title="Report to the parent by itself whenever this session stops">'
+    + '<input type="checkbox"' + (sess.auto_report_on_idle ? ' checked' : '') + '> Auto</label>';
+  const rb = acts.querySelector('.vn-sub-report');
+  if (rb && !rb.disabled) rb.addEventListener('click', () => _subsessionReportToParent(sid));
+  const cb = acts.querySelector('.vn-sub-auto input');
+  cb.addEventListener('change', () => _subsessionToggleAutoReport(sid, cb.checked));
+}
+
+// A main session with subsessions: "N subsessions" beside the •••, opening a
+// list of them; picking one opens it (the subsession's path leads back).
+function _renderSubsessionKidsButton(tb, sid, kids) {
+  const wrap = document.createElement('span');
+  wrap.id = 'vn-sub-kids';
+  wrap.dataset.sid = sid;
+  const noun = kids.length === 1 ? 'subsession' : 'subsessions';
+  wrap.innerHTML =
+    '<button type="button" class="vn-sub-kids-btn" aria-haspopup="true" aria-expanded="false">'
+    + kids.length + ' ' + noun
+    + '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>'
+    + '</button>'
+    + '<div class="vn-sub-kids-menu" role="menu">'
+    + kids.map(k => '<button type="button" role="menuitem" data-kid="' + escHtml(k.id) + '">'
+        + escHtml(_subsessionShortTitle(k.custom_title || k.display_title || k.id.slice(0, 8))) + '</button>').join('')
+    + '</div>';
+  const dots = document.getElementById('grp-analyze');
+  tb.insertBefore(wrap, dots && dots.parentNode === tb ? dots : null);
+  const btn = wrap.querySelector('.vn-sub-kids-btn');
+  const close = () => { wrap.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); };
+  btn.addEventListener('click', ev => {
+    ev.stopPropagation();
+    const open = !wrap.classList.contains('open');
+    wrap.classList.toggle('open', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  wrap.querySelectorAll('[data-kid]').forEach(b => b.addEventListener('click', () => {
+    close();
+    if (typeof openInGUI === 'function') openInGUI(b.getAttribute('data-kid'));
+  }));
+  // One document listener for the page's lifetime (the button is redrawn on
+  // every state change); it closes whichever list is open.
+  if (!window._vnSubKidsDocWired) {
+    window._vnSubKidsDocWired = true;
+    const shut = () => { const w = document.getElementById('vn-sub-kids'); if (w) { w.classList.remove('open'); const b = w.querySelector('.vn-sub-kids-btn'); if (b) b.setAttribute('aria-expanded', 'false'); } };
+    document.addEventListener('click', ev => { const w = document.getElementById('vn-sub-kids'); if (w && !w.contains(ev.target)) shut(); });
+    document.addEventListener('keydown', ev => { if (ev.key === 'Escape') shut(); });
+  }
+}
+
 function _renderSubsessionAffordances(sid) {
+  try { _syncSubsessionTopbar(sid); } catch (_) {}
   const panelEl = document.getElementById('live-panel');
   if (!panelEl) return;
   const sess = _findSessionInList(sid);
@@ -349,6 +473,10 @@ async function _subsessionToggleAutoReport(childSid, on) {
   const key = 'vn.subsession.autoreport.' + childSid;
   if (on) localStorage.setItem(key, '1');
   else localStorage.removeItem(key);
+  // Keep the local record in step so a redraw before the next state push
+  // does not flip the Auto tick back.
+  const _s = _findSessionInList(childSid);
+  if (_s) _s.auto_report_on_idle = !!on;
   // Phase 6.5 P1-4: also tell the daemon so it can fire auto-reports
   // on IDLE transitions.  localStorage alone only persists the UI
   // checkbox state — the actual auto-report behavior lives in the

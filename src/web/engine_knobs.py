@@ -108,6 +108,8 @@ KNOBS = [
      "Each new session's CLI runs inside its own Session Host process, so a Session Engine restart reattaches the session (turn in flight, pending permission, timers) instead of resuming it. Costs about 0.2 s on a session's first connect and about 36 MB per live session. Set to 0 to run new CLIs inside the engine as before; hosts already running are reattached whatever this says."),
     ("VIBENODE_SESSION_PRIORITY", "Session Engine", "",
      "Session CLIs run below normal CPU priority (Windows priority class, POSIX nice 5), and everything they start inherits it, so the desktop stays responsive. Set to normal (or 0 / off) to run them at normal priority."),
+    ("VIBENODE_SESSION_CPU_CEILING", "Session Engine", "",
+     "A ceiling on the processor time all sessions' work may use together, as a percentage of the whole machine (50 = half of all cores; 0 or 100 = no ceiling). Overrides the session_cpu_ceiling preference. Every session CLI, and whatever it starts, shares one Windows job object capped at that share; read each time a CLI starts. Windows only; elsewhere sessions run uncapped (src/engine/session_cpu_ceiling.py)."),
     ("VIBENODE_RUNQ", "Session Engine", "1",
      "Heavy jobs sessions start (pytest, vitest, jest, tsc, builds, go / cargo / docker builds and tests) wait for room in a machine-wide queue, and an identical run on unchanged code that just passed is replayed. Set to 0 to launch sessions without the queue."),
     ("VIBENODE_HOST_ORPHAN_MINUTES", "Session Engine", "30",

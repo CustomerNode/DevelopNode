@@ -13,6 +13,8 @@ function setToolbarSession(id, titleText, isUntitled, customTitle) {
   titleEl.dataset.customTitle = customTitle || '';
   titleEl.dataset.editable = id ? 'true' : 'false';
   titleEl.title = id ? 'Click to rename' : '';
+  // A subsession shows its parent before the title; any other session clears it.
+  if (typeof _syncSubsessionTopbar === 'function') { try { _syncSubsessionTopbar(id); } catch (_) {} }
   // Enable/disable action buttons regardless of view mode — the Actions
   // popup uses these same buttons even in kanban mode.
   ['btn-autoname','btn-open','btn-open-gui','btn-delete','btn-duplicate','btn-continue','btn-summary','btn-extract','btn-export','btn-fork','btn-rewind','btn-fork-rewind','btn-spawn-subsession'].forEach(b => {

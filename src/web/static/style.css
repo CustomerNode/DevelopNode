@@ -13596,7 +13596,7 @@ body.mc-mode #main-panel { width: 100% !important; margin-left: 0 !important; he
   gap: var(--sp-3);
   padding: 6px 12px;
   font-size: var(--fs-md);
-  color: var(--text, #ddd);
+  color: var(--text-primary);
   border-bottom: 1px solid var(--border, rgba(127,127,127,0.2));
 }
 .session-role-banner.role-subsession {
@@ -13617,9 +13617,9 @@ body.mc-mode #main-panel { width: 100% !important; margin-left: 0 !important; he
 }
 .role-badge-sub  { background: #ff9500; color: #1a1300; }
 .role-badge-main { background: #4a90e2; color: #061626; }
-.role-banner-text { color: var(--text-muted, #aaa); }
+.role-banner-text { color: var(--text-muted); }
 .role-banner-text .subsession-bc-parent {
-  color: var(--text, #ddd);
+  color: var(--text-primary);
   text-decoration: underline;
   cursor: pointer;
 }
@@ -13627,6 +13627,9 @@ body.mc-mode #main-panel { width: 100% !important; margin-left: 0 !important; he
   text-decoration: line-through;
   opacity: 0.7;
 }
+/* The pinned first-message pill is placed from the panel's top edge; with the
+   banner above the thread it must start below the banner, not on top of it. */
+.session-role-banner + .sticky-user-bar { top: 37px; }
 
 /* ── Parent inbox strip (live panel) — see Phase 6. ── */
 .subsession-inbox-strip {
@@ -13638,7 +13641,7 @@ body.mc-mode #main-panel { width: 100% !important; margin-left: 0 !important; he
   border-top: 1px solid rgba(255, 149, 0, 0.3);
   border-bottom: 1px solid rgba(255, 149, 0, 0.3);
   font-size: var(--fs-md);
-  color: var(--text, #ddd);
+  color: var(--text-primary);
 }
 .subsession-inbox-strip-text { flex: 1; }
 .subsession-inbox-strip-action {
@@ -13691,8 +13694,8 @@ body.mc-mode #main-panel { width: 100% !important; margin-left: 0 !important; he
 }
 .subsession-action-btn {
   background: none;
-  border: 1px solid var(--text-muted, #555);
-  color: var(--text, #ddd);
+  border: 1px solid rgba(128,128,128,.45);
+  color: var(--text-primary);
   padding: 2px 8px;
   border-radius: var(--r-xs);
   font-size: var(--fs-sm);
@@ -13720,8 +13723,8 @@ body.mc-mode #main-panel { width: 100% !important; margin-left: 0 !important; he
   z-index: 10000;
 }
 .subsession-report-card {
-  background: var(--bg, #1a1d23);
-  border: 1px solid var(--border, #30363d);
+  background: var(--bg-card);
+  border: 1px solid rgba(128,128,128,.3);
   border-radius: var(--r-sm);
   padding: var(--sp-6);
   max-width: 520px;
@@ -13733,7 +13736,7 @@ body.mc-mode #main-panel { width: 100% !important; margin-left: 0 !important; he
 .subsession-report-title {
   font-size: var(--fs-xl);
   font-weight: 600;
-  color: var(--text, #ddd);
+  color: var(--text-primary);
 }
 .subsession-report-help {
   font-size: var(--fs-sm);
@@ -13742,8 +13745,8 @@ body.mc-mode #main-panel { width: 100% !important; margin-left: 0 !important; he
 .subsession-report-textarea {
   width: 100%;
   background: var(--bg-secondary, #1f2329);
-  border: 1px solid var(--border, #30363d);
-  color: var(--text, #ddd);
+  border: 1px solid rgba(128,128,128,.3);
+  color: var(--text-primary);
   padding: var(--sp-3);
   border-radius: var(--r-xs);
   font-family: inherit;
@@ -13759,8 +13762,8 @@ body.mc-mode #main-panel { width: 100% !important; margin-left: 0 !important; he
 .subsession-report-cancel,
 .subsession-report-send {
   background: none;
-  border: 1px solid var(--border, #30363d);
-  color: var(--text, #ddd);
+  border: 1px solid rgba(128,128,128,.3);
+  color: var(--text-primary);
   padding: 4px 12px;
   border-radius: var(--r-xs);
   cursor: pointer;

@@ -514,6 +514,74 @@ def test_holding_a_lifted_card_still_never_opens_the_menu(browser):
 
 
 @pytest.mark.slow
+def test_hold_still_then_drag_moves_the_card_and_opens_no_menu(browser):
+    """Press, hold still past the press-and-hold time, then move: a mouse
+    user picking a card up.  The menu used to open at 500 ms and the drag never
+    happened; a right-click is the menu for a mouse."""
+    rows = _ranked({1: 0, 3: 1})
+    ids = _ids(rows)
+    posts = []
+    app = FakeApp(browser, rows, extra_routes=_order_route(posts), clock=True)
+    try:
+        app.eval(NO_SPLASH)
+        x, y = _center(app.page, f".wf-card[data-sid='{ids[3]}']")
+        app.page.mouse.move(x, y)
+        app.page.mouse.down()
+        app.advance(900)
+        assert not app.eval("() => !!document.querySelector('.session-ctx-menu')")
+        app.page.mouse.move(x + 8, y + 4, steps=3)
+        _over(app.page, f".wf-card[data-sid='{ids[1]}']")
+        assert app.eval(CARD_ORDER)[:2] == [ids[3], ids[1]]
+        app.page.mouse.up()
+        app.page.wait_for_function(SETTLED, timeout=3000)
+        assert _wait_posts(app, posts, 1) == [{"order": [ids[3], ids[1]], "project": PROJECT}]
+        assert not app.eval("() => !!document.querySelector('.session-ctx-menu')")
+        # An unpinned card still opens its menu on a hold.
+        x, y = _center(app.page, f".wf-card[data-sid='{ids[0]}']")
+        app.page.mouse.move(x, y)
+        app.page.mouse.down()
+        app.advance(900)
+        assert app.eval("() => !!document.querySelector('.session-ctx-menu')")
+        app.page.mouse.up()
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_pinned_cards_drag_with_several_projects_shown(browser):
+    """The "3 of 5 projects" view used to give no card data-pin-drag, so a
+    press only ever opened the hold menu.  A pinned card moves among its own
+    project's pinned ones and the order is saved to that project."""
+    rows = _ranked({1: 0, 3: 1, 5: 2})
+    ids = _ids(rows)
+    other = "-made-up-other-project"
+    posts = []
+    app = FakeApp(browser, rows, extra_routes=_order_route(posts), clock=True)
+    try:
+        app.eval(NO_SPLASH)
+        app.eval("""([ids, mine, other]) => {
+            localStorage.setItem('vnAllProjects', '1');
+            ids.forEach((id, i) => { SessionStore.get(id)._project = i === 5 ? other : mine; });
+            filterSessions(); }""", [ids, PROJECT, other])
+        app.page.wait_for_function("() => document.querySelectorAll('[data-pin-drag]').length === 3", timeout=3000)
+        x, y = _center(app.page, f".wf-card[data-sid='{ids[3]}']")
+        app.page.mouse.move(x, y)
+        app.page.mouse.down()
+        app.advance(900)
+        assert not app.eval("() => !!document.querySelector('.session-ctx-menu')")
+        app.page.mouse.move(x + 8, y + 4, steps=3)
+        _over(app.page, f".wf-card[data-sid='{ids[1]}']")
+        assert app.eval(CARD_ORDER)[:2] == [ids[3], ids[1]]
+        app.page.mouse.up()
+        app.page.wait_for_function(SETTLED, timeout=3000)
+        # Saved to its own project, with only that project's pinned sessions.
+        assert _wait_posts(app, posts, 1) == [{"order": [ids[3], ids[1]], "project": PROJECT}]
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
 def test_a_plain_click_on_a_pinned_card_still_opens_it(browser):
     rows = _ranked({1: 0})
     ids = _ids(rows)
@@ -543,6 +611,40 @@ def test_pinned_rows_reorder_live_in_the_list(browser):
         app.page.mouse.up()
         app.page.wait_for_function(SETTLED, timeout=3000)
         assert _wait_posts(app, posts, 1) == [{"order": [ids[2], ids[4], ids[0]], "project": PROJECT}]
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+# Chrome on a display whose only mouse is a remote-desktop one (X11's XTEST
+# pointer), and on Windows touchscreen laptops, answers "no" to the hover and
+# fine-pointer queries even while a real mouse moves.
+_NO_FINE_POINTER = """(() => { const mm = window.matchMedia.bind(window);
+  window.matchMedia = q => /hover|pointer/.test(q)
+    ? {matches: false, media: q, onchange: null, addListener() {}, removeListener() {},
+       addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; }}
+    : mm(q); })();"""
+
+
+@pytest.mark.slow
+def test_pinned_cards_drag_when_the_browser_denies_a_fine_pointer(browser):
+    rows = _ranked({1: 0, 3: 1})
+    ids = _ids(rows)
+    posts = []
+    app = FakeApp(browser, rows, extra_routes=_order_route(posts), clock=True,
+                  init=_NO_FINE_POINTER + "\n" + init_script())
+    try:
+        app.eval(NO_SPLASH)
+        assert not app.eval("() => matchMedia('(hover: hover) and (pointer: fine)').matches")
+        app.page.mouse.move(5, 5)
+        app.page.mouse.move(9, 9)
+        app.page.wait_for_function("() => document.querySelectorAll('[data-pin-drag]').length === 2", timeout=3000)
+        _lift(app.page, f".wf-card[data-sid='{ids[3]}']")
+        _over(app.page, f".wf-card[data-sid='{ids[1]}']")
+        assert app.eval(CARD_ORDER)[:2] == [ids[3], ids[1]]
+        app.page.mouse.up()
+        app.page.wait_for_function(SETTLED, timeout=3000)
+        assert _wait_posts(app, posts, 1) == [{"order": [ids[3], ids[1]], "project": PROJECT}]
         assert not app.errors, app.errors
     finally:
         app.close()
@@ -645,8 +747,10 @@ def test_a_touch_screen_shows_only_pinned_pins(browser):
             [c.dataset.sid, getComputedStyle(c.querySelector('.vn-pin')).display !== 'none'])""")
         assert shown[0] == [rows[1]["id"], True]
         assert all(not vis for _sid, vis in shown[1:]), shown
-        # Press-and-hold is the menu there: nothing is draggable.
-        assert app.eval("() => document.querySelectorAll('[data-pin-drag]').length") == 0
+        # Press-and-hold is the menu there: a touch press never lifts a card.
+        app.eval("""() => { const el = document.querySelector('[data-pin-drag]');
+            _pinDragDown({button: 0, pointerType: 'touch', target: el, clientX: 0, clientY: 0, pointerId: 1}); }""")
+        assert app.eval("() => _pinDrag === null")
     finally:
         app.close()
 

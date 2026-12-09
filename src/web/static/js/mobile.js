@@ -469,6 +469,10 @@
       if (kind === "mouse" && button !== 0) return;
       var el = findSessionEl(target);
       if (!el) return;
+      // A mouse or pen press on a pinned session is a drag to reorder it, however
+      // long it is held before moving (sessions.js _pinDragDown); its menu
+      // is the right-click.  Arming here opened the menu under a hold-then-move.
+      if (kind !== "touch" && el.closest("[data-pin-drag]")) return;
       var sid = el.getAttribute("data-sid");
       if (!sid) return;
       if (_armedFor === sid && timer) return;   // already armed by peer event

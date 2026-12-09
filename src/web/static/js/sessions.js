@@ -721,32 +721,39 @@ function unpinSession(sid) {
   return toggleSessionPin(sid);
 }
 
-/** The pinned sessions, top first, as the sidebar shows them now. */
-function _pinnedOrder() {
+/** The project a session's pin is saved in: its own one in the several-projects view. */
+function _pinProject(sid) {
+  return window.VNAllProjects ? VNAllProjects.projectFor(sid) : (localStorage.getItem('activeProject') || '');
+}
+
+/** The pinned sessions, top first, as the sidebar shows them now; with
+ *  `project`, only that project's (pins are ordered per project). */
+function _pinnedOrder(project) {
   const list = typeof allSessions !== 'undefined' ? allSessions : [];
   const sorter = (typeof sessionDisplayMode !== 'undefined' && sessionDisplayMode === 'list') || typeof wfSortedSessions !== 'function'
     ? sortedSessions : wfSortedSessions;
-  return sorter(list).filter(s => isSessionPinned(s.id)).map(s => s.id);
+  return sorter(list).filter(s => isSessionPinned(s.id) && (project == null || _pinProject(s.id) === project)).map(s => s.id);
 }
 
 /** Drop a pinned session before or after another pinned one, and save the
  *  new order.  The order covers every pinned session, including any a
  *  filter hides, so a drag never loses one's place.  Same save rule as a pin. */
 function movePinnedSession(sid, targetSid, after) {
-  const order = _pinnedOrder();
+  const project = _pinProject(sid);
+  const order = _pinnedOrder(project);
   if (sid === targetSid || order.indexOf(sid) < 0 || order.indexOf(targetSid) < 0) return Promise.resolve(false);
   order.splice(order.indexOf(sid), 1);
   order.splice(order.indexOf(targetSid) + (after ? 1 : 0), 0, sid);
-  return _savePinOrder(order, true);
+  return _savePinOrder(order, true, project);
 }
 
 /** Show and save a whole pinned order (top first).  `render` false: the
  *  screen already shows it (a drag moved the cards), so only the places are
  *  recorded.  A failed save puts the old order back and says so. */
-function _savePinOrder(order, render) {
-  const before = new Map(_pinnedOrder().map(id => [id, pinRankOf(id)]));
+function _savePinOrder(order, render, project) {
+  if (project == null) project = localStorage.getItem('activeProject') || '';
+  const before = new Map(_pinnedOrder(project).map(id => [id, pinRankOf(id)]));
   _applyPinOrder(order, render);
-  const project = localStorage.getItem('activeProject') || '';
   const seq = ++_pinOrderSeq;
   return _saveWithRetry('/api/session-pin-order', { order: order, project: project })
     .then(ok => {
@@ -774,14 +781,19 @@ function _pinButtonHtml(sid) {
 // the moment it passes over them; letting go settles it into its slot and
 // saves the order.  No browser drag ghost, no drop marker.
 //
-// Mouse only: on a touch screen press-and-hold opens the session menu
-// (mobile.js), so nothing there carries data-pin-drag.  A drag starts after
+// Mouse or pen only: on a touch screen press-and-hold opens the session menu
+// (mobile.js), so a touch press never starts one.  A drag starts after
 // _PIN_DRAG_START px of movement, so a plain click still opens the session;
 // the click that ends a drag is swallowed.  While a drag runs, full sidebar
 // redraws wait (filterSessions checks window._pinDragActive), because a
 // redraw would replace the card under the mouse.  Escape puts it back.
-const _PIN_DRAG_OK = !!(typeof window !== 'undefined' && window.matchMedia
-  && window.matchMedia('(hover: hover) and (pointer: fine)').matches);
+// Every pinned card carries data-pin-drag, whatever the browser says about
+// its pointer: Chrome answers "no fine pointer" for a remote-desktop mouse
+// (an X11 display whose only pointer is XTEST) and on Windows touchscreen
+// laptops with a mouse, and a media-query gate left the drag off there.
+// Touch is decided per press instead: _pinDragDown ignores a touch press and
+// mobile.js keeps press-and-hold as the menu for a finger.
+function _pinDragOk() { return true; }
 const _PIN_DRAG_START = 5;      // px of movement before a press becomes a drag
 const _PIN_SLIDE_MS = 180;      // how long the others take to slide out of the way
 
@@ -824,9 +836,9 @@ const _PIN_SLIDE_MS = 180;      // how long the others take to slide out of the 
 
 /** Marks a pinned card or row as draggable ('' otherwise). */
 function _pinDragAttrs(sid) {
-  // Not in All projects: pins are ordered per project, and one drag can't span them.
-  if (window.VNAllProjects && VNAllProjects.on()) return '';
-  return (_PIN_DRAG_OK && isSessionPinned(sid)) ? ' data-pin-drag="1"' : '';
+  // With several projects shown, a pinned session moves among its own
+  // project's pinned ones (pins are ordered per project; _pinUnits).
+  return (_pinDragOk() && isSessionPinned(sid)) ? ' data-pin-drag="1"' : '';
 }
 
 let _pinDrag = null;   // the drag in progress, see _pinDragDown
@@ -838,10 +850,12 @@ function _pinUnit(el) {
   return fam || el;
 }
 
-/** The movable pinned units in a container, in screen order. */
-function _pinUnits(container) {
-  return [...container.children].filter(u => u.matches('[data-pin-drag][data-sid]')
-    || (u.classList.contains('subsession-family') && u.querySelector(':scope > [data-pin-drag].family-parent')));
+/** The movable pinned units in a container, in screen order; with `project`,
+ *  only that project's (the several-projects view mixes them). */
+function _pinUnits(container, project) {
+  return [...container.children].filter(u => (u.matches('[data-pin-drag][data-sid]')
+    || (u.classList.contains('subsession-family') && u.querySelector(':scope > [data-pin-drag].family-parent')))
+    && (project == null || _pinProject(_pinUnitSid(u)) === project));
 }
 
 function _pinUnitSid(u) {
@@ -896,7 +910,7 @@ function _pinFollow(x, y) {
 }
 
 function _pinDragDown(e) {
-  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.pointerType !== 'mouse') return;
+  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.pointerType === 'touch') return;
   const el = e.target && e.target.closest ? e.target.closest('[data-pin-drag][data-sid]') : null;
   if (!el || e.target.closest('.vn-pin') || el.classList.contains('family-child') || el.classList.contains('wf-child')) return;
   _pinDrag = { el: el, unit: _pinUnit(el), container: _pinUnit(el).parentElement, id: e.pointerId,
@@ -915,7 +929,8 @@ function _pinDragStart(e) {
   try { d.el.setPointerCapture(d.id); } catch (_e) { /* still follows document moves */ }
   const r = d.unit.getBoundingClientRect();
   d.gx = d.x0 - r.left; d.gy = d.y0 - r.top;
-  d.startOrder = _pinUnits(d.container).map(_pinUnitSid);
+  d.project = _pinProject(_pinUnitSid(d.unit));
+  d.startOrder = _pinUnits(d.container, d.project).map(_pinUnitSid);
   d.lockUntil = 0; d.lockOn = null;
   document.body.classList.add('vn-pin-dragging');
   d.unit.classList.add('vn-pin-lifted');
@@ -933,7 +948,7 @@ function _pinDragMove(e) {
   if (!d.unit.isConnected) { _pinDragEnd(false); return; }
   _pinFollow(e.clientX, e.clientY);
   // Over another pinned one?  Take its slot at once; the others slide.
-  const units = _pinUnits(d.container);
+  const units = _pinUnits(d.container, d.project);
   const from = units.indexOf(d.unit);
   const now = performance.now();
   for (let i = 0; i < units.length; i++) {
@@ -965,7 +980,7 @@ function _pinDragEnd(keep) {
   // the button is still down: swallow the click its release brings.
   window._pinDragClickUntil = keep ? Date.now() + 400 : Infinity;
   const u = d.unit;
-  const order = d.unit.isConnected ? _pinUnits(d.container).map(_pinUnitSid) : d.startOrder;
+  const order = d.unit.isConnected ? _pinUnits(d.container, d.project).map(_pinUnitSid) : d.startOrder;
   const moved = keep && order.join('\n') !== d.startOrder.join('\n');
   // Settle into the slot, then draw the list from the data again.
   u.classList.remove('vn-pin-lifted');
@@ -979,12 +994,37 @@ function _pinDragEnd(keep) {
       // Pinned sessions this view does not show (a filter) keep their place
       // among the others.
       const shown = new Set(order);
-      const full = _pinnedOrder();
+      const full = _pinnedOrder(d.project);
       let k = 0;
-      _savePinOrder(full.map(id => shown.has(id) ? order[k++] : id), true);
+      _savePinOrder(full.map(id => shown.has(id) ? order[k++] : id), true, d.project);
     } else if (typeof filterSessions === 'function') filterSessions();
   }, _PIN_SLIDE_MS);
 }
+
+// Diagnostic: each press on a pinned session writes one line to the client
+// diagnostics log (what kind of pointer, whether the drag started, whether the
+// menu opened), so a drag that fails on one machine can be read from disk.
+(function () {
+  if (typeof document === 'undefined' || window._pinDiagBound || typeof fetch !== 'function') return;
+  window._pinDiagBound = true;
+  function send(msg) {
+    try { fetch('/api/client-log', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tag: 'pin-drag', msg: msg }) }).catch(() => {}); } catch (_e) { /* offline */ }
+  }
+  let press = null;
+  document.addEventListener('pointerdown', e => {
+    const el = e.target && e.target.closest ? e.target.closest('[data-sid]') : null;
+    if (!el || typeof isSessionPinned !== 'function' || !isSessionPinned(el.dataset.sid)) { press = null; return; }
+    press = { t: Date.now(), type: e.pointerType, btn: e.button, attr: el.hasAttribute('data-pin-drag'),
+              cls: el.className.split(' ')[0] };
+  }, true);
+  document.addEventListener('pointerup', () => {
+    if (!press) return;
+    const p = press; press = null;
+    p.armed = !!_pinDrag; p.dragged = !!(_pinDrag && _pinDrag.live); p.ms = Date.now() - p.t;
+    setTimeout(() => { p.menu = !!document.querySelector('.session-ctx-menu'); send(JSON.stringify(p)); }, 50);
+  }, true);
+})();
 
 if (typeof document !== 'undefined' && !window._pinDragBound) {
   window._pinDragBound = true;

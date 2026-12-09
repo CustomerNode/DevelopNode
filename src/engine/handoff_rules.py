@@ -3330,7 +3330,12 @@ holds no sign-in for) leaves the user a job and is sent back. So does any \
 page the card shows (a link, a page to look at, a choice's screen), and a \
 scratch page that frames such an address shows the same sign-in page, so it is \
 sent back too. Link the copy and address the user already uses, or bring the \
-change there; only when the work is sign-in itself may a link be the sign-in page. Never tell the user which \
+change there; only when the work is sign-in itself may a link be the sign-in page. A copy of an app you \
+started yourself (a new port, an address you published on the private network) is checked the way the user's \
+browser sees it: it has its own database and settings, the user's browser sends that host's sign-in cookies \
+on every port, and a fresh headless browser or curl sends none, so a page that drew fine for you can be an \
+error page for the user. Give the copy the data and settings of the copy the user uses, load the page and read \
+your server's log for errors; a page whose own calls fail with server errors is sent back. Never tell the user which \
 device to use ("open it on your phone"): the user may be at the computer. A \
 change that shows only at phone size is shown at that size here: a page that \
 frames the live page at phone width in "url", plus a phone-size screenshot.
@@ -3870,6 +3875,63 @@ def _browser_lands_on_signin(url: str) -> Optional[str]:
         if m:   # this interpreter had a browser: its answer stands
             return m.group(2) if m.group(1) == "SIGNIN" else None
     return None
+
+
+# A page loaded the way the stop can load it (a headless browser in its own
+# process): the main page's status and every request of the page's own origin
+# that the server answered with an error (5xx).  Used for pages served by a
+# copy of an app a session started itself (handoff_evidence.fresh_copy_problems):
+# a copy with its own empty database often draws its page and then fails the
+# page's own calls, which a screenshot hides and the user's browser does not.
+_ERROR_PROBE = r"""
+import sys
+from urllib.parse import urlsplit
+from playwright.sync_api import sync_playwright
+url = sys.argv[1]
+origin = urlsplit(url).netloc
+bad = []
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    try:
+        pg = b.new_context(ignore_https_errors=True).new_page()
+        def seen(r):
+            if r.status >= 500 and urlsplit(r.url).netloc == origin:
+                bad.append(f"{r.request.method} {urlsplit(r.url).path} {r.status}")
+        pg.on("response", seen)
+        resp = pg.goto(url, wait_until="domcontentloaded", timeout=10000)
+        if resp is not None and resp.status >= 400:
+            bad.insert(0, f"GET {urlsplit(url).path} {resp.status}")
+        pg.wait_for_timeout(2500)
+    finally:
+        b.close()
+print("ERRORS " + " | ".join(dict.fromkeys(bad)) if bad else "CLEAN")
+"""
+_page_error_cache: dict = {}
+
+
+def page_errors(url: str) -> Optional[str]:
+    """The server errors a visit to *url* runs into ("POST /x/ 500 | ..."), or
+    None when it loads clean or cannot be told (no browser here, too slow)."""
+    import shutil
+    import subprocess
+    import sys
+    import time
+    hit = _page_error_cache.get(url)
+    if hit and time.monotonic() - hit[0] < 60:
+        return hit[1]
+    found = None
+    for exe in dict.fromkeys(x for x in (sys.executable, shutil.which("python3")) if x):
+        try:
+            out = subprocess.run([exe, "-c", _ERROR_PROBE, url], capture_output=True, text=True,
+                                 timeout=25).stdout
+        except Exception:
+            continue
+        m = re.search(r"^(ERRORS (.+)|CLEAN)$", out or "", re.M)
+        if m:
+            found = m.group(2)
+            break
+    _page_error_cache[url] = (time.monotonic(), found)
+    return found
 
 
 # A page of this app that frames another address: wrapping a gated address in

@@ -799,4 +799,5 @@ CLASSIFICATION = {
     "one_version_problems": "not seen", "refine_variants_problems": "not seen",
     "direction_variants_problems": "not seen", "real_product_problems": "not seen",
     "screenshot_variants_problems": "not seen", "answer_after_work_problems": "not seen",
+    "fresh_copy_problems": "not seen",
 }

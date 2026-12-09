@@ -2061,6 +2061,95 @@ def screenshot_variants_problems(card: dict, facts: TurnFacts) -> list:
 # Edit / Write tools, or a shell command that writes into a file outside the
 # temp folder (sed -i, a Python write, a redirect, a copy, a restore).
 _EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+
+
+# A page the user is asked to look at or try, served by a copy of an app the
+# session started itself (an app server it launched on a port, or an address
+# it published on the private network for that server), that fails when it is
+# loaded: its main page or the page's own calls come back with server errors.
+# A copy started in a fresh folder often has an empty database of its own; it
+# can still draw the page, so a screenshot or a "200" from curl looks fine,
+# but the page's own calls fail, and in the user's browser (which sends the
+# host's sign-in cookies on every port) the page itself errors.  Copies that
+# load clean pass: starting a worktree copy for review is normal.  The stop
+# loads the page itself (handoff_rules.page_errors), at most a few per card.
+# VIBENODE_LINK_CHECK=0 turns the loading off (the suite).
+_APP_SERVER = re.compile(
+    r"\b(?:runserver|uvicorn|gunicorn|daphne|hypercorn|flask\s+run|rails\s+s(?:erver)?|php\s+artisan\s+serve"
+    r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview)|vite(?:\s+(?:dev|preview))?|next\s+(?:dev|start))\b",
+    re.I)
+_SERVER_PORT = re.compile(
+    r"(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]):(\d{2,5})\b|--port[=\s]+(\d{2,5})\b|\s-p\s+(\d{2,5})\b"
+    r"|\bPORT=(\d{2,5})\b", re.I)
+_PUBLISH = re.compile(
+    r"\btailscale\s+(?:serve|funnel)\b[^;&|\n]*?--(?:https?|tcp|tls-terminated-tcp)[=\s]+(\d{2,5})\b"
+    r"(?:[^;&|\n]*?(?:127\.0\.0\.1|localhost|\[::1\])?:(\d{2,5})\b)?", re.I)
+_SESSION_PAGE = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\]|[\w-]+(?:\.[\w-]+)*\.ts\.net):(\d{2,5})(?:[/?#]|$)", re.I)
+_FRESH_COPY_MAX_LOADS = 3
+
+
+def _copies_started(facts: TurnFacts) -> dict:
+    """{port: command} for app servers this session started and addresses it
+    published for them on the private network."""
+    started, published = {}, []
+    for a in getattr(facts, "actions", None) or ():
+        if getattr(a, "tool", "") != "Bash":
+            continue
+        cmd = getattr(a, "detail", "") or ""
+        for part in re.split(r"(?:&&|\|\||;|\n|(?<![>&])&(?!&))", cmd):
+            if _APP_SERVER.search(part):
+                for m in _SERVER_PORT.finditer(part):
+                    p = next(g for g in m.groups() if g)
+                    started.setdefault(p, _short(part.strip(), 90))
+            for m in _PUBLISH.finditer(part):
+                published.append((m.group(1), m.group(2), _short(part.strip(), 90)))
+    for front, back, cmd in published:
+        if back is None or back in started:
+            started.setdefault(front, cmd)
+    return started
+
+
+def _fresh_copy_pages(card: dict, facts: TurnFacts) -> list:
+    """(where, url, command) for pages the card opens on a copy this session started."""
+    import urllib.parse
+    from engine import handoff_rules
+    started = _copies_started(facts)
+    if not started:
+        return []
+    own = {handoff_rules._own_port(), "5050", "5051"}
+    out, seen = [], set()
+    for where, url in handoff_rules._pages_opened(card):
+        m0 = re.search(r"/api/preview/proxy\?(?:.*&)?u=([^&#]+)", url)
+        if m0:
+            url = urllib.parse.unquote(m0.group(1))
+        for target in handoff_rules._framed_addresses(url) or [url]:
+            m = _SESSION_PAGE.match(_s_e(target))
+            if m and m.group(2) not in own and m.group(2) in started and target not in seen:
+                seen.add(target)
+                out.append((where, target, started[m.group(2)]))
+    return out
+
+
+def fresh_copy_problems(card: dict, facts: TurnFacts) -> list:
+    import os
+    if os.environ.get("VIBENODE_LINK_CHECK") == "0":
+        return []
+    from engine import handoff_rules
+    for where, url, cmd in _fresh_copy_pages(card, facts)[:_FRESH_COPY_MAX_LOADS]:
+        errors = handoff_rules.page_errors(url)
+        if errors:
+            return [f"{where} ({url}) is served by a copy of the app you started yourself (\"{cmd}\"), and "
+                    f"loading it runs into server errors: {_short(errors, 160)}. A copy started on its own "
+                    "usually has its own, often empty, database: it can still draw the page, so a "
+                    "screenshot or a \"200\" looks fine, but the page's own calls fail, and in the user's "
+                    "browser, which sends that host's sign-in cookies on every port, the page itself errors. "
+                    "A check in a fresh headless browser sends no cookies, so it never sees that. Fix the "
+                    "copy (give it the data and settings of the copy the user uses, then load the page "
+                    "again and read your server's log for errors), or bring the change to the copy and "
+                    "address the user already uses and link that."]
+    return []
+
+
 _SHELL_WRITE = re.compile(
     r"\bsed\s+-i\b|\bopen\([^)]*,\s*['\"][wa]b?['\"]|\.write_text\(|\.write\("
     r"|(?<![<>&\d=-])>{1,2}\s*(?!/dev/null|/tmp/|&)['\"]?[\w~./-]+\.\w+"
@@ -2331,5 +2420,5 @@ def problems(card: dict, facts: Optional[TurnFacts]) -> list:
             + one_version_problems(card, facts) + refine_variants_problems(card, facts)
             + direction_variants_problems(card, facts)
             + (real_product_problems(card, facts) or screenshot_variants_problems(card, facts))
-            + answer_after_work_problems(card, facts)
+            + answer_after_work_problems(card, facts) + fresh_copy_problems(card, facts)
             + attempt_problems(card, facts) + refusal_problems(card, facts))

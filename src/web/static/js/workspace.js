@@ -51,11 +51,7 @@ function renderWorkspace(sessions) {
   if (listEl) listEl.style.display = 'none';
   if (searchRow) searchRow.style.display = 'none';
   if (menuWrap) menuWrap.style.display = 'none';
-  const sidebarPermEl = document.getElementById('sidebar-perm-panel');
-  if (sidebarPermEl) {
-    sidebarPermEl.innerHTML = _buildPermissionPanel();
-    sidebarPermEl.style.display = '';
-  }
+  _showSidebarPermPanel('workplace');
 }
 
 // ---- Flat workspace (original card grid, fallback when no folder tree) ----
@@ -288,11 +284,7 @@ function _renderHierarchicalWorkspace(mainBody, sessions, tree) {
     if (listEl) listEl.style.display = 'none';
     if (searchRow) searchRow.style.display = 'none';
     if (menuWrap) menuWrap.style.display = 'none';
-    const sidebarPermEl = document.getElementById('sidebar-perm-panel');
-    if (sidebarPermEl) {
-      sidebarPermEl.innerHTML = _buildPermissionPanel();
-      sidebarPermEl.style.display = '';
-    }
+    _showSidebarPermPanel('workplace');
     return;
   }
 
@@ -703,6 +695,21 @@ window.addEventListener('popstate', function(e) {
 })();
 
 // ---- Permission panel ----
+// The sidebar's Permissions block belongs to the Workplace, Workflow (kanban)
+// and Compose views only.  Their renderers also run late, from a fetch or a
+// socket event that lands after the person switched to Sessions; drawing the
+// block then left "Permissions / Claude Auto" stuck under the session list.
+// So every renderer goes through here, and the block shows only while the
+// view that drew it is the one on screen.
+function _showSidebarPermPanel(owner) {
+  const el = document.getElementById('sidebar-perm-panel');
+  if (!el) return;
+  const current = (typeof viewMode !== 'undefined') ? viewMode : owner;
+  if (current !== owner) { el.style.display = 'none'; el.innerHTML = ''; return; }
+  el.innerHTML = _buildPermissionPanel();
+  el.style.display = '';
+}
+
 function _buildPermissionPanel() {
   const policyIcons = {
     manual: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',

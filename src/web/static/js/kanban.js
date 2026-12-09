@@ -5760,11 +5760,7 @@ function renderKanbanSidebar() {
   _restoreTagPopup();
 
   // ── Permission aggregator (reuse from workspace.js) ──
-  const permPanel = document.getElementById('sidebar-perm-panel');
-  if (permPanel && typeof _buildPermissionPanel === 'function') {
-    permPanel.innerHTML = _buildPermissionPanel();
-    permPanel.style.display = '';
-  }
+  if (typeof _showSidebarPermPanel === 'function') _showSidebarPermPanel('kanban');
 }
 
 

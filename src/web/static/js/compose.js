@@ -946,11 +946,7 @@ function _renderComposeSidebar() {
   _attachComposeDragDrop();
 
   // Permission aggregator
-  const permPanel = document.getElementById('sidebar-perm-panel');
-  if (permPanel && typeof _buildPermissionPanel === 'function') {
-    permPanel.innerHTML = _buildPermissionPanel();
-    permPanel.style.display = '';
-  }
+  if (typeof _showSidebarPermPanel === 'function') _showSidebarPermPanel('compose');
 }
 
 // --- Drag-and-drop reorder for sidebar compositions ---

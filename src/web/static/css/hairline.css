@@ -469,30 +469,19 @@ html[data-finish="hairline"] #live-input-bar .vn-card:has(> .vn-st > button) .li
 
 /* ── The working pickaxe swings in the session boxes and list rows, and chips fly off it on each strike.  The pick is
    held at its handle (lower right), so it winds back clockwise and strikes counter-clockwise, head down to the left;
-   the chips leave the head at the strike (37.5% of the 1.6s cycle). ── */
-/* Both loops are drawn as held poses (step-end), never a continuous glide.  A glide changes the picture on every
-   screen refresh for as long as any session works: the browser, the graphics chip and any remote-desktop stream
-   showing the page then redraw the whole window 60 times a second around the clock, which on a laptop is several
-   watts of heat for a 28px icon.  The poses change on eighths of the cycle (every 200ms, the beat js/calm-motion.js
-   moves every other looping animation on), and both loops change on the same beats, so the whole page redraws
-   about 5 times a second however many sessions work. */
+   the chips leave the head at the strike (36% of the 1.6s cycle, the same beat the old status bar used). ── */
 @keyframes hl-swing {
-  0%    { transform: rotate(10deg);  animation-timing-function: step-end; }
-  12.5% { transform: rotate(18deg);  animation-timing-function: step-end; }
-  25%   { transform: rotate(24deg);  animation-timing-function: step-end; }
-  37.5% { transform: rotate(-18deg); animation-timing-function: step-end; }
-  50%   { transform: rotate(-12deg); animation-timing-function: step-end; }
-  62.5% { transform: rotate(-3deg);  animation-timing-function: step-end; }
-  75%   { transform: rotate(5deg);   animation-timing-function: step-end; }
-  100%  { transform: rotate(10deg); }
+  0%   { transform: rotate(10deg);  animation-timing-function: ease-in-out; }
+  26%  { transform: rotate(24deg);  animation-timing-function: cubic-bezier(.7,0,.9,.4); }
+  36%  { transform: rotate(-18deg); animation-timing-function: ease-out; }
+  44%  { transform: rotate(-12deg); animation-timing-function: ease-in-out; }
+  100% { transform: rotate(10deg); }
 }
 @keyframes hl-chips {
-  0%    { transform: scale(.15); opacity: 0;   animation-timing-function: step-end; }
-  37.5% { transform: scale(.45); opacity: .45; animation-timing-function: step-end; }
-  50%   { transform: scale(.75); opacity: .4;  animation-timing-function: step-end; }
-  62.5% { transform: scale(.95); opacity: .24; animation-timing-function: step-end; }
-  75%   { transform: scale(1.05); opacity: 0;  animation-timing-function: step-end; }
-  100%  { transform: scale(1.05); opacity: 0; }
+  0%, 36%   { transform: scale(.15); opacity: 0; }
+  37%       { opacity: .45; animation-timing-function: cubic-bezier(.1,.7,.3,1); }
+  62%       { transform: scale(.85); opacity: .35; }
+  78%, 100% { transform: scale(1.05); opacity: 0; }
 }
 html[data-finish="hairline"] .sidebar .wf-card.vs-working .wf-avatar img,
 html[data-finish="hairline"] .sidebar .session-item img.state-icon[src*="pickaxe"] {

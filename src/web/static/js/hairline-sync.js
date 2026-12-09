@@ -9,8 +9,7 @@
   function pin() {
     if (typeof document.getAnimations !== 'function') return;
     for (const a of document.getAnimations()) {
-      // one held by calm-motion.js is already counted from the timeline's origin; a start time would set it gliding again
-      if (NAMES.has(a.animationName) && a.playState !== 'paused' && a.startTime !== 0) a.startTime = 0;
+      if (NAMES.has(a.animationName) && a.startTime !== 0) a.startTime = 0;
     }
   }
   let queued = false;

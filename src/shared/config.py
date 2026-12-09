@@ -124,6 +124,10 @@ def _kanban_config_defaults() -> dict:
         # File tracking snapshots every source file's mtime each turn for
         # undo/rewind support.  Disable to speed up sessions on large repos.
         "file_tracking_enabled": True,
+        # A ceiling on the processor time all sessions' work may use together
+        # (src/engine/session_cpu_ceiling.py), as a percentage of the whole
+        # machine.  0 = no ceiling.  Config file only; Windows only.
+        "session_cpu_ceiling": 0,
         # ── Large-session performance ──
         # Backend-only, no UI.    These
         # govern the lossless stale-media eviction that runs ONLY in the

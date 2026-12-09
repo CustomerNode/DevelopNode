@@ -245,6 +245,13 @@ class CLIProcess:
             stderr=subprocess.DEVNULL, cwd=self.spec.get("cwd") or None, env=env,
             limit=shp.FRAME_LIMIT, **kwargs)
         self.pid = int(self.proc.pid)
+        # All sessions' work together stays under the processor ceiling, when
+        # one is set: the CLI joins the shared job before it starts anything.
+        try:
+            from engine import session_cpu_ceiling
+            session_cpu_ceiling.apply(self.pid, session_cpu_ceiling.ceiling_percent(env))
+        except Exception as exc:
+            logger.warning("processor ceiling not applied to the session: %s", exc)
         if background and os.name != "nt":
             try:
                 os.setpriority(os.PRIO_PROCESS, self.pid, POSIX_BACKGROUND_NICE)

@@ -545,6 +545,10 @@ os.environ["VIBENODE_QUALITY_WATCH"] = "0"
 # working tree; the suite's made-up turns must not.  tests/test_turn_scan.py
 # turns it on against its own repository.
 os.environ["VIBENODE_TURN_SCAN"] = "0"
+# The Publish gate's wait for edits in progress and its rerun of failed tests
+# read this repository's real working tree and start real pytest runs; off
+# here, and tests/test_publish_smart.py turns each on against its own fakes.
+os.environ["VIBENODE_PUBLISH_SMART"] = "0"
 # The write-guard's "don't copy the user's own words" check reads the real
 # session transcript; off here so it never false-fires on unrelated tests.
 # tests/test_publish_guard.py turns it on per test with a fake transcript.

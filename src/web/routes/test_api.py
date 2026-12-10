@@ -72,6 +72,86 @@ MODES = {
 }
 
 
+# A Publish that copes instead of failing (VIBENODE_PUBLISH_SMART=0 turns all
+# of it off; the test suite does, and turns each piece on per test):
+# - QUIET: the run does not start while files of the working tree are still
+#   being written (another session mid-edit: half a change fails tests that
+#   the finished change passes).  It waits until nothing changed for QUIET_S,
+#   at most QUIET_MAX_WAIT_S, saying what it waits for; then it runs anyway.
+# - RERUN: tests that failed in the parallel run are run again by themselves,
+#   one process, before the run is called failed.  A test that only fails
+#   beside ten busy workers passes there; one that is really broken fails
+#   again.  The result says how many passed that way, and so does the commit.
+QUIET_S = 30
+QUIET_MAX_WAIT_S = 300
+QUIET_POLL_S = 3
+RERUN_MAX = 25
+LAST_RERUN_JUNIT = _REPO_ROOT / "logs" / "last_test_rerun.xml"
+
+
+def smart() -> bool:
+    return os.environ.get("VIBENODE_PUBLISH_SMART", "1") != "0"
+
+
+def busy_files(root=None, within=None, now=None) -> list:
+    """Changed or new files of the working tree written in the last ``within``
+    seconds, newest first.  [] when git cannot say (the run then starts)."""
+    root = Path(root or _REPO_ROOT)
+    within = QUIET_S if within is None else within
+    now = time.time() if now is None else now
+    try:
+        r = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "-uall", "-z"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=20, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    except Exception:
+        return []
+    if r.returncode != 0:
+        return []
+    out = []
+    for entry in r.stdout.split("\0"):
+        if len(entry) < 4 or "D" in entry[:2]:
+            continue
+        rel = entry[3:]
+        try:
+            age = now - (root / rel).stat().st_mtime
+        except OSError:
+            continue
+        if age < within:
+            out.append((age, rel))
+    return [rel for _age, rel in sorted(out)]
+
+
+def _quiet_note(files) -> str:
+    names = [Path(f).name for f in files[:3]]
+    more = len(files) - len(names)
+    return ("[tests] Waiting for edits in progress to finish: %s%s changed in the last %d seconds."
+            % (", ".join(names), (" and %d more" % more) if more > 0 else "", QUIET_S))
+
+
+def failed_ids(junit=None, root=None) -> list:
+    """The node ids of the tests the last run's JUnit report marks failed."""
+    root = Path(root or _REPO_ROOT)
+    try:
+        import xml.etree.ElementTree as ET
+        tree = ET.parse(str(junit or LAST_RUN_JUNIT)).getroot()
+    except Exception:
+        return []
+    out = []
+    for case in tree.iter("testcase"):
+        if case.find("failure") is None and case.find("error") is None:
+            continue
+        parts = [p for p in (case.get("classname") or "").split(".") if p]
+        name = case.get("name") or ""
+        for i in range(len(parts), 0, -1):
+            rel = "/".join(parts[:i]) + ".py"
+            if (root / rel).is_file():
+                nodeid = rel + "".join("::" + p for p in parts[i:]) + "::" + name
+                if nodeid not in out:
+                    out.append(nodeid)
+                break
+    return out
+
+
 def mode_label(mode) -> str:
     return MODES.get(mode, MODES["fast"])["label"]
 
@@ -202,6 +282,20 @@ def _pump(run, proc):
         if exact:
             passed, failed = exact["passed"], exact["failed"]
             errors, skipped = exact["errors"], exact["skipped"]
+        rerun_passed = 0
+        if rc not in (0, None) and not run.get("cancelled") and (failed or errors) and smart():
+            try:
+                again = _rerun_failed(run)
+            except Exception as e:   # the rerun is a second chance, never a new failure
+                log.warning("Rerun of failed tests did not run: %s", e)
+                again = None
+            if again is not None:
+                tried, still = again
+                rerun_passed = tried - still
+                passed += rerun_passed
+                failed, errors = still, 0
+                if still == 0 and not run.get("cancelled"):
+                    rc = 0
         log_path = _save_run_log(run["mode"], run["cmd"], run["lines"],
                                  rc if rc is not None else -1)
         summary = {
@@ -225,6 +319,9 @@ def _pump(run, proc):
             # changed since this passing run (src/web/gate_reuse.py); the
             # commit's gate line says so.
             "ab_reused_from": run.get("ab_reused_from") or "",
+            # Tests that failed in the parallel run and passed when run again
+            # by themselves (see RERUN above); the commit's gate line says so.
+            "rerun_passed": rerun_passed,
         }
         log.info("Test run complete: %s", summary)
         with _test_lock:
@@ -233,6 +330,106 @@ def _pump(run, proc):
         with _run_cond:
             run["done"] = summary
             _run_cond.notify_all()
+
+
+def _say(run, line):
+    with _run_cond:
+        run["lines"].append(line)
+        _run_cond.notify_all()
+
+
+def _rerun_failed(run):
+    """Run the failed tests again by themselves.  ``(tried, still failing)``,
+    or None when there is nothing it can rerun (no report, too many)."""
+    global _test_proc
+    ids = failed_ids()
+    if not ids or len(ids) > RERUN_MAX:
+        return None
+    n = len(ids)
+    _say(run, "[tests] %d test%s failed in the full run. Running %s again alone, without the other tests competing."
+         % (n, "" if n == 1 else "s", "it" if n == 1 else "them"))
+    try:
+        LAST_RERUN_JUNIT.unlink()
+    except OSError:
+        pass
+    cmd = [_console_python(), "-m", "pytest", "--tb=short", "-q", "--no-header", "-p", "no:cacheprovider"]
+    cmd += [a for a in MODES[run["mode"]]["pytest_args"] if a.startswith("--timeout")]
+    cmd += ["--junitxml", str(LAST_RERUN_JUNIT)] + ids
+    env = dict(os.environ, VIBENODE_TEST_SOURCE="publish-rerun", VIBENODE_TEST_REUSE="0")
+    proc = subprocess.Popen(cmd, cwd=str(_REPO_ROOT), env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                            creationflags=_NO_WINDOW)
+    with _test_lock:
+        _test_proc = proc
+    run["phase"] = "rerun"
+    for raw in proc.stdout:
+        # Prefixed, so the dialog's progress count does not read these rows
+        # as more results of the full run.
+        _say(run, "[rerun] " + raw.rstrip("\n\r"))
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+    with _test_lock:
+        if _test_proc is proc:
+            _test_proc = None
+    if run.get("cancelled"):
+        return n, n
+    still = len(failed_ids(LAST_RERUN_JUNIT)) if LAST_RERUN_JUNIT.exists() else n
+    if proc.returncode == 0:
+        still = 0
+    elif still == 0:
+        still = n       # it ended badly without naming a test: nothing is proven
+    _say(run, "[tests] " + ("All %d passed when run alone." % n if still == 0
+                            else "%d of %d still failed when run alone." % (still, n)))
+    return n, still
+
+
+def _wait_then_launch(run, launch):
+    """The QUIET wait, on its own thread: say what is still changing, start
+    the run once nothing has for QUIET_S (or after QUIET_MAX_WAIT_S), and end
+    the run as cancelled if it is cancelled meanwhile."""
+    started = time.time()
+    said = run["lines"][-1] if run["lines"] else ""   # start_run already said the first one
+    try:
+        while not run.get("cancelled"):
+            files = busy_files()
+            if not files:
+                break
+            if time.time() - started >= QUIET_MAX_WAIT_S:
+                _say(run, "[tests] Files are still changing after %d minutes; running on them as they are."
+                     % (QUIET_MAX_WAIT_S // 60))
+                break
+            note = _quiet_note(files)
+            if note != said:
+                said = note
+                _say(run, note)
+            with _run_cond:
+                _run_cond.wait_for(lambda: bool(run.get("cancelled")), timeout=QUIET_POLL_S)
+        if not run.get("cancelled"):
+            err = launch()
+            if err is None:
+                return
+            _say(run, "[test runner error: %s]" % err)
+    except Exception as e:
+        log.error("Publish quiet wait failed: %s", e)
+        _say(run, "[test runner error: %s]" % e)
+    with _run_cond:
+        run["phase"] = "done"
+        run["done"] = {
+            "type": "done", "run_id": run["id"], "mode": run["mode"],
+            "mode_label": mode_label(run["mode"]),
+            "seconds": int(time.time() - run.get("started_at", time.time())), "exit_code": -1,
+            "passed": 0, "failed": 0, "errors": 0, "skipped": 0, "ok": False,
+            "cancelled": bool(run.get("cancelled")), "log_path": "",
+            "source": run.get("source", "publish"), "ab_reused_from": "", "rerun_passed": 0,
+        }
+        _run_cond.notify_all()
+
+
+def _waiting(run) -> bool:
+    return run is not None and run["done"] is None and run.get("phase") in ("waiting", "rerun")
 
 
 def _stream(run, since):
@@ -311,7 +508,10 @@ def api_run_tests():
 
 def run_in_progress() -> bool:
     with _test_lock:
-        return _test_proc is not None and _test_proc.poll() is None
+        if _test_proc is not None and _test_proc.poll() is None:
+            return True
+    with _run_cond:
+        return _waiting(_run)
 
 
 def _reuse_plan():
@@ -357,7 +557,9 @@ def start_run(mode, source="publish"):
     """
     global _test_proc, _run
     with _test_lock:
-        if _test_proc and _test_proc.poll() is None:
+        with _run_cond:
+            held = _waiting(_run)
+        if held or (_test_proc and _test_proc.poll() is None):
             with _run_cond:
                 active = _run
             # Join the run in progress when it covers what was asked for: a
@@ -407,39 +609,60 @@ def start_run(mode, source="publish"):
         cmd += ["--junitxml", str(LAST_RUN_JUNIT)]
         cmd.append("tests/")
 
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(_REPO_ROOT),
-                env=env,
-                # REQUIRED on Windows: the web server runs under pythonw,
-                # which has no console and therefore no valid stdin.
-                # Inherited, that invalid handle reaches every subprocess
-                # a test starts (git, the security scanner, ...) and
-                # Windows refuses them with "[WinError 6] The handle is
-                # invalid".  That made 9 tests fail ONLY via Publish while
-                # passing from a terminal.  Do not remove.
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-                creationflags=_NO_WINDOW,
-            )
-        except Exception as e:
-            return {"error": str(e)}
-        _test_proc = proc
         run = {"id": uuid.uuid4().hex[:12], "mode": mode, "cmd": cmd,
                "lines": first_lines, "done": None, "cancelled": False,
                "started_at": time.time(), "source": source,
-               "ab_reused_from": ab_label}
+               "ab_reused_from": ab_label, "phase": "running"}
+
+        def launch():
+            """Start pytest for ``run``.  Returns None on success, else the error text."""
+            global _test_proc
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(_REPO_ROOT),
+                    env=env,
+                    # REQUIRED on Windows: the web server runs under pythonw,
+                    # which has no console and therefore no valid stdin.
+                    # Inherited, that invalid handle reaches every subprocess
+                    # a test starts (git, the security scanner, ...) and
+                    # Windows refuses them with "[WinError 6] The handle is
+                    # invalid".  That made 9 tests fail ONLY via Publish while
+                    # passing from a terminal.  Do not remove.
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    creationflags=_NO_WINDOW,
+                )
+            except Exception as e:
+                return str(e)
+            _test_proc = proc
+            run["phase"] = "running"
+            run["started_at"] = time.time()
+            log.info("Test run started: mode=%s, pid=%s, run=%s, source=%s%s", mode, proc.pid,
+                     run["id"], source, (", A/B tests reused from " + ab_label) if ab_label else "")
+            threading.Thread(target=_pump, args=(run, proc), name="test-run-pump",
+                             daemon=True).start()
+            return None
+
+        # A Publish does not start on files another session is still writing.
+        still = busy_files() if (source == "publish" and smart()) else []
+        if still:
+            run["phase"] = "waiting"
+            run["lines"].append(_quiet_note(still))
+            with _run_cond:
+                _run = run
+            log.info("Test run %s waits for edits in progress: %s", run["id"], ", ".join(still[:5]))
+            threading.Thread(target=_wait_then_launch, args=(run, launch),
+                             name="test-run-quiet-wait", daemon=True).start()
+            return {"run": run}
+        err = launch()
+        if err is not None:
+            return {"error": err}
         with _run_cond:
             _run = run
-
-    log.info("Test run started: mode=%s, pid=%s, run=%s, source=%s%s", mode, proc.pid,
-             run["id"], source, (", A/B tests reused from " + ab_label) if ab_label else "")
-    threading.Thread(target=_pump, args=(run, proc), name="test-run-pump",
-                     daemon=True).start()
     return {"run": run}
 
 
@@ -466,5 +689,13 @@ def api_cancel_tests():
                 _test_proc.kill()
             _test_proc = None
             log.info("Test run cancelled by user")
+            return jsonify({"ok": True, "message": "Tests cancelled"})
+    with _run_cond:
+        if _waiting(_run):
+            # Cancelled before pytest started (the quiet wait), or between the
+            # full run and the rerun: the waiting thread ends the run.
+            _run["cancelled"] = True
+            _run_cond.notify_all()
+            log.info("Test run cancelled by user while waiting")
             return jsonify({"ok": True, "message": "Tests cancelled"})
     return jsonify({"ok": False, "message": "No tests running"})

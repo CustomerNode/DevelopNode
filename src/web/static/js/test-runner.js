@@ -178,8 +178,15 @@ const _TRUN_PCT = /\[\s*(\d+)%\]/;
 function _summarizeTestProgress(lines) {
   let pct = 0, passed = 0, failed = 0, errors = 0, skipped = 0;
   const other = [];
+  // The newest "[tests] ..." line when nothing but rerun output follows it:
+  // what the run is doing right now (waiting for edits to finish, running
+  // the failed tests again alone).
+  let note = null;
   for (const raw of lines) {
     const line = String(raw || '');
+    if (/^\[tests\] /.test(line)) note = line;
+    else if (_TRUN_RESULT_RUN.test(line)) note = null;
+    if (/^\[rerun\] /.test(line)) continue;   // the rerun's rows are not more results
     const m = line.match(_TRUN_PCT);
     if (m) pct = Math.min(100, parseInt(m[1], 10));
     const run = line.match(_TRUN_RESULT_RUN);
@@ -198,7 +205,7 @@ function _summarizeTestProgress(lines) {
       other.push(line);
     }
   }
-  return {pct, passed, failed, errors, skipped, other};
+  return {pct, passed, failed, errors, skipped, other, note};
 }
 
 function _updateTestOutput(lines) {
@@ -229,7 +236,10 @@ function _updateTestOutput(lines) {
   const status = document.getElementById('test-status');
   if (status && !s.passed && !s.failed && !s.errors) {
     const note = s.other.filter(l => /^\[tests\] |^Reused the full run|^A\/B tests reused/.test(l)).pop();
-    if (note) status.textContent = note.replace(/\s*\(VIBENODE_[A-Z_]+=0 skips the wait\)\.?$/, '.');
+    if (note) status.textContent = note.replace(/^\[tests\] /, '').replace(/\s*\(VIBENODE_[A-Z_]+=0 skips the wait\)\.?$/, '.');
+  } else if (status && s.note) {
+    // After the full run: the failed tests are being run again alone.
+    status.textContent = s.note.replace(/^\[tests\] /, '');
   }
 }
 

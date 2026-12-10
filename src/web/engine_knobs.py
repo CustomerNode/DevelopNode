@@ -34,6 +34,8 @@ KNOBS = [
      "Where the index of the user's typed words is kept (default: data/user_words.json, never published)."),
     ("VIBENODE_TRANSCRIPTS_DIR", "Publish scan", "",
      "Folder of session transcripts the typed-words index reads (default: the CLI's projects folder)."),
+    ("VIBENODE_PUBLISH_SMART", "Publish scan", "1",
+     "Set to 0 to make the Publish test gate start at once and fail on the first failed run, as before. On: it waits (up to 5 minutes, saying why) while changed files are still being written, and runs the tests that failed in the parallel run again alone before calling the run failed. The test suite sets it to 0."),
     ("VIBENODE_TURN_SCAN", "Publish scan", "1",
      "Set to 0 to stop running the Publish scan on the lines a turn added when the session stops (src/engine/turn_scan.py). On: a turn that wrote text Publish would refuse, shell writes included, is sent back to reword it. The test suite sets it to 0."),
     # Stall watchdog (health_monitor.py jobs 1-3)

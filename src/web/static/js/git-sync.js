@@ -956,6 +956,9 @@ function _testThenAction(mode, actionType, actionLabel, btnId, resume) {
       // without reuse keeps the gate's old shape.
       if (d.reused_from) _publishGate.reused_from = d.reused_from;
       if (d.ab_reused_from) _publishGate.ab_reused_from = d.ab_reused_from;
+      // Tests that failed in the busy parallel run and passed when the server
+      // ran them again alone (test_api.py RERUN); the gate line says so.
+      if (d.rerun_passed) _publishGate.rerun_passed = d.rerun_passed;
       if (d.cancelled && !d.ok) {
         _publishGate.stopped = true;
         if (stopIntent === 'skip') {
@@ -983,7 +986,9 @@ function _testThenAction(mode, actionType, actionLabel, btnId, resume) {
           ? 'Reused the full run that passed at ' + escHtml(d.reused_from) + ' on identical files.'
           : (d.ab_reused_from
             ? 'A/B tests reused from ' + escHtml(d.ab_reused_from) + ': nothing they depend on changed.'
-            : null);
+            : (d.rerun_passed
+              ? d.rerun_passed + (d.rerun_passed === 1 ? ' test' : ' tests') + ' failed in the busy full run and passed when run again alone.'
+              : null));
         showGitSyncModal(W.ing, _gsRing({pct: 100, tone: 'ok', big: (d.passed || 0).toLocaleString(),
           desc: 'tests passed, ' + verb + 'ing now', counts: reuseNote}), [], {center: true});
         setTimeout(() => {
@@ -1031,6 +1036,14 @@ function _testThenAction(mode, actionType, actionLabel, btnId, resume) {
           {label: 'Cancel that run', onclick: () => { if (typeof cancelTests === 'function') cancelTests(); }},
           {label: 'OK', primary: true, onclick: closeGitSyncModal}
         ]);
+        return;
+      }
+      if (info && info.started && info.lost && (resume && resume.autoRestarts || 0) < 2) {
+        // The run is gone (the web server restarted under it): start it again
+        // without asking, at most twice in a row, so a Publish survives a
+        // restart.  The new run's own lines say what it is doing.
+        _testThenAction(mode, actionType, actionLabel, btnId,
+                        {autoRestarts: (resume && resume.autoRestarts || 0) + 1});
         return;
       }
       if (info && info.started) {

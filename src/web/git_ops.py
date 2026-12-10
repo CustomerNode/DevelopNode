@@ -255,6 +255,9 @@ def format_publish_gate(gate) -> str:
     # Reuse (src/web/gate_reuse.py): the run was not repeated on identical files,
     # or the A/B tests were left out because nothing they depend on changed.
     # The commit says so; nothing is skipped silently.
+    rerun = _n("rerun_passed")
+    if rerun:
+        line += ", %d passed when rerun alone" % rerun
     reused = " ".join(str(gate.get("reused_from") or "").split())[:40]
     if reused:
         line += ", reused run from " + reused

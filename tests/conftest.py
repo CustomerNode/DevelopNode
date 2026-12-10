@@ -546,6 +546,8 @@ os.environ["VIBENODE_QUALITY_WATCH"] = "0"
 # tests/test_keep_warm.py and tests/test_end_at_check.py turn each on per test.
 os.environ["VIBENODE_KEEP_WARM"] = "0"
 os.environ["VIBENODE_END_AT_CHECK"] = "0"
+# A passing card must not run this machine's real project add-ons' record() (stop_plugins RECORDS).
+os.environ["VIBENODE_RECORDS"] = "0"
 # The stop's Publish scan of what a turn changed reads this repository's real
 # working tree; the suite's made-up turns must not.  tests/test_turn_scan.py
 # turns it on against its own repository.

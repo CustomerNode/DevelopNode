@@ -229,3 +229,83 @@ def test_a_session_whose_folder_is_unknown_is_not_checked(tmp_path):
     assert sp.problems(card, "", _in("C:/work/ProjectX"), config=cfg)    # folder known and inside
 
 
+
+
+# ── Records: what an add-on wrote elsewhere once a card passed ──
+
+RECORDING = '''
+NAME = "Recorder"
+WRITTEN = []
+def applies(card, facts):
+    return "demo" in str(card.get("title", "")).lower()
+def problems(card, message, facts):
+    return []
+def record(card, message, facts):
+    return [{"id": "r1", "task": "Sales / Outreach", "action": "Note", "entry": card.get("headline", ""),
+             "view": "https://example.test/tasks/1", "status": "kept"},
+            {"id": "", "task": "", "action": "", "entry": "", "status": "held", "note": "looked personal"}]
+def undo(rec):
+    return dict(rec, status="undone")
+def redo(rec):
+    return dict(rec, status="kept")
+'''
+
+
+class _Facts:
+    def __init__(self, sid="sess-1", cwd=""):
+        self.session_id = sid
+        self.cwd = cwd
+        self.actions = []
+
+
+def test_records_are_kept_per_card_and_shown_with_their_status(tmp_path):
+    cfg, _ = setup(tmp_path, {"rec.py": RECORDING})
+    card = {"title": "Demo card", "headline": "Wrote the list."}
+    got = sp.after_pass(card, "", _Facts(), config=cfg, root=tmp_path / "records")
+    assert [r["status"] for r in got] == ["kept", "held"]
+    kept = sp.records("sess-1", sp.card_key(card), root=tmp_path / "records")[sp.card_key(card)]
+    assert kept[0]["entry"] == "Wrote the list." and kept[0]["view"] == "https://example.test/tasks/1"
+
+
+def test_a_card_the_add_on_does_not_apply_to_records_nothing(tmp_path):
+    cfg, _ = setup(tmp_path, {"rec.py": RECORDING})
+    assert sp.after_pass({"title": "Other", "headline": "x"}, "", _Facts(), config=cfg, root=tmp_path / "records") == []
+    assert sp.records("sess-1", root=tmp_path / "records") == {}
+
+
+def test_undo_and_redo_go_through_the_add_on_that_wrote_the_record(tmp_path):
+    cfg, _ = setup(tmp_path, {"rec.py": RECORDING})
+    card = {"title": "Demo card", "headline": "Wrote the list."}
+    sp.after_pass(card, "", _Facts(), config=cfg, root=tmp_path / "records")
+    assert sp.change_record("sess-1", "r1", config=cfg, root=tmp_path / "records")["status"] == "undone"
+    assert sp.records("sess-1", root=tmp_path / "records")[sp.card_key(card)][0]["status"] == "undone"
+    assert sp.change_record("sess-1", "r1", redo=True, config=cfg, root=tmp_path / "records")["status"] == "kept"
+    assert sp.change_record("sess-1", "nope", config=cfg, root=tmp_path / "records") is None
+
+
+def test_an_add_on_that_raises_in_record_never_traps_the_turn(tmp_path):
+    cfg, _ = setup(tmp_path, {"boom.py": "NAME='B'\ndef applies(c, f):\n    return True\ndef problems(c, m, f):\n    return []\n"
+                                         "def record(c, m, f):\n    raise RuntimeError('down')\n"})
+    got = sp.after_pass({"title": "x", "headline": "y"}, "", _Facts(), config=cfg, root=tmp_path / "records")
+    assert got[0]["status"] == "failed" and "down" in got[0]["note"]
+
+
+def test_a_session_id_that_could_leave_the_records_folder_is_refused(tmp_path):
+    assert sp._records_path("../../etc/passwd", tmp_path) is None
+    assert sp.records("../x", root=tmp_path) == {}
+
+
+def test_the_stop_records_only_a_card_that_passed_and_never_for_the_self_check(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setenv("VIBENODE_RECORDS", "1")
+    monkeypatch.setattr(st, "_review", lambda message, **kw: None if "good" in message else "sent back")
+    class _SP:
+        @staticmethod
+        def after_pass(card, message, facts, session_id=""):
+            calls.append(card.get("title"))
+    monkeypatch.setattr(st, "_stop_plugins", lambda: _SP)
+    card = lambda t: "```handoff\n" + json.dumps({"type": "done", "title": t, "headline": "h"}) + "\n```"
+    st.review(card("good"), continued=False, sendbacks=0, session_id="s")
+    st.review(card("bad"), continued=False, sendbacks=0, session_id="s")
+    st.review(card("good self check"), continued=False, sendbacks=0, session_id="s", self_check=False)
+    assert calls == ["good"]

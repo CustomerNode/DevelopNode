@@ -72,6 +72,9 @@ _HUMAN_ONLY = (
     ("pace-5h/reset", "Resetting the 5-hour pace limit",
      _READ_ONLY_TOOLS + ("Write", "Edit", "MultiEdit", "NotebookEdit")),
     ("pace_5h.json", "Changing the 5-hour pace limit's record", _READ_ONLY_TOOLS),
+    # Undo and Redo on a card's Smart Record (src/web/routes/records_api.py).
+    ("api/records/", "Undoing or redoing a Smart Record",
+     _READ_ONLY_TOOLS + ("Write", "Edit", "MultiEdit", "NotebookEdit")),
 )
 
 

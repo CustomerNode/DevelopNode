@@ -120,6 +120,7 @@ def create_app(testing=False) -> Flask:
     from .routes.pace_api import bp as pace_bp
     from .routes.orgs_api import bp as orgs_bp
     from .routes.fleet_api import bp as fleet_bp
+    from .routes.records_api import bp as records_bp
 
     app.register_blueprint(main_bp)
     app.register_blueprint(sessions_bp)
@@ -144,6 +145,7 @@ def create_app(testing=False) -> Flask:
     app.register_blueprint(pace_bp)
     app.register_blueprint(orgs_bp)
     app.register_blueprint(fleet_bp)
+    app.register_blueprint(records_bp)
 
     # SpeechNode (extracted package) — mount its routes + serve its web assets.
     # Optional: if the package isn't importable, VibeNode still runs (voice off).

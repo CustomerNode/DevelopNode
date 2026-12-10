@@ -531,6 +531,17 @@ def _after_review(reason, message, *, facts=None, self_check: bool = True,
                 card_pictures.save_card(card)
         except Exception:  # noqa: BLE001 — saving pictures never traps a turn
             pass
+    if self_check and reason is None and message and os.environ.get("VIBENODE_RECORDS") != "0":
+        # A project's add-ons may now write what this turn did elsewhere (a task
+        # list, say) and report it as records, shown on the card with View and
+        # Undo (src/engine/stop_plugins, RECORDS).  Only a card that passed, and
+        # never the self-check, so a card sent back writes nothing.
+        try:
+            card, _prose, err = _rules.extract(_norm(message).strip())
+            if isinstance(card, dict) and not err:
+                _stop_plugins().after_pass(card, _norm(message).strip(), facts, session_id=session_id)
+        except Exception:  # noqa: BLE001 — a record never traps a turn
+            pass
     return reason
 
 

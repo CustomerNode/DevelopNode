@@ -717,6 +717,61 @@
   }
   const STANDS_WORDS = { applied: 'Applied', partly: 'Partly', proposed: 'Proposed' };
 
+  // ── Smart Record rows (src/web/routes/records_api.py) ───────────────
+  const _REC_ACT = { note: 'Note', create: 'Added task', update: 'Changed task', done: 'Finished task', delete: 'Removed task' };
+  function _recKey(m) { return String((m && m.title) || '').trim() + '|' + String((m && m.headline) || '').trim(); }
+  function _recRow(r) {
+    const act = _REC_ACT[String(r.action || '').toLowerCase()] || String(r.action || 'Note');
+    if (r.status === 'held') return '<p class="lm-rec-held">' + esc(r.note || 'One entry was held back: it looked personal or off topic. Nothing about it left this computer.') + '</p>';
+    if (r.status === 'failed') return '<p class="lm-rec-held">' + esc('Not written: ' + (r.note || 'the task list could not be reached.')) + '</p>';
+    const btns = r.id ? '<span class="lm-rec-btns">' + (r.view ? '<button type="button" class="lm-rec-view" data-rid="' + esc(r.id) + '">View</button>' : '') +
+      '<button type="button" class="lm-rec-undo" data-rid="' + esc(r.id) + '">' + (r.status === 'undone' ? 'Redo' : 'Undo') + '</button></span>' : '';
+    return '<div class="lm-rec' + (r.status === 'undone' ? ' undone' : '') + (r.status === 'pending' ? ' pending' : '') + '" data-rid="' + esc(r.id || '') + '"' +
+      (r.view ? ' data-view="' + esc(r.view) + '"' : '') + '>' +
+      (r.task ? '<span class="lm-rec-task">' + esc(r.task) + '</span>' : '') + btns +
+      '<span class="lm-rec-line"><span class="lm-rec-act">' + esc(act) + '</span><span class="lm-rec-entry">' + esc(r.entry || '') + '</span></span></div>';
+  }
+  function _syncRecords(el) {
+    const box = el && el.querySelector && el.querySelector('.lm-recs');
+    const sid = el && el.dataset && el.dataset.sid;
+    if (!box || !sid || typeof fetch !== 'function') return;
+    const key = box.getAttribute('data-rec-key') || '';
+    const fill = (tries) => fetch('/api/records/' + encodeURIComponent(sid) + '?key=' + encodeURIComponent(key))
+      .then(r => r.ok ? r.json() : null).then(d => {
+        const recs = d && d.records && d.records[key];
+        if (Array.isArray(recs) && recs.length) { box.innerHTML = recs.map(_recRow).join(''); return; }
+        // Written just after the card passed: look again shortly.
+        if (tries > 0) setTimeout(() => fill(tries - 1), 1500);
+      }).catch(() => {});
+    fill(4);
+  }
+  document.addEventListener('click', e => {
+    const b = e.target && e.target.closest && e.target.closest('.lm-rec-view, .lm-rec-undo');
+    if (!b) return;
+    const row = b.closest('.lm-rec'), card = b.closest('.lm[data-sid]');
+    if (!row || !card) return;
+    e.preventDefault();
+    if (b.classList.contains('lm-rec-view')) {
+      const open = row.querySelector('.lm-rec-viewbox');
+      if (open) { open.remove(); return; }
+      const url = row.getAttribute('data-view') || '';
+      row.insertAdjacentHTML('beforeend', '<div class="lm-rec-viewbox"><b>' + esc(row.querySelector('.lm-rec-entry')?.textContent || '') + '</b>' +
+        '<span>' + esc(row.querySelector('.lm-rec-task')?.textContent || '') + '</span>' +
+        (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">Open where it was written</a>' : '') + '</div>');
+      return;
+    }
+    const redo = row.classList.contains('undone');
+    b.disabled = true;
+    fetch('/api/records/' + encodeURIComponent(card.dataset.sid) + '/' + encodeURIComponent(b.dataset.rid) + '/' + (redo ? 'redo' : 'undo'),
+      { method: 'POST', headers: { 'X-VN-Human': 'record' } })
+      .then(r => r.json().then(d => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        b.disabled = false;
+        if (!ok || !d.record) { b.title = (d && d.error) || 'Could not change it'; return; }
+        row.outerHTML = _recRow(d.record);
+      }).catch(() => { b.disabled = false; });
+  });
+
   function render(m, opts) {
     opts = opts || {};
     m = _dropProofLinks(m);
@@ -905,6 +960,15 @@
         '<div class="lm-rows lm-ckrows" hidden>' + ckLinks.map(linkRow).join('') + '</div>';
     }
     h += band('Checked', ck || '<p class="lm-line lm-none">Nothing listed.</p>', 'lm-sec lm-checked');
+    // Smart Record: what the session wrote to its project's task list this turn
+    // (a project add-on, src/engine/stop_plugins RECORDS).  Drawn from the card
+    // first; _syncRecords then swaps in what was really written, with View and Undo.
+    const recIn = Array.isArray(m.record) ? m.record.filter(r => r && typeof r === 'object' && (r.entry || r.name)) : [];
+    if (recIn.length) {
+      h += band('Smart Record', '<div class="lm-recs" data-rec-key="' + esc(_recKey(m)) + '">' +
+        recIn.map(r => _recRow({ task: r.task || r.under || '', action: r.action || 'note', entry: r.entry || r.name || '', status: 'pending' })).join('') +
+        '</div>', 'lm-sec lm-record');
+    }
     h += histH;
 
     // "Validate": how the user checks the work, as a row to tap.  A page this
@@ -1725,6 +1789,7 @@
         // every button on it answers that session and no other.
         if (msg && msg.dataset.sid) el.dataset.sid = msg.dataset.sid;
         ph.replaceWith(el); if (fresh) _noteFresh(el);
+        _syncRecords(el);
       }
     });
     _syncCopySrc(container);
@@ -4256,7 +4321,7 @@
     const o = xm.parentElement.classList.toggle('open');
     xm.setAttribute('aria-expanded', String(o));
   });
-  const _api = { tabUse: _tabUse, render, renderIn, _answersForTest: _answers, shapeCard: _shapeCard, openReview: _openReview, closeReview: _closeReview, reviewSrc: _reviewSrc,
+  const _api = { tabUse: _tabUse, render, renderIn, recRow: _recRow, recKey: _recKey, syncRecords: _syncRecords, _answersForTest: _answers, shapeCard: _shapeCard, openReview: _openReview, closeReview: _closeReview, reviewSrc: _reviewSrc,
     openDecide: _openDecide, closeDecide: _closeDecide, syncDone: _syncDone, syncAnswered: _syncAnswered, markAnswered: _markAnswered, themedSrc: _themedSrc, screenOption: _screenOption, explainHTML: _explainHTML, tplStage: _tplStage, switchInPlace: _switchInPlace, deliverableBody: dvBodyHtml,
     flagReasons: FLAG_REASONS, openFlag: _openFlag, closeFlag: _closeFlag, redoKinds: _redoKinds, redoMessage: (card, key, note) => _redoMessage(card || {}, _redoKinds().find(x => x.k === key), note || ''), redoWantedName: _redoWantedName, redoTag: _redoTag, flagRedoMessage: (card, reasons, note) => _flagRedoMessage(card || {}, reasons || [], note || '') };
   window.VNLastCard = _api;

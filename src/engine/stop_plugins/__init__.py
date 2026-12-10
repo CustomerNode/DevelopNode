@@ -11,6 +11,19 @@ exposing
 and optionally
 
     UNCOUNTED_KEYS: tuple                      card keys the add-on owns, outside the 120 words
+    record(card, message, facts) -> list       once the card has passed: what the add-on wrote
+                                               elsewhere for it (see RECORDS below)
+    undo(rec) -> dict / redo(rec) -> dict      take one written record back, or put it back
+
+RECORDS.  An add-on may write what a session did into a system of its own (a
+task list, say) once the card has passed every check, and report each write
+as a record: ``{"id", "task", "action", "entry", "view", "status"}``, where
+``status`` is ``kept``, ``held`` (filtered out, never sent), ``failed`` or
+``undone``, and ``view`` is a link to the record where it was written.  The
+records are kept per session in ``data/records/`` (this machine only) under
+the card's title and headline, and the card shows them in its Smart Record
+section with View and Undo.  ``record`` runs only for a card that passed, and
+never for the self-check.
 
 ``facts`` is a ``engine.handoff_evidence.TurnFacts`` or None (the stop could
 not read the session's history); the add-on decides what it can conclude
@@ -276,4 +289,126 @@ def guides(cwd: str, config=None) -> list:
             if text:
                 out.append((getattr(mod, "NAME", label), text))
     return out
+
+
+# ── Records: what an add-on wrote elsewhere once a card passed ──────────
+
+RECORDS_DIR = ROOT / "data" / "records"
+_SID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+RECORD_STATUSES = ("kept", "held", "failed", "undone")
+
+
+def card_key(card) -> str:
+    """Which card a record belongs to: its title and headline, as the card draws them."""
+    if not isinstance(card, dict):
+        return ""
+    return (str(card.get("title") or "").strip() + "|" + str(card.get("headline") or "").strip())
+
+
+def _records_path(session_id: str, root=None):
+    if not isinstance(session_id, str) or not _SID.match(session_id):
+        return None
+    return Path(root or RECORDS_DIR) / f"{session_id}.json"
+
+
+def _read_records(session_id: str, root=None) -> dict:
+    path = _records_path(session_id, root)
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_records(session_id: str, data: dict, root=None) -> None:
+    path = _records_path(session_id, root)
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _clean_record(r, addon: str, folder: str):
+    if not isinstance(r, dict):
+        return None
+    out = {k: str(r.get(k) or "")[:600] for k in ("id", "task", "action", "entry", "view", "note")}
+    status = r.get("status")
+    out["status"] = status if status in RECORD_STATUSES else "kept"
+    out["addon"] = addon
+    out["dir"] = folder
+    return out
+
+
+def after_pass(card, message: str, facts=None, session_id: str = "", config=None, root=None) -> list:
+    """Run every in-scope add-on's ``record`` for a card that passed, and keep what they report.
+
+    Never raises: a record that cannot be written must never hold a turn."""
+    if not isinstance(card, dict):
+        return []
+    sid = session_id or (getattr(facts, "session_id", "") if facts is not None else "")
+    out = []
+    hay = _haystack(card, facts)
+    for entry in _folders(config):
+        if "error" in entry or not _in_scope(entry, hay, facts):
+            continue
+        for label, mod in _entry_plugins(entry):
+            if isinstance(mod, str) or not callable(getattr(mod, "record", None)):
+                continue
+            try:
+                if not mod.applies(card, facts):
+                    continue
+                found = list(mod.record(card, message, facts) or [])
+            except Exception as e:
+                found = [{"status": "failed", "note": f"{type(e).__name__}: {e}"}]
+            for r in found:
+                c = _clean_record(r, label, str(entry["dir"]))
+                if c is not None:
+                    out.append(c)
+    if out and sid:
+        try:
+            data = _read_records(sid, root)
+            data[card_key(card)] = out
+            _write_records(sid, data, root)
+        except Exception:
+            pass
+    return out
+
+
+def records(session_id: str, key=None, root=None) -> dict:
+    """``{card key: [records]}`` for a session (one card's only, when ``key`` is given)."""
+    data = _read_records(session_id, root)
+    if key is not None:
+        return {key: data.get(key, [])}
+    return data
+
+
+def change_record(session_id: str, record_id: str, redo: bool = False, config=None, root=None):
+    """Undo (or redo) one kept record through the add-on that wrote it; the record as it is now, or None."""
+    data = _read_records(session_id, root)
+    for key, recs in data.items():
+        for i, r in enumerate(recs if isinstance(recs, list) else []):
+            if not isinstance(r, dict) or not r.get("id") or r.get("id") != record_id:
+                continue
+            mod = None
+            for entry in _folders(config):
+                if "error" in entry or str(entry.get("dir")) != r.get("dir"):
+                    continue
+                for label, m in _entry_plugins(entry):
+                    if label == r.get("addon") and not isinstance(m, str):
+                        mod = m
+            fn = getattr(mod, "redo" if redo else "undo", None) if mod is not None else None
+            if not callable(fn):
+                raise RuntimeError("the add-on that wrote this record cannot take it back")
+            changed = fn(dict(r))
+            new = _clean_record(changed if isinstance(changed, dict) else r, r.get("addon", ""), r.get("dir", ""))
+            if not isinstance(changed, dict):
+                new["status"] = "kept" if redo else "undone"
+            recs[i] = new
+            _write_records(session_id, data, root)
+            return new
+    return None
 

@@ -8608,6 +8608,58 @@ paths:
       responses:
         "200":
           description: The current 5-hour window, the pace setting and the weekly reading
+  /api/records/{sid}:
+    get:
+      tags: [Sessions]
+      summary: A session's Smart Records
+      operationId: recordsOf
+      description: What a project's stop add-on wrote elsewhere once a card passed, keyed by the card's title and headline. With key, only that card's records.
+      parameters:
+        - name: sid
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: key
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: "{records: {card key: [records]}}"
+  /api/records/{sid}/{rid}/{op}:
+    post:
+      tags: [Sessions]
+      summary: Undo or redo one Smart Record
+      operationId: changeRecord
+      description: A person's button, taken only from DevelopNode's own page (same-site Origin and the X-VN-Human header). The add-on that wrote the record takes it back or puts it back.
+      parameters:
+        - name: sid
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: rid
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: op
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [undo, redo]
+      responses:
+        "200":
+          description: The record as it is now
+        "403":
+          description: Not pressed by a person on DevelopNode's page
+        "404":
+          description: No such record, or op is not undo or redo
+        "502":
+          description: The add-on could not change it
   /api/pace-5h/setting:
     post:
       tags: [App]

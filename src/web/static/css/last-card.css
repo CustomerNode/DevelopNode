@@ -1837,3 +1837,25 @@ html[data-finish="hairline"] body #live-log .lm.lm-answered > .hl-edge .hl-do.hl
 .lm .lm-pillrow .lm-stands { margin-left: 2px; font-size: 12.5px; font-weight: 500; letter-spacing: 0; text-transform: none;
   color: var(--text-secondary); white-space: nowrap; }
 .lm .lm-pillrow .lm-stands::before { content: "\00b7"; margin: 0 6px 0 4px; }
+
+/* Smart Record: what the session wrote to its project's task list this turn,
+   one row each, with View and Undo (src/web/routes/records_api.py). */
+.lm .lm-recs { display: grid; }
+.lm .lm-rec { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 7px 0; border-top: 1px solid rgba(var(--bt), .07); }
+.lm .lm-rec:first-child { border-top: 0; padding-top: 2px; }
+.lm .lm-rec-task { font-size: 12px; color: var(--text-muted); }
+.lm .lm-rec-btns { grid-row: 1 / span 2; grid-column: 2; align-self: center; display: inline-flex; gap: 12px; white-space: nowrap; }
+.lm .lm-rec-btns button { all: unset; cursor: pointer; font: 600 12.5px var(--font-sans); color: var(--text-secondary); text-decoration: underline; text-underline-offset: 3px; }
+.lm .lm-rec-btns button:hover { color: var(--text-heading); }
+.lm .lm-rec-btns button:disabled { opacity: .5; cursor: default; }
+.lm .lm-rec-line { grid-column: 1; }
+.lm .lm-rec-act { display: inline-block; font: 700 10.5px/1.6 var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--text-secondary);
+  border: 1px solid rgba(var(--bt), .22); border-radius: 5px; padding: 0 6px; margin-right: 6px; vertical-align: 1px; }
+.lm .lm-rec-entry { font-size: 13.5px; color: var(--text-heading); }
+.lm .lm-rec.undone .lm-rec-entry { text-decoration: line-through; color: var(--text-muted); }
+.lm .lm-rec.pending .lm-rec-entry { color: var(--text-secondary); }
+.lm .lm-rec-held { margin: 6px 0 0; font-size: 12px; color: rgb(240, 166, 40); }
+.lm .lm-rec-viewbox { grid-column: 1 / -1; margin-top: 6px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(var(--bt), .14);
+  background: rgba(var(--bt), .03); display: grid; gap: 3px; font-size: 13px; color: var(--text-secondary); }
+.lm .lm-rec-viewbox b { color: var(--text-heading); }
+.lm .lm-rec-viewbox a { color: var(--text-heading); }

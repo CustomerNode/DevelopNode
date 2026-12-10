@@ -75,7 +75,9 @@ _HUMAN_ONLY = (
     # Undo and Redo on a card's Smart Record (src/web/routes/records_api.py).
     ("api/records/", "Undoing or redoing a Smart Record",
      _READ_ONLY_TOOLS + ("Write", "Edit", "MultiEdit", "NotebookEdit")),
-    ("data/records/", "Changing a session's Smart Record log", _READ_ONLY_TOOLS),
+    # This app's own record log only (stop_plugins.RECORDS_DIR), by its full path: a project's
+    # own "data/records" folder is that project's business.
+    ((ROOT / "data" / "records").as_posix().lower() + "/", "Changing a session's Smart Record log", _READ_ONLY_TOOLS),
 )
 
 

@@ -330,6 +330,9 @@ def test_a_card_that_now_records_nothing_clears_its_earlier_records(tmp_path):
 def test_a_session_may_not_change_the_record_log(tmp_path):
     from engine import tool_guards
     none = tmp_path / "no-guards.json"
-    path = "/x/data/" + "records/sess-1.json"
+    path = str(sp.RECORDS_DIR / "sess-1.json")
     assert "human only" in (tool_guards.decide("Write", {"file_path": path, "content": "{}"}, "", config=none) or "")
     assert tool_guards.decide("Read", {"file_path": path}, "", config=none) is None
+    # Another project's own data/records folder is its own business.
+    other = "/home/u/proj/src/data/" + "records/fixture.json"
+    assert tool_guards.decide("Write", {"file_path": other, "content": "{}"}, "", config=none) is None

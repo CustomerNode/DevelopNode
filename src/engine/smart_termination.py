@@ -584,6 +584,9 @@ def _review(message: str, *, continued: bool, sendbacks: int,
     # A project's own add-ons (src/engine/stop_plugins): never polish, so they
     # keep sending back past MAX_SENDBACKS too, up to HARD_CEILING.
     addons = addon_problems(full_card, text, facts) if not err else []
+    # What this turn wrote into the repository, through the Publish scan: not
+    # polish either, so it keeps going back past MAX_SENDBACKS like the add-ons.
+    scanned = turn_scan_problems(facts)
     if sendbacks >= MAX_SENDBACKS:
         # The polish rules have had their two tries; only a summary the user
         # cannot use at all goes back again.
@@ -594,7 +597,7 @@ def _review(message: str, *, continued: bool, sendbacks: int,
         bad = (unusable_problems(card, err) + tab_problems(full_card, err, freeform=fs, facts=facts)
                + unproven_claims(card, facts) + false_working(card, facts)
                + _ff.unproven_claims(card, ff_value, facts, fs)
-               + _ff.stray_unproven_claims(card, facts, fs) + unchecked + addons
+               + _ff.stray_unproven_claims(card, facts, fs) + unchecked + addons + scanned
                + locked_handover(card, facts))
         if not bad:
             return None
@@ -612,12 +615,13 @@ def _review(message: str, *, continued: bool, sendbacks: int,
     zoom = zoom_problems(card) if not err else []
     expl = (explained_problems(card) + depth_problems(card)) if not err else []
     ffp = _ff.freeform_problems(card, ff_value, fs, facts) if not err else []
-    if not zoom and not expl and not ffp and not unchecked and not addons:
+    if not zoom and not expl and not ffp and not unchecked and not addons and not scanned:
         return reason
     note = "\n\n".join(([("Zoom levels:\n" + "\n".join("- " + z for z in zoom))] if zoom else [])
                        + (["Short / Plain words / Full:\n" + "\n".join("- " + x for x in expl)] if expl else [])
                        + (["Freeform:\n" + "\n".join("- " + x for x in ffp)] if ffp else [])
                        + (["This project's own checks:\n" + "\n".join("- " + a for a in addons)] if addons else [])
+                       + (["Publish scan of what this turn wrote:\n" + "\n".join("- " + a for a in scanned)] if scanned else [])
                        + (["Self-check:\n" + "\n".join("- " + u for u in unchecked)] if unchecked else []))
     if reason:
         return reason + "\n\n" + note
@@ -645,6 +649,24 @@ def _stop_plugins():
             logging.getLogger(__name__).exception("Smart termination: project add-on loader did not reload")
         sp._vn_mtime = mtime
     return sp
+
+
+def turn_scan_problems(facts) -> list:
+    """The Publish scan on the lines this turn added (``src/engine/turn_scan.py``),
+    loaded as it is on disk now, like the add-on loader above.  Never raises."""
+    try:
+        import importlib
+        from engine import turn_scan as ts
+        mtime = os.stat(ts.__file__).st_mtime_ns
+        if getattr(ts, "_vn_mtime", None) != mtime:
+            try:
+                ts = importlib.reload(ts)
+            except Exception:   # noqa: BLE001 - keep the running copy
+                pass
+            ts._vn_mtime = mtime
+        return ts.problems(facts)
+    except Exception:   # noqa: BLE001 - the scan never traps a turn
+        return []
 
 
 def addon_problems(card, message: str, facts=None) -> list:

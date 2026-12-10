@@ -34,6 +34,8 @@ KNOBS = [
      "Where the index of the user's typed words is kept (default: data/user_words.json, never published)."),
     ("VIBENODE_TRANSCRIPTS_DIR", "Publish scan", "",
      "Folder of session transcripts the typed-words index reads (default: the CLI's projects folder)."),
+    ("VIBENODE_TURN_SCAN", "Publish scan", "1",
+     "Set to 0 to stop running the Publish scan on the lines a turn added when the session stops (src/engine/turn_scan.py). On: a turn that wrote text Publish would refuse, shell writes included, is sent back to reword it. The test suite sets it to 0."),
     # Stall watchdog (health_monitor.py jobs 1-3)
     ("VIBENODE_STALL_MINUTES", "Stall watchdog", "10",
      "Minutes of zero output before a WORKING session counts as stalled."),

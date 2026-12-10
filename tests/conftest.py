@@ -541,6 +541,10 @@ os.environ["VIBENODE_HANDOFF_SELF_CHECK"] = "0"
 # the suite's made-up cards are not records.  tests/test_quality_checks.py
 # turns it on with its own file.
 os.environ["VIBENODE_QUALITY_WATCH"] = "0"
+# The stop's Publish scan of what a turn changed reads this repository's real
+# working tree; the suite's made-up turns must not.  tests/test_turn_scan.py
+# turns it on against its own repository.
+os.environ["VIBENODE_TURN_SCAN"] = "0"
 # The write-guard's "don't copy the user's own words" check reads the real
 # session transcript; off here so it never false-fires on unrelated tests.
 # tests/test_publish_guard.py turns it on per test with a fake transcript.

@@ -298,11 +298,18 @@ _SID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 RECORD_STATUSES = ("kept", "held", "failed", "undone")
 
 
+_KEY_CHARS = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+                            "\u2013": "-", "\u2014": "-", "\u00a0": " "})
+
+
 def card_key(card) -> str:
-    """Which card a record belongs to: its title and headline, as the card draws them."""
+    """Which card a record belongs to: its title, headline and what-was-done line, with curly quotes,
+    dashes and spacing evened out so the card's own drawing (last-card.js ``_recKey``) reaches the
+    same key from the same card, whatever text clean-up ran before the stop read it."""
     if not isinstance(card, dict):
         return ""
-    return (str(card.get("title") or "").strip() + "|" + str(card.get("headline") or "").strip())
+    parts = [str(card.get(k) or "") for k in ("title", "headline", "what_was_done")]
+    return "|".join(" ".join(p.translate(_KEY_CHARS).split()) for p in parts)
 
 
 def _records_path(session_id: str, root=None):
@@ -351,6 +358,7 @@ def after_pass(card, message: str, facts=None, session_id: str = "", config=None
         return []
     sid = session_id or (getattr(facts, "session_id", "") if facts is not None else "")
     out = []
+    recorded = False   # some add-on wrote (or chose to write nothing): its answer replaces the card's earlier one
     hay = _haystack(card, facts)
     for entry in _folders(config):
         if "error" in entry or not _in_scope(entry, hay, facts):
@@ -361,6 +369,7 @@ def after_pass(card, message: str, facts=None, session_id: str = "", config=None
             try:
                 if not mod.applies(card, facts):
                     continue
+                recorded = True
                 found = list(mod.record(card, message, facts) or [])
             except Exception as e:
                 found = [{"status": "failed", "note": f"{type(e).__name__}: {e}"}]
@@ -368,7 +377,7 @@ def after_pass(card, message: str, facts=None, session_id: str = "", config=None
                 c = _clean_record(r, label, str(entry["dir"]))
                 if c is not None:
                     out.append(c)
-    if out and sid:
+    if recorded and sid:
         try:
             data = _read_records(sid, root)
             data[card_key(card)] = out

@@ -75,6 +75,7 @@ _HUMAN_ONLY = (
     # Undo and Redo on a card's Smart Record (src/web/routes/records_api.py).
     ("api/records/", "Undoing or redoing a Smart Record",
      _READ_ONLY_TOOLS + ("Write", "Edit", "MultiEdit", "NotebookEdit")),
+    ("data/records/", "Changing a session's Smart Record log", _READ_ONLY_TOOLS),
 )
 
 

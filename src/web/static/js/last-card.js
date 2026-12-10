@@ -719,15 +719,21 @@
 
   // ── Smart Record rows (src/web/routes/records_api.py) ───────────────
   const _REC_ACT = { note: 'Note', create: 'Added task', update: 'Changed task', done: 'Finished task', delete: 'Removed task' };
-  function _recKey(m) { return String((m && m.title) || '').trim() + '|' + String((m && m.headline) || '').trim(); }
+  // The same key the stop keeps records under (stop_plugins.card_key): title, headline and
+  // what-was-done, curly quotes, dashes and spacing evened out.
+  function _recKey(m) {
+    const even = (v) => String(v == null ? '' : v).replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"')
+      .replace(/[\u2013\u2014]/g, '-').replace(/\u00a0/g, ' ').split(/\s+/).filter(Boolean).join(' ');
+    return [m && m.title, m && m.headline, m && m.what_was_done].map(even).join('|');
+  }
   function _recRow(r) {
     const act = _REC_ACT[String(r.action || '').toLowerCase()] || String(r.action || 'Note');
     if (r.status === 'held') return '<p class="lm-rec-held">' + esc(r.note || 'One entry was held back: it looked personal or off topic. Nothing about it left this computer.') + '</p>';
     if (r.status === 'failed') return '<p class="lm-rec-held">' + esc('Not written: ' + (r.note || 'the task list could not be reached.')) + '</p>';
-    const btns = r.id ? '<span class="lm-rec-btns">' + (r.view ? '<button type="button" class="lm-rec-view" data-rid="' + esc(r.id) + '">View</button>' : '') +
+    const btns = r.id ? '<span class="lm-rec-btns">' + (/^https?:\/\//i.test(String(r.view || '')) ? '<button type="button" class="lm-rec-view" data-rid="' + esc(r.id) + '">View</button>' : '') +
       '<button type="button" class="lm-rec-undo" data-rid="' + esc(r.id) + '">' + (r.status === 'undone' ? 'Redo' : 'Undo') + '</button></span>' : '';
     return '<div class="lm-rec' + (r.status === 'undone' ? ' undone' : '') + (r.status === 'pending' ? ' pending' : '') + '" data-rid="' + esc(r.id || '') + '"' +
-      (r.view ? ' data-view="' + esc(r.view) + '"' : '') + '>' +
+      (/^https?:\/\//i.test(String(r.view || '')) ? ' data-view="' + esc(r.view) + '"' : '') + '>' +
       (r.task ? '<span class="lm-rec-task">' + esc(r.task) + '</span>' : '') + btns +
       '<span class="lm-rec-line"><span class="lm-rec-act">' + esc(act) + '</span><span class="lm-rec-entry">' + esc(r.entry || '') + '</span></span></div>';
   }

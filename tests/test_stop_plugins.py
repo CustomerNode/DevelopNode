@@ -309,3 +309,27 @@ def test_the_stop_records_only_a_card_that_passed_and_never_for_the_self_check(t
     st.review(card("bad"), continued=False, sendbacks=0, session_id="s")
     st.review(card("good self check"), continued=False, sendbacks=0, session_id="s", self_check=False)
     assert calls == ["good"]
+
+
+def test_the_card_key_evens_out_quotes_dashes_and_spacing_and_tells_cards_apart():
+    a = {"title": "Don’t lose renewals", "headline": "Acme’s  terms — sent", "what_was_done": "Sent them."}
+    b = {"title": "Don't lose renewals", "headline": "Acme's terms - sent", "what_was_done": "Sent them."}
+    assert sp.card_key(a) == sp.card_key(b) == "Don't lose renewals|Acme's terms - sent|Sent them."
+    assert sp.card_key(dict(b, what_was_done="Sent them again.")) != sp.card_key(b)
+
+
+def test_a_card_that_now_records_nothing_clears_its_earlier_records(tmp_path):
+    src = RECORDING.replace('def record(card, message, facts):', 'def record(card, message, facts):\n    if card.get("none"):\n        return []')
+    cfg, _ = setup(tmp_path, {"rec.py": src})
+    card = {"title": "Demo card", "headline": "Wrote the list."}
+    sp.after_pass(card, "", _Facts(), config=cfg, root=tmp_path / "records")
+    sp.after_pass(dict(card, none=True), "", _Facts(), config=cfg, root=tmp_path / "records")
+    assert sp.records("sess-1", sp.card_key(card), root=tmp_path / "records")[sp.card_key(card)] == []
+
+
+def test_a_session_may_not_change_the_record_log(tmp_path):
+    from engine import tool_guards
+    none = tmp_path / "no-guards.json"
+    path = "/x/data/" + "records/sess-1.json"
+    assert "human only" in (tool_guards.decide("Write", {"file_path": path, "content": "{}"}, "", config=none) or "")
+    assert tool_guards.decide("Read", {"file_path": path}, "", config=none) is None

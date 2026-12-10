@@ -1531,7 +1531,9 @@ body.unread-enabled .session-item .unread-dot {
    corner badge. Inset to clear the 14px corner radius. */
 .wf-card .unread-dot {
   position: absolute;
-  top: 9px; right: 9px;
+  /* Top-left: the top-right corner is the pin's (shown on hover, and always
+     on a pinned card), which covered the dot. */
+  top: 9px; left: 9px;
 }
 .wf-card.has-unread .wf-name { color: var(--text-heading); }
 

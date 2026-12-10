@@ -87,6 +87,25 @@ function hasUnread(sessionId) {
 }
 
 /**
+ * Is the dot drawn for this session right now?  Unread, its turn over (awake
+ * or asleep: with Smart termination a finished session is often asleep), and
+ * its drawn status Needs you.  The status says what to do; only the dot says
+ * whether its reply was opened.
+ * @param {string} sessionId
+ * @param {string} state  getSessionStatus() value
+ * @returns {boolean}
+ */
+function unreadDotShows(sessionId, state) {
+  if (!hasUnread(sessionId)) return false;
+  if (state !== 'idle' && state !== 'sleeping') return false;
+  // Drawn "Needs you" only: a Working summary (it waits on its own work),
+  // Standby and Done are not "a reply you have not read".
+  const V = window.SessionVerb;
+  return !(V && V.display && V.shown) || V.shown(V.display(sessionId)) === 'needs';
+}
+window.unreadDotShows = unreadDotShows;
+
+/**
  * Flag a session as unread and paint its dot immediately (no full re-render).
  *
  * This is the SINGLE place that decides whether something counts as unread,
@@ -177,7 +196,7 @@ function _syncUnreadDom(sessionId, stateHint) {
     || (typeof getSessionStatus === 'function' ? getSessionStatus(sessionId) : '');
   // No `activeId` test here on purpose: `markSessionUnread` already decided
   // whether the flag was earned, including for the session you're sitting in.
-  const want = hasUnread(sessionId) && state === 'idle';
+  const want = unreadDotShows(sessionId, state);
   els.forEach(el => {
     el.classList.toggle('has-unread', want);
     const isCard = el.classList.contains('wf-card');
@@ -1252,7 +1271,7 @@ function _renderSessionRow(s, extraClass) {
   // Working/waiting/sleeping rows already carry their own state icon; adding a
   // second attention cue there would compete with it.  See the unread section
   // at the top of this file for the full rationale.
-  const isUnread = isIdle && hasUnread(s.id);
+  const isUnread = unreadDotShows(s.id, status);
   const unreadClass = isUnread ? ' has-unread' : '';
   const unreadDot = isUnread
     ? '<span class="unread-dot" aria-label="Unread" title="Unread — new response you haven’t opened"></span>'

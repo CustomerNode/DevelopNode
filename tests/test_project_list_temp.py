@@ -11,10 +11,11 @@ import pytest
 
 
 @pytest.fixture
-def listing(tmp_path, monkeypatch):
+def listing(short_tmp, monkeypatch):
     from web import create_app
     from web.routes import project_api
 
+    tmp_path = short_tmp
     home = tmp_path / "home"
     temp = home / "AppData" / "Local" / "Temp"
     real = home / "Documents" / "shop"

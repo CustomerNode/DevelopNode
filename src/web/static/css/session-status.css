@@ -42,10 +42,6 @@ svg.vs-ic { color: rgb(var(--vs)); }
 /* A sleeping session that still needs you keeps its colour, not the grey-out. */
 .wf-card.wf-sleeping.vs-decide .wf-avatar, .wf-card.wf-sleeping.vs-unblock .wf-avatar { filter: none; }
 
-/* Review / Read / Send say "unread" themselves; no dot beside them. */
-.session-item.has-unread[class*="vs-row-"] .unread-dot,
-.wf-card.has-unread[class*="vs-"] .unread-dot { display: none; }
-
 /* ── The workflow terminates ──
    Done is a sleeping session, and looks the way Sleeping always did: grey.  The card keeps the wf-sleeping grey-out
    (style.css: grayscale avatar, quiet border and label). */

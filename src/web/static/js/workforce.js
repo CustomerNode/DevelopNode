@@ -922,8 +922,7 @@ function _wfCardHtml(s, _roleOf, extraCls) {
     // so this is the primary surface for the indicator, not an afterthought.
     // Rendered as a corner badge rather than an inline dot because the card
     // has no leading text edge to anchor to.
-    const _isUnread = st === 'idle'
-      && typeof hasUnread === 'function' && hasUnread(s.id);
+    const _isUnread = typeof unreadDotShows === 'function' && unreadDotShows(s.id, st);
     const unreadClass = _isUnread ? ' has-unread' : '';
     const unreadDot = _isUnread
       ? '<span class="unread-dot" aria-label="Unread" title="Unread \u2014 new response you haven\u2019t opened"></span>'

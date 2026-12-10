@@ -28,8 +28,9 @@ def _line(kind, text, cwd, model="model-x"):
 
 
 @pytest.fixture()
-def world(tmp_path):
+def world(short_tmp):
     """A project folder, its transcript directory and one source session."""
+    tmp_path = short_tmp
     from web.config import _encode_cwd
     work = tmp_path / "work" / "app"
     work.mkdir(parents=True)

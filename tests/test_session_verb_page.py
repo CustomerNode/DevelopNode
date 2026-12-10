@@ -139,7 +139,7 @@ def test_cards_say_what_you_have_to_do(browser):
 
 
 @pytest.mark.slow
-def test_list_rows_carry_the_icon_and_no_unread_dot(browser):
+def test_list_rows_carry_the_icon_and_the_unread_dot(browser):
     app, ids = _app(browser, "list", "")
     try:
         row = lambda sid: f"#session-list .session-item[data-sid=\"{sid}\"]"
@@ -150,10 +150,20 @@ def test_list_rows_carry_the_icon_and_no_unread_dot(browser):
         # The ask is the icon's tooltip.
         assert app.eval(f"() => document.querySelector('{row(ids[1])} svg.vs-ic title').textContent") == \
             "Needs you: Log the GitHub CLI in"
-        # Review / Read / Send say "unread" themselves: the dot is not drawn beside them.
-        dots = app.eval("""() => [...document.querySelectorAll('#session-list .unread-dot')]
-            .filter(d => getComputedStyle(d).display !== 'none').length""")
-        assert dots == 0
+        # "Needs you" does not say whether you read the reply: a finished session
+        # with output you have not opened keeps its unread dot beside the status.
+        shown = """() => [...document.querySelectorAll('#session-list .unread-dot')]
+            .filter(d => getComputedStyle(d).display !== 'none' && d.offsetWidth > 0)
+            .map(d => d.closest('.session-item').dataset.sid)"""
+        dotted = app.eval(shown)
+        assert dotted, "no unread dot is drawn on a finished, unopened session"
+        assert all(app.eval(f"() => hasUnread('{sid}')") for sid in dotted)
+        # Opening it clears the dot; marking it Done hides it too.
+        app.eval(f"() => clearSessionUnread('{dotted[0]}')")
+        assert dotted[0] not in app.eval(shown)
+        if len(dotted) > 1:
+            app.eval(f"() => {{ SessionVerb.applyHold('{dotted[1]}', 'done', Date.now()/1000); _syncUnreadDom('{dotted[1]}'); }}")
+            assert dotted[1] not in app.eval(shown)
         # The funnel offers Done, not Idle.
         assert app.eval("() => !document.querySelector('.sidebar-filter-opt[data-filter=idle]')")
         assert app.eval("() => document.querySelector('.sidebar-filter-opt[data-filter=sleeping]').textContent") == "Done"

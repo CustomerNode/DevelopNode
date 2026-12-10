@@ -1489,6 +1489,20 @@ def _make_session_line(msg_type, content="", timestamp=None):
 
 
 @pytest.fixture
+def short_tmp():
+    """A short temp folder, for tests that encode a folder path into a name.
+
+    A Claude project folder is named after the encoded working folder, so a
+    test that keeps both under ``tmp_path`` writes that path twice, and on
+    Windows the parallel run's long ``tmp_path`` (``...\\popen-gw10\\<test
+    name>0``) pushes it past the 260-character path limit.
+    """
+    d = Path(tempfile.mkdtemp(prefix="vn"))
+    yield d
+    _shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture
 def sample_session_file(tmp_path):
     """Create a single .jsonl session file with a few messages."""
     path = tmp_path / "sess_abc123.jsonl"

@@ -38,6 +38,24 @@ CLI_SYSTEM_MARKERS = (
 )
 
 
+# ── Background carried into a new session (Continue / Branch) ───────────────
+# Continue and Branch start a new session whose transcript opens with ONE
+# user-role entry holding what the earlier session established
+# (src/web/session_carry.py).  It is wrapped in the CLI's own reminder tag, so
+# every reader above already treats it as injected context: the timeline
+# parsers label it a system line, the namer strips it, and the model reads it
+# as context instead of a request.  Living in the transcript, it is replayed
+# on every wake.  The opening line below is what tells this entry apart from
+# any other reminder.
+
+CARRIED_BACKGROUND_OPEN = "<system-reminder>\nBackground carried from an earlier session"
+
+
+def is_carried_background(text: str) -> bool:
+    """True when *text* is the background entry Continue or Branch wrote."""
+    return (text or "").lstrip().startswith(CARRIED_BACKGROUND_OPEN)
+
+
 # ── Smart termination send-backs ────────────────────────────────────────────
 # When a Stop hook blocks the end of a turn, the CLI injects its reason as a
 # user-role message starting with this prefix.  Every timeline parser turns it

@@ -85,7 +85,8 @@ def card_is_kind(card, key: str) -> bool:
 # commands, button keys, enum values, and the reply text a button sends AS
 # the user.
 # "image": a form option's picture, an address the popup draws, not words.
-_SKIP_KEYS = frozenset({"url", "href", "command", "key", "kind", "type", "when", "reply", "recommended", "ok", "image"})
+_SKIP_KEYS = frozenset({"url", "href", "command", "key", "kind", "type", "when", "reply", "recommended", "ok", "image",
+                        "stands"})
 
 # ── Phrase groups ─────────────────────────────────────────────────────────
 # (name, what to tell the session, regex).  Matching is case-insensitive on
@@ -247,6 +248,13 @@ def extract(message: str) -> tuple[Optional[dict], str, Optional[str]]:
     the message.  ``error`` says what is wrong when there is no usable card.
     """
     text = _norm(message)
+    # A summary sent by reference (shared/card_refs.py): the stored card takes
+    # the pointer's place here, so every rule reads the card the check passed.
+    try:
+        from shared import card_refs as _refs
+        text = _refs.expand_text(text)
+    except Exception:
+        _refs = None
     blocks = list(_FENCE.finditer(text))
     if not blocks:
         return None, text, "Your final message has no ```" + FENCE_LANG + " block."
@@ -260,6 +268,9 @@ def extract(message: str) -> tuple[Optional[dict], str, Optional[str]]:
         return None, prose, f"The ```{FENCE_LANG} block is not valid JSON ({e})."
     if not isinstance(card, dict):
         return None, prose, f"The ```{FENCE_LANG} block must hold one JSON object."
+    if _refs is not None and _refs.is_ref(card):
+        return None, prose, ("The summary this message points at is not on record (" + card[_refs.REF_KEY]
+                             + "). Run the check again and end on exactly what it prints.")
     return card, prose, None
 
 
@@ -1728,6 +1739,7 @@ def format_problems(card: dict) -> list[str]:
                    "\"where it stands\", \"reply\": \"the message its Back to it button sends\", "
                    "\"detail\": \"optional: what it was waiting on, shown behind Details\"}.")
     out += finding_problems(card)
+    out += stands_format_problems(card)
     out += offer_info_problems(card)
     out += plain_choice_problems(card)
     out += choice_explain_problems(card)
@@ -1849,6 +1861,34 @@ FINDING_KEYS = ("what", "risk", "recommend")
 # summary's switch: Short, Plain words, Full.
 FINDING_DEPTH_KEYS = ("answer", "explained", "full_answer")
 FINDING_EXPLAINED_MIN_WORDS = 30
+
+
+# Where the user's things stand, in one word drawn after the status.  A
+# summary otherwise leaves it to the sentence whether anything was changed,
+# and users ask.  The word must agree with the card's own status lists.
+STANDS = ("applied", "partly", "proposed")
+STANDS_HELP = ("\"stands\" is one word: \"applied\" (what the user asked for is in place now), \"partly\" (some of "
+               "it is; say what is not under status.remaining) or \"proposed\" (nothing of the user's was changed: "
+               "this is a plan or an answer).")
+
+
+def stands_format_problems(card: dict) -> list[str]:
+    value = card.get("stands")
+    if value is None:
+        return []
+    if value not in STANDS:
+        return [STANDS_HELP]
+    status = card.get("status") if isinstance(card.get("status"), dict) else {}
+    left = [x for k in ("remaining", "broken") for x in (status.get(k) or []) if isinstance(x, str) and x.strip()]
+    if value == "applied" and left:
+        return ["\"stands\" says applied, but the card lists work that is not in place (\"" + left[0][:80]
+                + "\"). Say \"partly\", or finish it."]
+    if value == "partly" and card.get("type") == "done":
+        return ["\"stands\" says partly on a \"done\" card. A finished card is applied or proposed; partly belongs "
+                "on a card that says what is left (needs_you, blocked or working)."]
+    if value == "partly" and not left:
+        return ["\"stands\" says partly: say what is not in place under status.remaining."]
+    return []
 
 
 def finding_problems(card: dict) -> list[str]:
@@ -3150,6 +3190,7 @@ has read nothing else in this session.
 
 ```handoff
 {"type": "done | needs_you | working | blocked | deliverable | explain",
+ "stands": "applied | partly | proposed",
  "path": ["the way to the thing, broad to specific", "..."],
  "title": "the thing itself, a short name, drawn big",
  "headline": "one sentence under the title: what happened to it",
@@ -3496,7 +3537,17 @@ no limit; only the card around it must be short.
 "asks": when the user made more than one request in this task, list every one \
 with its state. "replaced": a later message from the user changed it, so it \
 was not done as first asked. A done card has every ask done or answered. Something the user \
-has asked for more than once must be done before you stop.
+has asked for more than once must be done before you stop. When one message asks for several \
+things, a done card gives each its own short line in "status"; when the user names a number \
+("10 reports"), say how many are done ("10 of 10"). A problem the user has reported more than \
+once is never called fixed without a "verified" line that names what they reported and the \
+check you ran after your last change.
+
+"stands" is one plain word, drawn after the status, so the user never has to work out from \
+the sentence whether anything was changed: "applied" when what the user asked for is in place \
+now; "partly" when some of it is, with what is not under status.remaining; "proposed" when \
+nothing of the user's was changed and this is a plan or an answer. Every card but a working \
+card carries it.
 
 A message the user sends while you work (a queued message) arrives as their \
 next message the moment you stop, and your stop is not checked while one is \

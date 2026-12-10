@@ -715,6 +715,8 @@
     if (m.validate && typeof m.validate === 'object' && _CODE_PAGE.test(String(m.validate.url || '').trim())) out.validate = null;
     return out;
   }
+  const STANDS_WORDS = { applied: 'Applied', partly: 'Partly', proposed: 'Proposed' };
+
   function render(m, opts) {
     opts = opts || {};
     m = _dropProofLinks(m);
@@ -757,7 +759,12 @@
     const pathH = pth.length ? '<div class="lm-path">' + pth.map(x => '<span class="s">' + inl(x) + '</span><span class="sep">›</span>').join('') + '</div>' : '';
     // The time is gone from the corner; "Redo as…" sits there instead, shown
     // only on the open session's newest card (_syncRedo).
+    // Where the user's things stand, one plain word after the status: whether
+    // what was asked for is in place is otherwise left to be worked out from
+    // the sentence.  Only the three known words are drawn.
+    const stWord = typeof m.stands === 'string' && Object.prototype.hasOwnProperty.call(STANDS_WORDS, m.stands) ? STANDS_WORDS[m.stands] : '';
     h += '<div class="lm-head"><div class="lm-pillrow"><span class="lm-pill">' + t.icon + esc(m.pill || t.label) + '</span>' +
+      (stWord ? '<span class="lm-stands">' + stWord + '</span>' : '') +
       '<button type="button" class="lm-flag" title="Flag this summary as bad: this session redoes it, and a DevelopNode session fixes the summary rules" aria-haspopup="dialog">' + I.flag + 'Flag</button></div>' +
       (ti ? pathH + '<h3 class="lm-headline lm-title' + (/^[BDEFHIKLMNPRbhiklmnpr]/.test(ti) ? ' stem' : '') + '">' + inl(ti) + '</h3><p class="lm-subtitle">' + inl(m.headline) + '</p>'
           : '<h3 class="lm-headline">' + inl(m.headline) + '</h3>' + (m.context ? '<p class="lm-context"><b>Working on</b> ' + inl(m.context) + '</p>' : '')) +
@@ -1620,7 +1627,7 @@
     if (!ms) return '';
     try { return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); } catch (_e) { return ''; }
   }
-  // ── A new card lands with its top at the top of the screen. The scrolling
+  // ── A new card lands at the end of the thread (Review & respond whole). The scrolling
   //    is ThreadScroll.landCard (thread-scroll.js). The TRIGGER is here as
   //    well, because this file reaches an open tab without a reload
   //    (live-assets.js) and the thread code does not: a tab left open can
@@ -1648,11 +1655,11 @@
   }
   function _landCard(msg, log) {
     if (window.ThreadScroll && typeof ThreadScroll.landCard === 'function') { ThreadScroll.landCard(msg); return; }
-    // Older thread code on this tab (no landCard): land it here.
+    // Older thread code on this tab (no landCard): land it here, at the end
+    // of the thread, so Review & respond shows whole.
     const go = () => {
       if (!msg.isConnected) return;
-      const top = msg.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop - 8 - _stickOffset(log);
-      log.scrollTop = Math.max(0, Math.min(top, log.scrollHeight - log.clientHeight));
+      log.scrollTop = log.scrollHeight;
     };
     go(); requestAnimationFrame(go); setTimeout(go, 250);
   }

@@ -178,7 +178,9 @@ INSTRUCTIONS = _rules.INSTRUCTIONS + (
     "changes, swap only that option's styles inside the one running copy. A copy per "
     "section, or one booted when its section shows, plays the app's splash screen every "
     "time the user switches choices, and is sent back.\n"
-    + "\nBUILD THE CARD FROM ITS SKELETON, THEN CHECK IT, BEFORE YOU STOP. First run:\n"
+    + "\nBUILD THE CARD FROM ITS SKELETON, THEN CHECK IT, BEFORE YOU STOP. When the user's "
+    "message ends with a hidden note marked [VibeNode summary template], that note IS this "
+    "turn's skeleton: use it and do not run --start. Otherwise first run:\n"
     + _CHECK_COMMAND +
     " --start\n"
     "It prints a skeleton of the right type for this moment with every required key, "
@@ -192,8 +194,13 @@ INSTRUCTIONS = _rules.INSTRUCTIONS + (
     " <<'CARD'\n{ ...the card... }\nCARD\n"
     "It runs the same rules as the stop, against this session's own history, and "
     "prints the word count, every problem at once and, when too long, where the words "
-    "are. Fix them all and run it again until it prints OK, then send exactly that card, "
-    "unchanged. THE STOP REFUSES A CARD THE CHECK DID NOT PASS: a card never checked, or "
+    "are. When it fails, do NOT write the whole card again: pipe only the fields you "
+    "change into the same command with --patch ({\"headline\": \"...\"}; null removes a "
+    "field); they are merged over your last draft and every rule runs again. When it "
+    "prints OK, END YOUR TURN ON EXACTLY WHAT IT PRINTS: either the card itself, unchanged, "
+    "or, when it says the summary is on record, the three pointer lines it gives you and "
+    "nothing else (the user is shown the recorded card; writing it out again only makes "
+    "the user wait). THE STOP REFUSES A CARD THE CHECK DID NOT PASS: a card never checked, or "
     "changed after its last check, is sent back whatever else is right about it.\n").replace("{split_instructions}", _rules.split_instructions())
 
 
@@ -483,6 +490,8 @@ def review(message: str, *, continued: bool, sendbacks: int,
                     _ff.observe(full, _ff.State(on=True), facts, session_id)
         except Exception:  # noqa: BLE001 - observation never changes a verdict
             pass
+    if self_check and reason is None and message:
+        _watch_quality(message, facts, session_id)
     if reason is None and message:
         try:
             card, _prose, err = _rules.extract(_norm(message).strip())
@@ -492,6 +501,55 @@ def review(message: str, *, continued: bool, sendbacks: int,
         except Exception:  # noqa: BLE001 — saving pictures never traps a turn
             pass
     return reason
+
+
+# ── The quality checks in observe mode ────────────────────────────────────
+# handoff_evidence.quality_findings (each thing asked for, the count delivered,
+# fixed is shown) start by watching: for every summary the stop lets through,
+# one line says what they would have reported.  Nothing is refused, so their
+# false alarms can be counted before ``summary_quality_mode`` is set to enforce.
+# The records quote the user's requests, so the file lives in data/ (never
+# published).  VIBENODE_QUALITY_WATCH=0 turns the recording off (the test
+# suite does); VIBENODE_QUALITY_WATCH_FILE moves the file.
+
+_watched: dict = {}
+
+
+def quality_watch_path() -> Path:
+    override = os.environ.get("VIBENODE_QUALITY_WATCH_FILE")
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parents[2] / "data" / "quality_watch.jsonl"
+
+
+def _watch_quality(message: str, facts, session_id: str = "") -> None:
+    """Record what the quality checks would say about a summary that was let
+    through.  Once per summary and session; never changes a verdict."""
+    try:
+        if facts is None or os.environ.get("VIBENODE_QUALITY_WATCH") == "0":
+            return
+        from engine import handoff_evidence as _ev
+        if _ev.quality_mode() != "observe":
+            return
+        card, _prose, err = _rules.extract(_norm(message).strip())
+        if err or not isinstance(card, dict):
+            return
+        key = card_digest(card) + ":" + (session_id or "")
+        if key in _watched:
+            return
+        if len(_watched) > 2000:
+            _watched.clear()
+        _watched[key] = True
+        found = _ev.quality_findings(card, facts)
+        rec = {"ts": round(time.time(), 1), "session": session_id or "", "type": card.get("type"),
+               "title": str(card.get("title") or "")[:60],
+               "findings": [{"rule": name, "problem": problem} for name, problem in found]}
+        path = quality_watch_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8", errors="backslashreplace") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001 - watching never changes a verdict
+        pass
 
 
 def _review(message: str, *, continued: bool, sendbacks: int,

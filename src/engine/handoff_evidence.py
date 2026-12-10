@@ -1088,6 +1088,225 @@ def request_problems(card: dict, facts: TurnFacts) -> list:
     return out
 
 
+# ── Done accounts for everything asked; fixed is shown ────────────────────
+#
+# Three checks on what a finished summary proves, drawn from what users ask
+# right after one: whether every part of a several-part request was done,
+# whether the number of things asked for was delivered, and whether a problem
+# reported more than once is really gone.  They start in observe mode
+# (``quality_mode``): the stop records what they would have said and refuses
+# nothing, so a check that misjudges is found before it costs anyone a wait.
+
+_NUM_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+              "ten": 10, "eleven": 11, "twelve": 12, "dozen": 12, "twenty": 20}
+_COUNT = re.compile(
+    r"(?<![\w$#./:-])(\d{1,3}|" + "|".join(_NUM_WORDS)
+    + r")\s+((?:[a-z][a-z'-]*\s+){0,2}?[a-z][a-z'-]{2,}s)\b", re.I)
+# A number followed by a unit is a measure or a time, not a count of things to deliver.
+_UNITS = frozenset("""seconds secs minutes mins hours hrs days weeks months years times dollars bucks cents
+words characters chars letters pixels points percents gigs megs bytes degrees others versions revisions
+ways things lines pages steps tokens calls draws lookups credits""".split())
+_COUNT_SKIP_BEFORE = re.compile(r"(?:\b(?:in|within|after|every|last|past|next|phase|step|rev|version|"
+                                r"page|tab|row|round|option|part|item|number|no|line)\s+)$", re.I)
+# A count is something to deliver only as the object of a making or fetching
+# verb in the same clause ("give me the top 10 ideas"); "the last 10 replies"
+# or "all three ideas" point at things that already exist.
+_COUNT_VERB_BEFORE = re.compile(
+    r"\b(?:make|made|give|create|build|add|write|generate|produce|draft|find|list|show|come\s+up\s+with|suggest|"
+    r"propose|prepare|design|get|send|provide|need|want|pick|choose|select|rank|identify|research|collect|"
+    r"gather|compile)\b[^.,;?!\n]{0,30}$", re.I)
+_ITEM_SPLIT = re.compile(
+    r"\n\s*(?:[-*•]|\d+[.)])\s+|(?<=[.!?])\s+|;\s+|\n+"
+    r"|,?\s+(?:and\s+also|also|and\s+then|plus|in\s+addition|additionally)\s+", re.I)
+_ITEM_VERB = re.compile(
+    r"^\W*(?:(?:and|also|plus|then|now|ok(?:ay)?|so|please|next|first|second|third|finally|lastly)\b[,:]?\s+)*"
+    r"(?:can\s+you|could\s+you|would\s+you|will\s+you|please|let'?s|i\s+(?:want|need|would\s+like)|i'?d\s+like|"
+    r"make|give|tell|show|add|put|create|build|fix|change|update|remove|delete|move|check|look|find|list|send|"
+    r"write|run|do|get|use|keep|go|try|explain|compare|review|clean|set|draft|test|verify|confirm|open|close|"
+    r"rename|copy|save|load|install|restart|search|research|summarize|summarise|report|prepare|export|import|"
+    r"download|upload|merge|split|sort|filter|count|reply|answer|schedule|book|cancel|stop|start|turn|switch|"
+    r"attach|locate|pull|push|post|include|exclude|apply|revert|undo|redo|generate|render|draw|mock|design|plan|"
+    r"propose|analy[sz]e|read|ask|call|email|note|mark|track|log|measure|calculate|compute|convert|translate|"
+    r"format|trim|shorten|expand|extend|replace|swap|restore|recover|back\s+up|archive|compress|zip|unzip|extract|"
+    r"enable|disable|connect|link|publish|deploy|ship|commit|sync|refresh|reset|clear|hide|highlight|group|order|"
+    r"rank|pick|choose|select|drop|skip|ignore|focus|continue|finish|complete|proceed|consider|figure|determine|"
+    r"decide|validate|audit|inspect|investigate|diagnose|debug|trace|monitor|watch|notify|remind|name|label|tag)\b", re.I)
+PASTE_CHARS = 1500   # longer than this is a pasted document, not a list of asks
+
+
+def asked_items(text: str) -> list:
+    """The separate things asked for in one message, in the user's words:
+    each sentence or clause that gives an order or asks a question.  Empty
+    when the message asks for one thing (or is a pasted document)."""
+    t = clean_request(text or "")
+    if not t or len(t) > PASTE_CHARS:
+        return []
+    out = []
+    for part in _ITEM_SPLIT.split(t):
+        part = (part or "").strip(" \t,.;:-")
+        if len(part.split()) < 3 or len(_words(part)) < 2:
+            continue
+        if _ITEM_VERB.match(part) or part.endswith("?") or _QUESTION_START.match(_LEAD_IN.sub("", part)):
+            out.append(part)
+    return out[:6] if len(out) >= 2 else []
+
+
+def asked_counts(text: str) -> list:
+    """``[(number, noun phrase)]`` for counts of things the message asks for
+    ("10 pivots", "three options"); measures, times and labels are left out."""
+    t = clean_request(text or "")
+    if not t or len(t) > PASTE_CHARS:
+        return []
+    out = []
+    for m in _COUNT.finditer(t):
+        raw, phrase = m.group(1).lower(), " ".join(m.group(2).lower().split())
+        n = _NUM_WORDS.get(raw) or int(raw)
+        noun = phrase.split()[-1]
+        before = t[:m.start()]
+        if (n < 2 or n > 200 or noun in _UNITS or _COUNT_SKIP_BEFORE.search(before)
+                or not _COUNT_VERB_BEFORE.search(before)):
+            continue
+        if (n, noun) not in [(a, b.split()[-1]) for a, b in out]:
+            out.append((n, phrase))
+    return out[:3]
+
+
+def _latest_request(facts: TurnFacts) -> str:
+    reqs = getattr(facts, "requests", None) or []
+    return reqs[-1] if reqs else (getattr(facts, "last_user", "") or "")
+
+
+def _visible_text(card: dict) -> str:
+    names = ("headline", "answer", "status.done", "status.remaining", "status.broken", "what_was_done", "checked")
+    bits = [t for _n, t in _field_texts(card, names)]
+    for key, fields in (("verified", ("check", "result")), ("asks", ("ask",))):
+        for v in card.get(key) or []:
+            if isinstance(v, dict):
+                bits += [str(v.get(f) or "") for f in fields]
+    return " ".join(bits)
+
+
+def item_problems(card: dict, facts: TurnFacts) -> list:
+    """A finished summary accounts for each separate thing the last message asked for."""
+    if card.get("type") != "done":
+        return []
+    items = asked_items(_latest_request(facts))
+    if not items:
+        return []
+    seen = _visible_text(card)
+    missing = [it for it in items if not _covers(seen, it)]
+    if not missing:
+        return []
+    return [f"The user's last message asked for {len(items)} separate things; the summary does not account for:\n"
+            + "\n".join(f"  {i + 1}. \"{_short(m, 90)}\"" for i, m in enumerate(missing))
+            + "\nGive each one its own short line in \"status\": under \"done\", or under \"remaining\" with why."]
+
+
+def count_problems(card: dict, facts: TurnFacts) -> list:
+    """A finished summary says how many it delivered when the user named a number."""
+    if card.get("type") != "done":
+        return []
+    counts = asked_counts(_latest_request(facts))
+    if not counts:
+        return []
+    from engine import handoff_rules   # local: handoff_rules imports this module
+    text = " ".join(t for _p, t in handoff_rules._strings(card)).lower()
+    out = []
+    for n, phrase in counts:
+        words = [w for w, v in _NUM_WORDS.items() if v == n]
+        if re.search(rf"(?<![\w.]){n}(?![\w.]*\d)", text) or any(re.search(rf"\b{w}\b", text) for w in words):
+            continue
+        out.append(f"The user asked for {n} {phrase}. Say how many are done: \"{n} of {n} {phrase.split()[-1]}\", "
+                   f"or how many and which are left.")
+    return out
+
+
+_FIX_CLAIM = re.compile(r"\b(?:fixed|now\s+works?|works?\s+now|is\s+working|resolved|solved|repaired|corrected|"
+                        r"no\s+longer|gone)\b", re.I)
+_CHANGE_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+
+
+def repeat_fix_problems(card: dict, facts: TurnFacts) -> list:
+    """A problem the user has reported more than once is not called fixed
+    without showing it gone: a verified line that names what was reported,
+    and a check run after the last change of this turn."""
+    if card.get("type") not in ("done", "explain", "deliverable"):
+        return []
+    reqs = getattr(facts, "requests", None) or []
+    rep = repeats(reqs)
+    if not rep:
+        return []
+    i = max(rep)
+    claim = " ".join(t for _n, t in _field_texts(card, ("headline", "answer", "status.done")))
+    if not _FIX_CLAIM.search(claim):
+        return []
+    said = _stem(_words(reqs[i]))
+    verified = [v for v in (card.get("verified") or []) if isinstance(v, dict) and v.get("ok") is True]
+    named = any(_stem(_words(str(v.get("check") or "") + " " + str(v.get("result") or ""))) & said for v in verified)
+    acts = [a for a in (getattr(facts, "turn_actions", None) or [])
+            if a.tool and a.tool not in _IGNORED_TOOLS and not _SUMMARY_WORK.search(a.detail or "")]
+    changed = [k for k, a in enumerate(acts) if a.tool in _CHANGE_TOOLS]
+    checked_after = (not changed) or any(a.returned and a.ok for a in acts[changed[-1] + 1:])
+    if named and checked_after:
+        return []
+    why = ("no \"verified\" line names what the user reported" if not named
+           else "nothing was run or looked at after the last change")
+    return [f"The user has reported this {rep[i]} times: \"{_short(reqs[i])}\". The summary says it is fixed, but "
+            f"{why}. Run the check that shows the reported problem no longer happens, after your last change, "
+            "and add it to \"verified\" in the user's words for the problem."]
+
+
+# A file the session keeps for itself (a mockup, a plan, a temp script) is not the user's.
+_OWN_FILE = re.compile(r"[\\/](?:scratch|plans|temp|tmp|\.claude)[\\/]", re.I)
+
+
+def stands_problems(card: dict, facts: TurnFacts) -> list:
+    """Every card but a working one says where the user's things stand, and
+    does not say proposed after a turn that changed the user's files."""
+    if card.get("type") == "working":
+        return []
+    value = card.get("stands")
+    if value not in ("applied", "partly", "proposed"):
+        return ["The card does not say where things stand. Add \"stands\": applied, partly or proposed."]
+    if value != "proposed":
+        return []
+    changed = [a for a in (getattr(facts, "turn_actions", None) or [])
+               if a.tool in _CHANGE_TOOLS and a.returned and a.ok
+               and not _OWN_FILE.search(a.detail or "") and not _SUMMARY_WORK.search(a.detail or "")]
+    if not changed:
+        return []
+    return [f"\"stands\" says proposed, but this turn changed {len(changed)} file(s) ({_short(changed[0].detail, 70)}). "
+            "Say applied or partly, or say in the card why those are not the user's."]
+
+
+QUALITY_RULES = (("each thing asked for", item_problems), ("count delivered", count_problems),
+                 ("fixed is shown", repeat_fix_problems), ("where it stands", stands_problems))
+
+
+def quality_mode() -> str:
+    """``observe`` (record, refuse nothing), ``enforce`` or ``off``; the
+    ``summary_quality_mode`` preference, ``observe`` unless set."""
+    try:
+        from shared.config import get_kanban_config
+        mode = get_kanban_config().get("summary_quality_mode", "observe")
+    except Exception:
+        return "observe"
+    return mode if mode in ("observe", "enforce", "off") else "observe"
+
+
+def quality_findings(card: dict, facts: Optional[TurnFacts]) -> list:
+    """``[(rule name, problem)]`` from the three checks; a check that raises says nothing."""
+    out = []
+    if not isinstance(card, dict) or facts is None:
+        return out
+    for name, rule in QUALITY_RULES:
+        try:
+            out += [(name, p) for p in rule(card, facts)]
+        except Exception:
+            continue
+    return out
+
+
 # ── 3. Lines that must make sense on their own ────────────────────────────
 #
 # The headline and the ask are shown WITHOUT the rest of the card: the
@@ -2421,4 +2640,5 @@ def problems(card: dict, facts: Optional[TurnFacts]) -> list:
             + direction_variants_problems(card, facts)
             + (real_product_problems(card, facts) or screenshot_variants_problems(card, facts))
             + answer_after_work_problems(card, facts) + fresh_copy_problems(card, facts)
-            + attempt_problems(card, facts) + refusal_problems(card, facts))
+            + attempt_problems(card, facts) + refusal_problems(card, facts)
+            + ([p for _name, p in quality_findings(card, facts)] if quality_mode() == "enforce" else []))

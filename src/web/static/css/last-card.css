@@ -1831,3 +1831,9 @@ html[data-finish="hairline"] body #live-log .lm.lm-answered > .hl-edge .hl-do.hl
 .lm-fm-ri.lm-sp-whole { margin-top: 8px; border-top: 1px solid rgba(var(--bt), .1); border-radius: 0 0 9px 9px; }
 .lm-fm-ri.lm-sp-whole .rq { font-weight: 500; color: var(--text-secondary); }
 @media (max-width: 720px) { .lm-fm-ri.lm-sp-whole { margin-top: 0; border-top: 0; } }
+
+/* The status word beside the status pill: quiet type, no box, no colour.
+   Informational only, never a control. */
+.lm .lm-pillrow .lm-stands { margin-left: 2px; font-size: 12.5px; font-weight: 500; letter-spacing: 0; text-transform: none;
+  color: var(--text-secondary); white-space: nowrap; }
+.lm .lm-pillrow .lm-stands::before { content: "\00b7"; margin: 0 6px 0 4px; }

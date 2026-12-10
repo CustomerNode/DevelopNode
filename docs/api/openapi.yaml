@@ -1355,7 +1355,7 @@ paths:
   /api/continue/{session_id}:
     post:
       tags: [Sessions]
-      summary: Continue a long session by creating a new one with context handoff
+      summary: Start a fresh session on the same task; it carries the last summary and exchanges and starts working at once
       operationId: continueSession
       parameters:
         - $ref: "#/components/parameters/sessionId"
@@ -1365,7 +1365,36 @@ paths:
             type: string
       responses:
         "200":
-          description: Continuation created
+          description: New session created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  new_id:
+                    type: string
+                  title:
+                    type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+
+  /api/branch/{session_id}:
+    post:
+      tags: [Sessions]
+      summary: Start a new session with the same background; it waits for the first message
+      operationId: branchSession
+      parameters:
+        - $ref: "#/components/parameters/sessionId"
+        - name: project
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: New session created
           content:
             application/json:
               schema:
@@ -2210,6 +2239,31 @@ paths:
                     type: string
                     description: Encoded project directory name
                   registered:
+                    type: boolean
+  /api/project-switch-log:
+    post:
+      tags: [Projects]
+      summary: Record a change of the browser's active project
+      operationId: logProjectSwitch
+      description: |
+        The browser reports each change of its active project, and changes
+        another window made, so they are written to the project switch log.
+        The body is a free-form object describing the change.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
                     type: boolean
   /api/projects:
     get:

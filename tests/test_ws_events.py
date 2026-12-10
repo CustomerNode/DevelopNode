@@ -53,7 +53,9 @@ def app_and_client(mock_session_manager):
         'claude_code_sdk.types': MagicMock(),
     }
 
-    with patch.dict('sys.modules', sdk_mocks):
+    # Default preferences: this machine's own must not decorate a sent message.
+    with patch.dict('sys.modules', sdk_mocks), \
+            patch('shared.config.get_kanban_config', return_value={}):
         from flask import Flask
         from flask_socketio import SocketIO
 

@@ -139,6 +139,8 @@
   // A childList mutation adding more than this many nodes is a full re-render
   // (innerHTML replace), not new chat activity — don't count it toward the pill.
   var RERENDER_NODE_THRESHOLD = 5;
+  // How long a landed card is kept at the end of the thread while it grows.
+  var CARD_SETTLE_MS = 1500;
 
   // ── Per-attachment state ────────────────────────────────────────────────
   var _state = LIVE;
@@ -449,17 +451,20 @@
     if (msgs > RERENDER_NODE_THRESHOLD) return;
     if (!msgs && !other) return;
     var card = msgs ? _cardJustLanded(records) : null;
-    if (card) { _showCardTop(card); return; }
+    if (card) { _showCardEnd(card); return; }
     _noteArrival(msgs);
   }
 
-  // ── An end-of-turn card lands at the top of the screen ──────────────────
-  // The one exception to D: a newly arrived summary card scrolls its title to
-  // the top, ALWAYS, whatever the Auto scroll setting and wherever the reader
-  // is. Do not hold it back for a reader who scrolled away: with Auto scroll
-  // off the thread never follows the work, so the reader is usually screens
-  // behind when the card lands. The only wait is a finger on the glass: the
-  // jump happens the moment the swipe ends.
+  // ── An end-of-turn card lands at the bottom of the thread ───────────────
+  // The one exception to D: a newly arrived summary card scrolls the thread to
+  // its very end, ALWAYS, whatever the Auto scroll setting and wherever the
+  // reader is, so the card's last section (Review & respond, with its answer
+  // buttons) shows whole instead of as the folded bar at the bottom edge
+  // (hairline-fit.js). A card taller than the screen keeps its Summary one tap
+  // away in that bar at the top edge. Do not hold it back for a reader who
+  // scrolled away: with Auto scroll off the thread never follows the work, so
+  // the reader is usually screens behind when the card lands. The only wait
+  // is a finger on the glass: the jump happens the moment the swipe ends.
   function _cardJustLanded(records) {
     for (var i = 0; i < records.length; i++) {
       var nodes = records[i].addedNodes;
@@ -479,41 +484,56 @@
   // thread code): one landing, not two.
   var _landing = null;
 
-  function _showCardTop(el) {
+  function _showCardEnd(el) {
     if (!el || _landing === el) return;
     _landing = el;
     var waited = 0;
     (function start() {
       if (_driving && waited++ < 30) { setTimeout(start, 100); return; }
-      _settleCardTop(el);
+      _settleCardEnd(el);
     })();
   }
 
-  /** Public: land this `.msg` (holding a card) with its top at the top. */
+  /** Public: land this `.msg` (holding a card): the thread goes to its end. */
   function landCard(el) {
     if (!_logEl || !el || !_logEl.contains(el)) return;
-    _showCardTop(el);
+    _showCardEnd(el);
   }
 
-  function _settleCardTop(el) {
+  function _settleCardEnd(el) {
     var landed = Date.now();
     var go = function () {
       // A scroll by the reader after the card landed wins over the settle passes.
       if (!_logEl || !el.isConnected || _driving || _lastDriveAt > landed || !_finalIsCard()) return;
-      var t = _finalBoxScrollTop();
-      if (t == null) return;
-      _logEl.scrollTop = t;
-      _markSelf();
-      // No longer at the bottom: holdBottom() (composer redraw on the turn's
-      // end) must not pull the view back down before the observer says so.
-      if (!_tailInView()) _atBottom = false;
-      _clearNew();
-      _renderPill();
+      scrollToBottom();
     };
     go();
-    // The card can still grow a frame later (fonts, pictures): settle again.
+    // The card can still grow after it is drawn (fonts, pictures, the edge
+    // bars hairline-fit.js adds): settle again, and follow every change of
+    // its height for a short while. Clamped to the old bottom, the view
+    // otherwise stops short and Review & respond shows only as the folded
+    // bar at the bottom edge.
     try { requestAnimationFrame(go); } catch (e) { /* no rAF */ }
     setTimeout(go, 250);
+    if (typeof ResizeObserver === 'function') {
+      try {
+        var ro = new ResizeObserver(go);
+        ro.observe(el);
+        setTimeout(function () { ro.disconnect(); }, CARD_SETTLE_MS);
+      } catch (e) { /* no observer */ }
+    } else {
+      setTimeout(go, 800);
+    }
+  }
+
+  /** Opening a session: when the thread ends on a summary card, show it
+   *  from its end (the render's own positioning ran before it grew). */
+  function showFinalCard() {
+    if (!_logEl || !_finalIsCard()) return;
+    var boxes = _logEl.querySelectorAll('.msg');
+    var el = boxes[boxes.length - 1];
+    _landing = el;
+    _settleCardEnd(el);
   }
 
   function _onScrollPassive() {
@@ -946,23 +966,18 @@
   /**
    * Explicit catch-up (jump button). The strong signal that restores LIVE.
    *
-   * Lands on the FIRST line of the final message, not the bottom of it, so a
-   * long reply is read from its start. A short one
-   * clamps to the bottom, which is the same view. If the reader is already at
-   * or past that point, a second tap goes all the way to the bottom, so the
-   * button can never get stuck.
+   * A plain reply: lands on its FIRST line, not its bottom, so a long reply
+   * is read from its start. A short one clamps to the bottom, which is the
+   * same view. If the reader is already at or past that point, a second tap
+   * goes all the way to the bottom, so the button can never get stuck.
+   * An end-of-turn summary card: always the very bottom, in one tap, so its
+   * Review & respond shows whole (the same place a landing card goes).
    */
   function catchUp() {
     _setState(LIVE, 'catch-up');
     var target = _finalBoxScrollTop();
-    // An end-of-turn summary card is read from its top: from anywhere inside
-    // it, the jump goes back UP to its title, never down to its last line.
-    // Only when already at its top
-    // does a tap go on to the bottom, so the button still never gets stuck.
-    var atCardTop = _finalIsCard() && target != null && _logEl &&
-                    Math.abs(_logEl.scrollTop - target) <= 4;
-    var pastTop = !_finalIsCard() && target != null && _logEl && _logEl.scrollTop >= target - 4;
-    if (target == null || !_logEl || atCardTop || pastTop) {
+    var pastTop = target != null && _logEl && _logEl.scrollTop >= target - 4;
+    if (target == null || !_logEl || _finalIsCard() || pastTop) {
       scrollToBottom();
       return;
     }
@@ -1032,6 +1047,7 @@
     onSend: onSend,
     followWork: followWork,
     landCard: landCard,
+    showFinalCard: showFinalCard,
     catchUp: catchUp,
     scrollToBottom: scrollToBottom,
     positioned: positioned,

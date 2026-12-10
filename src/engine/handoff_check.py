@@ -76,12 +76,37 @@ def started_this_turn(rows: list) -> bool:
         if ev._automated(e) or text.startswith("Stop hook feedback") or not ev._is_request(text):
             continue
         last = i
+    if last >= 0 and TEMPLATE_MARK in (rows[last].get("text") or ""):
+        return True   # the skeleton came with the user's message (template_note)
     return any(r.get("kind") == "tool_use" and _START.search(r.get("desc") or "") for r in rows[last + 1:])
 
 
-def _entries(session_id: str, cwd: str, started: list | None = None) -> list:
+# The skeleton delivered with the user's message, so a turn does not spend a
+# round trip fetching it.  The web server appends it to the message as a
+# hidden note (the same kind of block as the tone note, stripped from every
+# bubble, title and reading of the user's words).
+TEMPLATE_MARK = "[VibeNode summary template]"
+TEMPLATE_PREF = "summary_template_with_message"
+
+
+def template_note(session_id: str, prompt: str, cwd: str = "", freeform: bool = False) -> str:
+    """The hidden note carrying this turn's skeleton, '' when there is none to give."""
+    facts = facts_for(session_id, cwd, extra_user=prompt)
+    kind = suggested_type(facts)
+    body = start_text(kind, facts, freeform=freeform)
+    if "⟦" in body:
+        return ""   # would break out of the note
+    return ("⟦VN-NOTE⟧\n" + TEMPLATE_MARK + " Hidden from the user; do not mention it. This is the skeleton "
+            "--start would print for the message above, so do NOT run --start this turn: fill this in when "
+            "you write your final summary (run --start <type> only when another card type fits better).\n"
+            + body + "\n⟦/VN-NOTE⟧")
+
+
+def _entries(session_id: str, cwd: str, started: list | None = None, extra_user: str = "") -> list:
     from engine.backends.claude_store import ClaudeJsonlStore
-    rows = ClaudeJsonlStore().read_log_entries(session_id, cwd, max_entries=0)
+    rows = ClaudeJsonlStore().read_log_entries(session_id, cwd, max_entries=0) if session_id else []
+    if extra_user:
+        rows = list(rows) + [{"kind": "user", "text": extra_user}]
     if started is not None:
         started.append(started_this_turn(rows))
     out, skip = [], set()
@@ -132,15 +157,16 @@ def home_folder(session_id: str) -> str:
     return ""
 
 
-def facts_for(session_id: str, cwd: str = ""):
+def facts_for(session_id: str, cwd: str = "", extra_user: str = ""):
     """The stop's facts for this session, or None when its transcript is
-    not found."""
-    if not session_id:
+    not found.  ``extra_user`` is a message the user is sending now, not yet
+    in the transcript."""
+    if not session_id and not extra_user:
         return None
     try:
         from engine import handoff_evidence as ev
         started = []
-        entries = _entries(session_id, cwd, started)
+        entries = _entries(session_id, cwd, started, extra_user)
         if not entries:
             return None
         facts = ev.facts_from_entries(entries)
@@ -206,12 +232,230 @@ def check(draft: str, facts=None, session_id: str = "", freeform=None) -> dict:
         foreign = getattr(st, "foreign_card_problem", lambda *_a: [])(card, session_id)
         if foreign:
             reason = "Smart termination: your handoff card was sent back.\n\n" + "\n".join(foreign)
+    ref = None
+    if have_card:
+        save_draft(card, session_id)
+    if reason:
+        note_misses(session_id, reason)
     if reason is None and have_card:
         # The stamp the stop looks for: this exact card passed. Written only
         # on a pass, so a failing draft never satisfies the stop.
         st.stamp_card(card, session_id)
+        ref = stored_ref(card)
     return {"ok": reason is None, "words": words, "limit": rules.MAX_WORDS,
-            "reason": reason, "table": table}
+            "reason": reason, "table": table, "ref": ref, "card": card if have_card else None}
+
+
+# ── Write the summary once ───────────────────────────────────────────────
+# Measured on 1,685 turns: the summary phase was 54 of a typical turn's 100
+# seconds, and the check itself one second.  The time was the session writing:
+# the whole card into the check, the same card again as its final message, and
+# the whole card once more for every failed check.  Two things remove that
+# without changing a rule:
+#   * a passing card is stored (shared/card_refs.py) and the session ends on a
+#     pointer to it, so the card is written once;
+#   * after a failed check the session pipes only the fields it changes into
+#     ``--patch``; they are merged over its last draft and every rule runs on
+#     the merged card.
+# The last draft is kept per session id, so no two sessions share one.
+
+def _state_dir() -> Path:
+    import tempfile
+    return Path(tempfile.gettempdir()) / "vibenode-smart-termination"
+
+
+def _session_file(kind: str, session_id: str):
+    """This session's own file of one kind ("drafts", "misses"); None without an id."""
+    safe = re.sub(r"[^A-Za-z0-9_-]", "", session_id or "")
+    return (_state_dir() / kind / (safe + ".json")) if safe else None
+
+
+def _draft_path(session_id: str):
+    return _session_file("drafts", session_id)
+
+
+def save_draft(card: dict, session_id: str) -> None:
+    p = _draft_path(session_id)
+    if p is None:
+        return
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".%d.tmp" % os.getpid())
+        tmp.write_text(json.dumps(card, ensure_ascii=True), "utf-8")
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def load_draft(session_id: str):
+    p = _draft_path(session_id)
+    try:
+        card = json.loads(p.read_text("utf-8")) if p is not None else None
+    except Exception:
+        return None
+    return card if isinstance(card, dict) else None
+
+
+def merge(base, patch):
+    """*patch* laid over *base*: an object merges key by key, ``null`` removes
+    a key, anything else (a string, a list, a number) replaces the value."""
+    if not isinstance(base, dict) or not isinstance(patch, dict):
+        return patch
+    out = dict(base)
+    for k, v in patch.items():
+        if v is None:
+            out.pop(k, None)
+        elif isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+PATCH_NO_DRAFT = ("Not checked: --patch changes the last card this session piped into the check, and there "
+                  "is none on record. Pipe the whole card in once first.")
+PATCH_NOT_OBJECT = ("Not checked: --patch takes one JSON object holding only the fields you change, for "
+                    "example {\"headline\": \"...\", \"needs\": {\"next\": \"...\"}}. null removes a field; "
+                    "a list is replaced whole.")
+
+
+def patched_draft(patch_text: str, session_id: str):
+    """``(merged card as text, error)`` for a ``--patch`` call."""
+    base = load_draft(session_id)
+    if base is None:
+        return None, PATCH_NO_DRAFT
+    text = (patch_text or "").strip()
+    m = re.search(r"(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n(.*?)^[ \t]*\1[ \t]*$", text)
+    if m:
+        text = m.group(2).strip()
+    try:
+        patch = json.loads(text)
+    except ValueError as e:
+        return None, PATCH_NOT_OBJECT + f" (It was not valid JSON: {e}.)"
+    if not isinstance(patch, dict):
+        return None, PATCH_NOT_OBJECT
+    return json.dumps(merge(base, patch), ensure_ascii=False), None
+
+
+# ── A session learns from its own misses ─────────────────────────────────
+# Every failed check is counted per session by what it failed on, and the
+# skeleton lists that session's most frequent ones, in the check's own words,
+# so the next first draft avoids them.  The check already has the failures;
+# this costs the session nothing but a few lines to read.
+
+_MISS_LINE = re.compile(r"^(?:- |Not allowed in |Labels the user may not know)")
+MISSES_SHOWN = 3
+
+
+def miss_lines(reason: str) -> list:
+    """The separate problems in a send-back reason, one line each."""
+    out = []
+    for line in (reason or "").splitlines():
+        line = line.strip()
+        if _MISS_LINE.match(line):
+            out.append(line[2:] if line.startswith("- ") else line)
+    return out
+
+
+def _miss_key(line: str) -> str:
+    """What kind of problem a line is: quoted text and numbers taken out, so
+    the same rule counts as one whatever it quoted."""
+    return re.sub(r"\s+", " ", re.sub(r"\"[^\"]*\"|\([^)]*\)|\d+", "#", line))[:60]
+
+
+def note_misses(session_id: str, reason: str) -> None:
+    p = _session_file("misses", session_id)
+    if p is None:
+        return
+    try:
+        try:
+            data = json.loads(p.read_text("utf-8"))
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        for line in miss_lines(reason):
+            rec = data.get(_miss_key(line)) if isinstance(data.get(_miss_key(line)), list) else [0, ""]
+            data[_miss_key(line)] = [int(rec[0]) + 1, line[:220]]
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".%d.tmp" % os.getpid())
+        tmp.write_text(json.dumps(data, ensure_ascii=True), "utf-8")
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def top_misses(session_id: str, n: int = MISSES_SHOWN) -> list:
+    """``[(times, the check's words)]`` for what this session's drafts failed on at least twice."""
+    p = _session_file("misses", session_id)
+    try:
+        data = json.loads(p.read_text("utf-8")) if p is not None else {}
+    except Exception:
+        return []
+    rows = [(int(v[0]), str(v[1])) for v in data.values() if isinstance(v, list) and len(v) == 2 and int(v[0]) >= 2]
+    return sorted(rows, key=lambda r: -r[0])[:n]
+
+
+def own_misses_text(session_id: str) -> str:
+    rows = top_misses(session_id)
+    if not rows:
+        return ""
+    return ("THIS SESSION'S DRAFTS WERE SENT BACK MOST FOR (get these right in the first draft):\n"
+            + "".join(f"  {n}x  {text}\n" for n, text in rows))
+
+
+def asked_text(facts) -> str:
+    """What the user's latest message asks for, part by part, so a finished
+    card accounts for each part and for any number of things asked for."""
+    if facts is None:
+        return ""
+    try:
+        from engine import handoff_evidence as ev
+        latest = ev._latest_request(facts)
+        items, counts = ev.asked_items(latest), ev.asked_counts(latest)
+    except Exception:
+        return ""
+    out = ""
+    if items:
+        out += ("THE USER'S LAST MESSAGE ASKS FOR " + str(len(items)) + " SEPARATE THINGS. A done card gives each "
+                "its own short line in \"status\" (done, or remaining with why):\n"
+                + "".join(f"  {i + 1}. {_short(it, 16)}\n" for i, it in enumerate(items)))
+    for n, phrase in counts:
+        out += (f"THE USER NAMED A NUMBER: {n} {phrase}. Say how many are done "
+                f"(\"{n} of {n} {phrase.split()[-1]}\", or how many and which are left).\n")
+    return out
+
+
+def stored_ref(card: dict):
+    """The pointer for a card that just passed, when summaries are sent by
+    reference and the card is safely on disk; else None (send the full card)."""
+    try:
+        from shared import card_refs
+        if not card_refs.enabled():
+            return None
+        return card_refs.store(card)
+    except Exception:
+        return None
+
+
+def ok_text(res: dict, patched: bool) -> str:
+    """What a passing check tells the session to end its turn on."""
+    if res.get("ref"):
+        from shared import card_refs
+        return ("OK: this summary passed and is on record. End your turn with exactly these three lines "
+                "and nothing else; do NOT write the card again:\n" + card_refs.ref_block(res["ref"]))
+    if patched and res.get("card") is not None:
+        return ("OK: the stop would let this summary through. Send exactly this card as your final message:\n"
+                "```handoff\n" + json.dumps(res["card"], ensure_ascii=False) + "\n```")
+    return "OK: the stop would let this summary through."
+
+
+def retry_hint(session_id: str) -> str:
+    if _draft_path(session_id) is None:
+        return ""
+    return ("\nDo NOT rewrite the whole card. Pipe only the fields you change; they are merged over this "
+            "draft and every rule runs again:\n  " + _command() + " --patch <<'CARD'\n"
+            "  {\"headline\": \"...\"}\n  CARD")
 
 
 def where_the_words_are(table: list, limit: int) -> str:
@@ -364,6 +608,12 @@ def skeleton(kind: str, facts=None, freeform: bool = False) -> dict:
         if split == "matrix":
             needs["matrix_page"] = "<the live page every axis switches: http://127.0.0.1:<port>/... or /static/...>"
     card["needs"] = needs
+    if kind != "working":
+        # Right after the type: where the user's things stand (handoff_rules.STANDS).
+        stands = ("<applied | partly | proposed: applied = what the user asked for is in place now; partly = some "
+                  "of it is, and status.remaining says what is not; proposed = nothing of the user's was changed, "
+                  "this is a plan or an answer>")
+        card = {"type": card["type"], "stands": stands, **{k: v for k, v in card.items() if k != "type"}}
     if isinstance(open_choice, dict):
         card["_open_choice"] = ("The user has not answered this earlier choice; ask it again with its buttons or "
                                 "carry it in back_to, then DELETE this key: "
@@ -458,6 +708,7 @@ def start_text(kind: str, facts=None, limit: int = 120, freeform: bool = False) 
         from engine import freeform_rules as ff
         pre += ff.PREAMBLE_LINE
     return pre + project_guides(getattr(facts, "cwd", "") if facts else "") + _split_hint(kind) \
+        + asked_text(facts) + own_misses_text(getattr(facts, "session_id", "") if facts else "") \
         + json.dumps(card, indent=1, ensure_ascii=False)
 
 
@@ -523,10 +774,16 @@ def main(argv=None) -> int:
     if path:
         print(FILE_REFUSED.format(command=_command()))
         return 1
+    patched = "--patch" in argv
     draft = sys.stdin.read()
     if not draft.strip():
         print("Nothing to check: pipe the card in. --start [type] prints a skeleton to fill in.")
         return 2
+    if patched:
+        draft, problem = patched_draft(draft, sid)
+        if problem:
+            print(problem)
+            return 1
     facts = facts_for(sid, os.getcwd())
     res = check(draft, facts, session_id=sid)
     if res["words"] is not None:
@@ -535,12 +792,14 @@ def main(argv=None) -> int:
         print("Note: no transcript found, so only the card's own rules ran "
               "(not the checks against what you did and what the user asked).")
     if res["ok"]:
-        print("OK: the stop would let this summary through.")
+        print(ok_text(res, patched))
         return 0
     print(res["reason"])
     if res["words"] is not None and res["words"] > res["limit"]:
         print()
         print(where_the_words_are(res["table"], res["limit"]))
+    if res.get("card") is not None:
+        print(retry_hint(sid))
     return 1
 
 

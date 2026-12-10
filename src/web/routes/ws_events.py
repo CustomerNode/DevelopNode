@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -234,6 +235,39 @@ def _with_tone_note(text: str) -> str:
         return text
 
 
+def _with_card_template(text: str, session_id: str = "", cwd: str = "") -> str:
+    """Append this turn's summary skeleton to an outgoing user message as a
+    hidden note (engine/handoff_check.py ``template_note``), so the session
+    does not spend a round trip fetching it.  Off unless both Smart
+    termination and ``summary_template_with_message`` are on; given 1.5
+    seconds, after which the message goes without it (the session fetches the
+    skeleton itself, as before).  Never fails a send."""
+    if not text:
+        return text
+    try:
+        from shared.config import get_kanban_config
+        cfg = get_kanban_config()
+        if cfg.get("smart_termination", False) is not True or cfg.get("summary_template_with_message", False) is not True:
+            return text
+        from engine import handoff_check
+        from shared import freeform as _ff
+        box = {}
+
+        def work():
+            try:
+                on = _ff.lookup(session_id) is True and not _ff.emergency_disabled()
+                box["note"] = handoff_check.template_note(session_id, text, cwd, freeform=on)
+            except Exception as e:   # the note is a convenience
+                box["error"] = e
+        t = threading.Thread(target=work, daemon=True, name="card-template")
+        t.start()
+        t.join(1.5)
+        note = box.get("note")
+        return text + "\n\n" + note if note else text
+    except Exception:
+        return text
+
+
 def _with_mobile_preamble(text: str) -> str:
     """Prepend the headless-mobile preamble to an outgoing user message."""
     if not text:
@@ -284,6 +318,16 @@ def _phoned_session_reply(session_id, text):
         logger.exception("phoned session reply failed")
         emit('pf_notice', {'session_id': session_id, 'ok': False, 'message': 'Not sent.'})
         return True
+
+
+def _card_text(text: str) -> str:
+    """Assistant text with a summary sent by reference filled in
+    (shared/card_refs.py); the text unchanged when there is none."""
+    try:
+        from shared.card_refs import expand_text
+        return expand_text(text)
+    except Exception:
+        return text
 
 
 def _parse_raw_line(raw: str) -> list:
@@ -337,12 +381,12 @@ def _parse_raw_line(raw: str) -> list:
         msg = obj.get("message", {})
         content = msg.get("content", "")
         if isinstance(content, str) and content.strip():
-            entries.append({"kind": "asst", "text": content.strip()[:50000]})
+            entries.append({"kind": "asst", "text": _card_text(content.strip())[:50000]})
         elif isinstance(content, list):
             for block in content:
                 bt = block.get("type", "")
                 if bt == "text" and block.get("text", "").strip():
-                    entries.append({"kind": "asst", "text": block["text"].strip()[:50000]})
+                    entries.append({"kind": "asst", "text": _card_text(block["text"].strip())[:50000]})
                 elif bt == "tool_use":
                     inp = block.get("input") or {}
                     if "command" in inp:
@@ -638,6 +682,21 @@ def register_ws_events(socketio, app):
             emit('error', {'message': 'session_id is required'})
             return
 
+        # A resumed session runs in ITS OWN folder, never the folder of the
+        # project the window happens to show: the browser sends the window's
+        # project, and in the All projects view (or after a switch) that is
+        # another project's, so the session continued there and turned up in
+        # that project.  Its transcript records where it lives.
+        if resume and session_type not in ('planner', 'title'):
+            try:
+                from ..project_switch_log import session_own_cwd, write as _plog
+                own = session_own_cwd(session_id)
+                if own and os.path.normcase(os.path.normpath(own)) != os.path.normcase(os.path.normpath(cwd or '.')):
+                    _plog("resume-kept-folder", session=session_id, asked=cwd or "(none)", kept=own)
+                    cwd = own
+            except Exception:
+                logger.debug("resume folder lookup failed", exc_info=True)
+
         # Record interaction so the sidebar sort surfaces this session.
         # Skip utility/title sessions — those are background helpers the
         # user never sees and shouldn't bubble in their sidebar.
@@ -647,6 +706,23 @@ def register_ws_events(socketio, app):
                                        (data.get('project') or '').strip())
             except Exception:
                 pass
+            # Which folder a NEW session starts in, against the project on
+            # screen: a mismatch is how a session ends up in the wrong
+            # project (logs/project_switches.log).
+            if not resume:
+                try:
+                    from ..config import _encode_cwd, get_active_project
+                    from ..project_switch_log import session_start
+                    ad = data.get('all_view')
+                    session_start(
+                        session_id, cwd, _encode_cwd(cwd) if cwd else "",
+                        get_active_project(),
+                        ui_project=str(data.get('ui_project') or '').strip(),
+                        ui_label=str(data.get('ui_label') or '').strip(),
+                        all_view=None if ad is None else bool(ad),
+                        window=str(data.get('ui_window') or '').strip())
+                except Exception:
+                    logger.debug("project switch log failed", exc_info=True)
 
         # Check if cross-session awareness is enabled (for non-utility sessions)
         want_awareness = False
@@ -746,9 +822,13 @@ def register_ws_events(socketio, app):
         # loud preamble so the agent shows visual results instead of describing
         # them. Client strips the \u27e6VN-MOBILE\u27e7 block from the user's own bubble.
         if prompt and session_type not in ('planner', 'title'):
+            _typed = prompt
             prompt = _with_tone_note(prompt)
         if prompt and session_type not in ('planner', 'title') and _is_tailnet_turn(data):
             prompt = _with_mobile_preamble(prompt)
+        if prompt and session_type not in ('planner', 'title'):
+            _note = _with_card_template(_typed, session_id if resume else "", cwd)
+            prompt += _note[len(_typed):]
 
         # Build extra_args from thinking_level — maps to the --effort CLI flag.
         # The allowlist is exactly what `claude --effort` accepts (verified
@@ -836,9 +916,11 @@ def register_ws_events(socketio, app):
         # Mobile visual channel: follow-up turns don't re-set system_prompt, so
         # inject the headless-mobile preamble into the message text on every
         # Tailscale turn. Client strips the ⟦VN-MOBILE⟧ block from display.
+        _typed = text
         text = _with_tone_note(text)
         if _is_tailnet_turn(data):
             text = _with_mobile_preamble(text)
+        text += _with_card_template(_typed, session_id)[len(_typed):]
 
         if _pace_refusal(session_id):
             return

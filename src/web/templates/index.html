@@ -47,6 +47,8 @@
 <link href="/static/vendor/quill.snow.css" rel="stylesheet">
 <link rel="stylesheet" href="{{ versioned_static('css/chrome-looks.css') }}">   <!-- sidebar and top bar looks, off unless chosen (chrome-look.js) -->
 <script src="{{ versioned_static('js/chrome-look.js') }}"></script>
+<!-- Project switch log: records every change of the active project (first, so no write is missed). -->
+<script src="{{ versioned_static('js/project-switch-log.js') }}"></script>
 <!-- Embed mode. Must load before app.js, which reads localStorage.activeProject
      during boot — embed.js shims that read so an embedded panel can be pinned to
      one project without repointing the user's own window. No-op without ?embed=1. -->

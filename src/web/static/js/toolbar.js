@@ -1204,26 +1204,51 @@ async function duplicateSession(id) {
   }
 }
 
-async function continueSession(id) {
-  const btn = document.getElementById('btn-continue');
+// Continue and Branch both start a new session that carries the background of
+// this one (the server builds it once for both: /api/continue, /api/branch).
+// Continue starts working at once on the same task; Branch waits for the first
+// message.  The source session is not changed and nothing links the two.
+async function _startCarriedSession(id, mode) {
+  const btn = mode === 'continue' ? document.getElementById('btn-continue') : null;
   const btnOrigHtml = btn ? btn.innerHTML : '';
-  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Building\u2026'; }
-
-  const _contp = localStorage.getItem('activeProject') || '';
-  const _contpQ = _contp ? '?project=' + encodeURIComponent(_contp) : '';
-  const resp = await fetch('/api/continue/' + id + _contpQ, { method: 'POST' });
-  const data = await resp.json();
-
-  if (btn) { btn.disabled = false; btn.innerHTML = btnOrigHtml; }
-
-  if (data.ok) {
-    await loadSessions();
-    // Select and open the new session
-    await selectSession(data.new_id);
-    showToast('New continuation session created \u2014 open it in Claude to continue');
-  } else {
-    showToast('Failed: ' + (data.error || 'unknown'), true);
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Starting\u2026'; }
+  const proj = localStorage.getItem('activeProject') || '';
+  const q = proj ? '?project=' + encodeURIComponent(proj) : '';
+  let data = {};
+  try {
+    const resp = await fetch('/api/' + mode + '/' + id + q, { method: 'POST' });
+    data = await resp.json();
+  } catch (e) {
+    data = { error: 'the server did not answer' };
   }
+  if (btn) { btn.disabled = false; btn.innerHTML = btnOrigHtml; }
+  if (!data.ok) {
+    showToast((mode === 'continue' ? 'Continue' : 'Branch') + ' failed: ' + (data.error || 'unknown'), true);
+    return null;
+  }
+  await loadSessions();
+  if (typeof openInGUI === 'function') await openInGUI(data.new_id);
+  else await selectSession(data.new_id);
+  return data;
+}
+
+async function continueSession(id) {
+  const data = await _startCarriedSession(id, 'continue');
+  if (!data) return;
+  showToast(data.started
+    ? 'Continuing in a fresh session'
+    : 'Fresh session ready \u2014 send a message to start it');
+}
+
+async function branchSession(id) {
+  const data = await _startCarriedSession(id, 'branch');
+  if (!data) return;
+  // It waits for a direction: put the cursor where it is typed.
+  setTimeout(function() {
+    const ta = document.getElementById('live-input-ta');
+    if (ta) ta.focus();
+  }, 150);
+  showToast('Branched \u2014 tell it where to go');
 }
 
 async function openInClaude(id) {

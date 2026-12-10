@@ -1,7 +1,9 @@
 #!/bin/sh
 # Runs VibeNode's Publish scan for git itself: this repository is public (src/web/git_hook.py).
 here=$(cd "$(dirname "$0")" && pwd) || exit 0
-for py in python python3; do
+# VIBENODE_PYTHON names the interpreter to use when the ones on PATH cannot start.
+for py in "${VIBENODE_PYTHON:-}" python python3; do
+  [ -n "$py" ] || continue
   if "$py" -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" >/dev/null 2>&1; then
     exec "$py" "$here/../../src/web/git_hook.py" commit-msg "$@"
   fi

@@ -762,6 +762,14 @@ class DaemonClient:
         # browser — the frontend's _isHiddenSession() prevents them from
         # affecting the main UI, but the planner's dedicated listeners need
         # session_entry and session_state events to function.
+        # A summary sent by reference reaches the browser as the stored card
+        # (shared/card_refs.py), whatever the engine's own copy holds.
+        if event_name == "session_entry":
+            try:
+                from shared.card_refs import expand_event
+                expand_event(data)
+            except Exception:
+                pass
         self._emit_queue.put((event_name, data))
 
     def _emitter_loop(self):
@@ -1020,6 +1028,11 @@ class DaemonClient:
             "session_id": session_id, "since": since,
         })
         if isinstance(result, list):
+            try:
+                from shared.card_refs import expand_entries
+                expand_entries(result)
+            except Exception:
+                pass
             return result
         return []
 

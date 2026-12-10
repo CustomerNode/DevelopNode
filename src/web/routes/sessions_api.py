@@ -1541,70 +1541,99 @@ def api_move_session(session_id):
     })
 
 
-@bp.route("/api/continue/<session_id>", methods=["POST"])
-def api_continue(session_id):
-    import uuid as uuid_mod
+def _start_carried_session(session_id, mode):
+    """Start a new session that carries the background of *session_id*.
 
-    project = request.args.get("project", "").strip()
+    One implementation for Continue and Branch (``session_carry``): the new
+    session's transcript opens with the carried background, in the source's
+    own project.  Continue also starts its first turn; Branch is left for the
+    first typed message to wake.  The source session is only read, and
+    nothing written here names it.
+    """
+    import uuid as uuid_mod
+    from .. import session_carry
+    from ..config import _encode_cwd
+
+    project = request.args.get("project", "").strip() or get_active_project()
+    canonical = _resolve_remapped_id(session_id, project)
+    if canonical:
+        session_id = canonical
     src = _sessions_dir(project) / f"{session_id}.jsonl"
     if not src.exists():
         return jsonify({"error": "Not found"}), 404
+    try:
+        built = session_carry.carry(src, mode)
+    except session_carry.CarryError as e:
+        return jsonify({"error": str(e)}), 409
+    source = built["source"]
 
-    session = load_session(src)
-    messages = session.get("messages", [])
-
-    # Build context: topic from smart_title, last 6 exchanges for recent state
-    topic = smart_title(messages)
-    user_msgs = [m for m in messages if m.get("role") == "user" and m.get("content")]
-    asst_msgs = [m for m in messages if m.get("role") == "assistant" and m.get("content")]
-
-    # Recent exchanges (last 3 user + last 3 assistant, interleaved)
-    recent = messages[-12:] if len(messages) > 12 else messages
-    recent_text = "\n".join(
-        f"{'User' if m['role']=='user' else 'Claude'}: {m['content'][:300]}"
-        for m in recent if m.get("content")
-    )
-
-    # Key facts from early in the session (first 3 user messages)
-    early_context = "\n".join(
-        f"- {m['content'][:200]}"
-        for m in user_msgs[:3]
-    )
-
-    handoff = (
-        f"This is a continuation of a previous session that got too long.\n\n"
-        f"**What we were working on:** {topic}\n\n"
-        f"**Key context from the start of that session:**\n{early_context}\n\n"
-        f"**Most recent exchanges:**\n{recent_text}\n\n"
-        f"Please pick up right where we left off. "
-        f"You have full context above \u2014 continue helping me with this work."
-    )
+    # The CLI finds a transcript by its folder's encoded name, so the new
+    # session must run in the folder this project directory stands for.
+    cwd = session_carry.home_folder(source, project, _encode_cwd, _decode_project)
+    if not cwd or _encode_cwd(cwd) != project:
+        return jsonify({"error": "This session's project folder was not found."}), 409
 
     new_id = str(uuid_mod.uuid4())
-    now = datetime.now(tz.utc).isoformat().replace("+00:00", "Z")
-    msg_uuid = str(uuid_mod.uuid4())
-
-    snapshot = {"type": "file-history-snapshot", "messageId": msg_uuid,
-                "snapshot": {"messageId": msg_uuid, "trackedFileBackups": {}, "timestamp": now},
-                "isSnapshotUpdate": False}
-    active_project = get_active_project()
-    _cwd = _decode_project(active_project)
-    if sys.platform == "win32":
-        _cwd = _cwd.replace("/", "\\")
-    user_entry = {"parentUuid": None, "isSidechain": False, "userType": "external",
-                  "cwd": _cwd,
-                  "sessionId": new_id, "version": "2.1.71", "gitBranch": "main",
-                  "type": "user", "message": {"role": "user", "content": handoff},
-                  "uuid": msg_uuid, "timestamp": now}
-    title_entry = {"type": "custom-title", "customTitle": f"[cont] {topic[:55]}", "sessionId": new_id}
-
+    entries = session_carry.seed_entries(
+        new_id, cwd, built["text"], version=source.get("version", ""),
+        git_branch=source.get("git_branch", ""))
     dst = _sessions_dir(project) / f"{new_id}.jsonl"
     with open(dst, "w", encoding="utf-8") as f:
-        f.write(json.dumps(snapshot) + "\n")
-        f.write(json.dumps(user_entry) + "\n")
-        f.write(json.dumps(title_entry) + "\n")
+        for entry in entries:
+            f.write(json.dumps(entry) + "\n")
 
-    return jsonify({"ok": True, "new_id": new_id, "title": f"[cont] {topic[:55]}"})
+    # A carried session is a new session: it takes the configured Freeform
+    # default.  Its first launch is a resume of the file written above, and a
+    # resume only reads the switch, so it is captured here.
+    try:
+        from shared import freeform as _sw
+        _sw.capture(new_id, _sw.config_default() and not _sw.emergency_disabled(), "default")
+    except Exception:
+        logging.getLogger(__name__).exception("Freeform capture failed for %s", new_id)
+
+    title = ""
+    started = False
+    if mode == session_carry.CONTINUE:
+        # The same task, so the same name, kept apart from the source's and
+        # recorded as automatic (a rename by the person still wins).
+        base = (_load_names(project).get(session_id) or source.get("custom_title") or "").strip()
+        if base:
+            title = base if base.endswith(" (continued)") else base + " (continued)"
+            _save_auto_name(new_id, title, project=project)
+        result = current_app.session_manager.start_session(
+            session_id=new_id,
+            prompt=session_carry.CONTINUE_PROMPT,
+            cwd=cwd,
+            name=title,
+            resume=True,
+            model=source.get("model") or None,
+        )
+        if not result.get("ok"):
+            # The session exists and holds its background; sending a message
+            # in it starts it.
+            return jsonify({"ok": True, "new_id": new_id, "title": title, "started": False,
+                            "start_error": result.get("error", "Failed to start")})
+        started = True
+    try:
+        _record_session_access(new_id, project=project)
+    except Exception:
+        pass
+    return jsonify({"ok": True, "new_id": new_id, "title": title, "started": started,
+                    "carried_words": built["selection"]["words"]})
+
+
+@bp.route("/api/continue/<session_id>", methods=["POST"])
+def api_continue(session_id):
+    """The same task in a fresh session: it starts working at once."""
+    from .. import session_carry
+    return _start_carried_session(session_id, session_carry.CONTINUE)
+
+
+@bp.route("/api/branch/<session_id>", methods=["POST"])
+def api_branch(session_id):
+    """The same background, a new direction: it waits for the first message."""
+    from .. import session_carry
+    return _start_carried_session(session_id, session_carry.BRANCH)
 
 
 @bp.route("/api/session-timeline/<session_id>")

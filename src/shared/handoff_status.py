@@ -47,7 +47,15 @@ def last_card(text: str) -> Optional[dict]:
         card = json.loads(blocks[-1])
     except Exception:
         return None
-    return card if isinstance(card, dict) else None
+    if not isinstance(card, dict):
+        return None
+    # A summary sent by reference: the stored card is the summary.
+    try:
+        from shared.card_refs import resolve
+        card = resolve(card)
+    except Exception:
+        pass
+    return card
 
 
 def verb_from_card(card: dict) -> Optional[str]:

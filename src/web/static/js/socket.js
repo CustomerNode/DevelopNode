@@ -2265,12 +2265,15 @@ socket.on('session_log', (data) => {
     if (liveAutoScroll) {
         // Top-align the most-recent AI message if it's taller than the viewport
         // so the user starts reading from its first line; otherwise scroll to
-        // bottom as usual.
+        // bottom as usual.  A summary card always goes to the bottom.
         if (typeof _autoScrollLiveLog === 'function') _autoScrollLiveLog(logEl, _expandedAsstEl);
         else logEl.scrollTop = logEl.scrollHeight;
     }
     // A fresh render is the thread itself, not news for the jump button.
     if (window.ThreadScroll) ThreadScroll.positioned();
+    // A thread ending on a summary card keeps to its end while the card
+    // finishes growing, so Review & respond shows whole (thread-scroll.js).
+    if (liveAutoScroll && window.ThreadScroll && typeof ThreadScroll.showFinalCard === 'function') ThreadScroll.showFinalCard();
 
     // Performance: measure session switch time (from get_session_log emit to render complete)
     if (performance.getEntriesByName('switch-' + data.session_id).length) {
@@ -2480,7 +2483,9 @@ function _renderSessionStateChange(sessionId, prevStatus) {
 
 // Helper: get the active project's filesystem path
 function _currentProjectDir() {
-    const encoded = localStorage.getItem('activeProject');
+    // This window's own project (project-switch-log.js): another window
+    // switching projects must not move where this window's sessions start.
+    const encoded = (window.VNWindowProject && VNWindowProject.get()) || localStorage.getItem('activeProject');
     if (!encoded) return '';
     const p = _allProjects.find(x => x.encoded === encoded);
     return p ? p.display : '';

@@ -824,40 +824,8 @@ class TestDuplicateSession:
 
 
 class TestContinueSession:
-    """POST /api/continue/<id>
-
-    NOTE: ``/api/continue`` calls ``smart_title`` to generate the topic for
-    the handoff context. We mock it in every test below — the real call
-    falls through daemon → API → CLI subprocess (~23s each) in a sandbox.
-    """
-
-    def test_continue_creates_new_session(self, client, populated_project,
-                                          fake_project):
-        with patch("web.routes.sessions_api._decode_project",
-                   return_value=str(fake_project)), \
-             patch("web.routes.sessions_api.smart_title",
-                   return_value="Topic Stub"):
-            resp = client.post("/api/continue/sess-001")
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["ok"] is True
-        new_id = data["new_id"]
-        assert (fake_project / f"{new_id}.jsonl").exists()
-        assert data["title"].startswith("[cont]")
-
-    def test_continue_includes_handoff_context(self, client,
-                                                populated_project,
-                                                fake_project):
-        with patch("web.routes.sessions_api._decode_project",
-                   return_value=str(fake_project)), \
-             patch("web.routes.sessions_api.smart_title",
-                   return_value="Topic Stub"):
-            resp = client.post("/api/continue/sess-001")
-        new_id = resp.get_json()["new_id"]
-        content = (fake_project / f"{new_id}.jsonl").read_text(
-            encoding="utf-8"
-        )
-        assert "continuation" in content.lower()
+    """POST /api/continue/<id>: the route's behaviour is covered in
+    ``tests/test_continue_branch_api.py``."""
 
     def test_continue_nonexistent_returns_404(self, client, fake_project):
         resp = client.post("/api/continue/ghost")
@@ -1479,21 +1447,6 @@ class TestCRUDEdgeCases:
         orig_lines = [l for l in original if l.strip()]
         copy_lines = [l for l in copy if l.strip()]
         assert len(orig_lines) == len(copy_lines)
-
-    def test_continue_creates_three_lines(self, client, populated_project,
-                                          fake_project):
-        """Continue should create snapshot + user entry + title entry."""
-        with patch("web.routes.sessions_api._decode_project",
-                   return_value=str(fake_project)), \
-             patch("web.routes.sessions_api.smart_title",
-                   return_value="Topic Stub"):
-            resp = client.post("/api/continue/sess-001")
-        new_id = resp.get_json()["new_id"]
-        content = (fake_project / f"{new_id}.jsonl").read_text(
-            encoding="utf-8"
-        )
-        lines = [l for l in content.strip().splitlines() if l.strip()]
-        assert len(lines) == 3
 
     def test_delete_empty_idempotent(self, client, fake_project):
         """Calling delete-empty twice should not error."""

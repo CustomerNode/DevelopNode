@@ -32,6 +32,7 @@ from ..platform_utils import is_system_user_content as _is_system_user_content
 from shared.transcripts import sent_back_entry as _sent_back_entry
 from shared.transcripts import automated_source as _automated_source
 from shared import playbook_standard as _playbook_standard
+from shared.card_refs import expand_text as _card_text
 from ..platform_utils import system_user_label as _system_user_label
 
 bp = Blueprint('live_api', __name__)
@@ -919,12 +920,12 @@ def api_session_log(session_id):
             msg = obj.get("message", {})
             content = msg.get("content", "")
             if isinstance(content, str) and content.strip():
-                entries.append({"kind": "asst", "text": content.strip()[:50000]})
+                entries.append({"kind": "asst", "text": _card_text(content.strip())[:50000]})
             elif isinstance(content, list):
                 for block in content:
                     bt = block.get("type", "")
                     if bt == "text" and block.get("text", "").strip():
-                        entries.append({"kind": "asst", "text": block["text"].strip()[:50000]})
+                        entries.append({"kind": "asst", "text": _card_text(block["text"].strip())[:50000]})
                     elif bt == "tool_use":
                         inp = block.get("input") or {}
                         if "command" in inp:
@@ -2917,6 +2918,15 @@ def api_client_log():
             fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{tag}] {msg}\n")
     except OSError:
         pass
+    return jsonify({"ok": True})
+
+
+@bp.route('/api/project-switch-log', methods=['POST'])
+def api_project_switch_log():
+    """The browser reports each change of its active project (and changes
+    another window made) to logs/project_switches.log (src/web/project_switch_log.py)."""
+    from ..project_switch_log import client_event
+    client_event(request.get_json(silent=True) or {}, remote=request.remote_addr or "")
     return jsonify({"ok": True})
 
 

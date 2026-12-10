@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 
 from tests._browser import shared_browser_scope
-from tests.test_card_lands_on_top import _tall_card
+from tests.test_card_lands_at_the_end import _tall_card
 
 
 @pytest.fixture(scope="module")

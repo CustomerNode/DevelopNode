@@ -1,10 +1,11 @@
-"""End-of-turn summary cards are read from their TOP, not their bottom.
+"""End-of-turn summary cards are shown from their END, so the card's last
+section, Review & respond with its answer buttons, shows whole.
 
-"Jump to latest" from partway down the final card went to the card's last
-line: ``catchUp()`` in ``thread-scroll.js`` treated any position past the
-card's top as a second tap. It now goes back up to the card's title, and only
-a tap from the title goes on to the bottom. Opening a session that ends on a
-tall card already lands on its top; that is pinned here too.
+Landing a card on its title left Review & respond cut off below the fold,
+drawn only as the folded bar at the bottom edge, and "Jump to latest" from
+inside a card went back UP to its title. A landing card, opening a session
+that ends on a card, and the jump button now all go to the very bottom of
+the thread (``thread-scroll.js``, ``live-panel.js``, ``last-card.js``).
 
 The real ``index.html`` in headless Chromium at phone size; only the network
 is faked.
@@ -41,14 +42,19 @@ def _tall_card() -> str:
     return "```handoff\n" + json.dumps(card) + "\n```"
 
 
-# Where the card's top sits relative to the top of the thread, in px.
-CARD_TOP = """() => { const log = document.getElementById('live-log');
-  const msgs = log.querySelectorAll('.msg'); const m = msgs[msgs.length - 1];
-  return Math.round(m.getBoundingClientRect().top - log.getBoundingClientRect().top); }"""
+# How far the thread is from its very end, in px (0 = at the bottom).
+TO_END = """() => { const l = document.getElementById('live-log');
+  return Math.round(l.scrollHeight - l.clientHeight - l.scrollTop); }"""
+
+# Is the card's Review & respond section wholly inside the thread's box?
+MOVE_SHOWN = """() => { const l = document.getElementById('live-log');
+  const cards = l.querySelectorAll('.lm'); const mv = cards[cards.length - 1].querySelector(':scope > .lm-move');
+  const a = mv.getBoundingClientRect(), b = l.getBoundingClientRect();
+  return a.top >= b.top - 1 && a.bottom <= b.bottom + 1; }"""
 
 
 @pytest.mark.slow
-def test_opening_a_session_lands_on_the_top_of_its_tall_card(browser):
+def test_opening_a_session_shows_its_tall_card_from_the_end(browser):
     from tests._fake_app import CWD, FakeApp, fake_sessions, init_script
     s = fake_sessions(1)
     sid = s[0]["id"]
@@ -67,7 +73,7 @@ def test_opening_a_session_lands_on_the_top_of_its_tall_card(browser):
             {"kind": "asst", "text": "Earlier reply. " * 40},
             {"kind": "asst", "text": _tall_card()}]})
         app.page.wait_for_function("!!document.querySelector('#live-log .lm')", timeout=5000)
-        # The card is taller than the thread, so it must be read from its top.
+        # The card is taller than the thread: it is still shown from its end.
         tall = app.eval("""() => { const log = document.getElementById('live-log');
           const msgs = log.querySelectorAll('.msg');
           return msgs[msgs.length - 1].offsetHeight > log.clientHeight; }""")
@@ -75,20 +81,20 @@ def test_opening_a_session_lands_on_the_top_of_its_tall_card(browser):
         # The text box redraws on the next state push (turn ended / session opened).
         app.push("session_state", {"session_id": sid, "state": "idle", "cwd": CWD})
         app.advance(600)
-        top = app.eval(CARD_TOP)
-        assert -2 <= top <= 40, f"card top sits {top}px from the top of the thread (expected near 0)"
+        gap = app.eval(TO_END)
+        assert gap <= 2, f"thread stopped {gap}px short of its end"
+        assert app.eval(MOVE_SHOWN), "Review & respond is not wholly in view"
         assert not app.errors, app.errors
     finally:
         app.close()
 
 
 @pytest.mark.slow
-def test_a_resize_right_after_the_render_keeps_the_card_top(browser):
+def test_a_resize_right_after_the_render_keeps_the_card_end(browser):
     """On a busy page the composer can redraw (holdBottom) after a full render
     but before the observer reports where the view is (only on the next
     rendering frame), so the "at the bottom" it holds is the empty log's. The
-    render left the view on the tall card's top, so holdBottom must not pull
-    it down to the card's last line. Render and holdBottom run in one task
+    render left the view at the card's end, and holdBottom keeps it there. Render and holdBottom run in one task
     here, with no frame in between: that race every time."""
     from tests._fake_app import CWD, FakeApp, fake_sessions, init_script
     s = fake_sessions(1)
@@ -109,10 +115,10 @@ def test_a_resize_right_after_the_render_keeps_the_card_top(browser):
             {"kind": "user", "text": "build all three fixes"},
             {"kind": "asst", "text": "Earlier reply. " * 40},
             {"kind": "asst", "text": _tall_card()}]}
-        top = app.eval("""(d) => { window.__push('session_log', d);
+        gap = app.eval("""(d) => { window.__push('session_log', d);
           ThreadScroll.holdBottom();
-          return (""" + CARD_TOP + """)(); }""", log)
-        assert -2 <= top <= 40, f"card top sits {top}px from the top of the thread (expected near 0)"
+          return (""" + TO_END + """)(); }""", log)
+        assert gap <= 2, f"thread stopped {gap}px short of its end"
         assert not app.errors, app.errors
     finally:
         app.close()
@@ -143,11 +149,9 @@ def _open_with_reply(browser):
 
 
 @pytest.mark.slow
-def test_a_card_arriving_live_lands_with_its_top_at_the_top(browser):
-    """When the answer card arrives, the top of the card goes to the top of
-    the screen. Auto scroll is on (the default): following never drags a
-    landed card down to its last line; the card arrives live while the reader
-    watches the bottom."""
+def test_a_card_arriving_live_lands_at_the_end(browser):
+    """When the answer card arrives, the thread goes to its end. Auto scroll is on (the default); the card arrives live while
+    the reader watches the bottom and the thread ends on its Review & respond."""
     app, sid, cwd = _open_with_reply(browser)
     try:
         assert app.eval("() => ThreadScroll.isLiveScroll()") is True
@@ -155,24 +159,26 @@ def test_a_card_arriving_live_lands_with_its_top_at_the_top(browser):
                                    "entry": {"kind": "asst", "text": _tall_card()}})
         app.page.wait_for_function("!!document.querySelector('#live-log .lm')", timeout=5000)
         app.advance(400)
-        top = app.eval(CARD_TOP)
-        assert 0 <= top <= 60, f"card top sits {top}px from the top of the thread"
+        gap = app.eval(TO_END)
+        assert gap <= 2, f"thread stopped {gap}px short of its end"
+        assert app.eval(MOVE_SHOWN), "Review & respond is not wholly in view"
         # The turn ends and the text box redraws: the card stays put.
         app.push("session_state", {"session_id": sid, "state": "idle", "cwd": cwd})
         app.advance(600)
-        top = app.eval(CARD_TOP)
-        assert 0 <= top <= 60, f"after the turn ended the card top sits {top}px from the top"
+        gap = app.eval(TO_END)
+        assert gap <= 2, f"thread stopped {gap}px short of its end"
+        assert app.eval(MOVE_SHOWN), "Review & respond is not wholly in view"
         assert not app.errors, app.errors
     finally:
         app.close()
 
 
 @pytest.mark.slow
-def test_a_card_arriving_live_lands_on_top_after_he_scrolled_along(browser):
+def test_a_card_arriving_live_lands_at_the_end_after_he_scrolled_along(browser):
     """On a phone the reader scrolls down with the work during a turn; a
     touch scroll off the very bottom must not mark them READING and leave the
     card where it is. Following along near the end is not reading history: the
-    card must still land with its top at the top."""
+    card must still land at the end of the thread."""
     app, sid, _cwd = _open_with_reply(browser)
     try:
         app.eval("""() => { const l = document.getElementById('live-log');
@@ -184,18 +190,19 @@ def test_a_card_arriving_live_lands_on_top_after_he_scrolled_along(browser):
                                    "entry": {"kind": "asst", "text": _tall_card()}})
         app.page.wait_for_function("!!document.querySelector('#live-log .lm')", timeout=5000)
         app.advance(400)
-        top = app.eval(CARD_TOP)
-        assert 0 <= top <= 60, f"card top sits {top}px from the top of the thread"
+        gap = app.eval(TO_END)
+        assert gap <= 2, f"thread stopped {gap}px short of its end"
+        assert app.eval(MOVE_SHOWN), "Review & respond is not wholly in view"
         assert not app.errors, app.errors
     finally:
         app.close()
 
 
 @pytest.mark.slow
-def test_a_card_lands_on_top_even_when_he_was_left_screens_behind(browser):
+def test_a_card_lands_at_the_end_even_when_he_was_left_screens_behind(browser):
     """With Auto scroll off the thread never follows the work, so when the
     card lands the reader may be screens behind it. Holding back for a reader
-    "away from the end" is wrong: it must land with its top at the top anyway."""
+    "away from the end" is wrong: it must land at the end of the thread anyway."""
     app, sid, _cwd = _open_with_reply(browser)
     try:
         app.eval("() => { const l = document.getElementById('live-log'); l.dispatchEvent(new WheelEvent('wheel')); l.scrollTop = 0; }")
@@ -205,19 +212,20 @@ def test_a_card_lands_on_top_even_when_he_was_left_screens_behind(browser):
                                    "entry": {"kind": "asst", "text": _tall_card()}})
         app.page.wait_for_function("!!document.querySelector('#live-log .lm')", timeout=5000)
         app.advance(400)
-        top = app.eval(CARD_TOP)
-        assert 0 <= top <= 60, f"card top sits {top}px from the top of the thread"
+        gap = app.eval(TO_END)
+        assert gap <= 2, f"thread stopped {gap}px short of its end"
+        assert app.eval(MOVE_SHOWN), "Review & respond is not wholly in view"
         assert not app.errors, app.errors
     finally:
         app.close()
 
 
 @pytest.mark.slow
-def test_a_card_lands_on_top_in_a_tab_running_older_thread_code(browser):
+def test_a_card_lands_at_the_end_in_a_tab_running_older_thread_code(browser):
     """A tab left open can keep older thread code (a tab reloads only out of
     view). The card's own file reaches open tabs live (live-assets.js), so
     the trigger lives there too: with no thread code at all, a new card still
-    lands with its top at the top."""
+    lands at the end of the thread."""
     app, sid, _cwd = _open_with_reply(browser)
     try:
         app.eval("() => { ThreadScroll.detach(); ThreadScroll.landCard = undefined; }")
@@ -227,8 +235,9 @@ def test_a_card_lands_on_top_in_a_tab_running_older_thread_code(browser):
                                    "entry": {"kind": "asst", "text": _tall_card()}})
         app.page.wait_for_function("!!document.querySelector('#live-log .lm')", timeout=5000)
         app.advance(400)
-        top = app.eval(CARD_TOP)
-        assert 0 <= top <= 60, f"card top sits {top}px from the top of the thread"
+        gap = app.eval(TO_END)
+        assert gap <= 2, f"thread stopped {gap}px short of its end"
+        assert app.eval(MOVE_SHOWN), "Review & respond is not wholly in view"
         assert not app.errors, app.errors
     finally:
         app.close()
@@ -264,7 +273,7 @@ def test_opening_a_session_does_not_count_as_a_card_arriving(browser):
 
 
 @pytest.mark.slow
-def test_a_card_waits_for_a_swipe_in_progress_then_lands_on_top(browser):
+def test_a_card_waits_for_a_swipe_in_progress_then_lands_at_the_end(browser):
     app, sid, _cwd = _open_with_reply(browser)
     try:
         # A finger is moving when the card lands: keep it "driving" for 600ms.
@@ -276,18 +285,18 @@ def test_a_card_waits_for_a_swipe_in_progress_then_lands_on_top(browser):
         app.advance(250)
         assert app.eval("() => document.getElementById('live-log').scrollTop") == 0, "jumped mid-swipe"
         app.advance(1200)
-        top = app.eval(CARD_TOP)
-        assert 0 <= top <= 60, f"after the swipe the card top sits {top}px from the top"
+        gap = app.eval(TO_END)
+        assert gap <= 2, f"thread stopped {gap}px short of its end"
+        assert app.eval(MOVE_SHOWN), "Review & respond is not wholly in view"
         assert not app.errors, app.errors
     finally:
         app.close()
 
 
 @pytest.mark.slow
-def test_jump_to_latest_from_inside_a_card_goes_up_to_its_top(browser):
-    """Reading partway down the final card, "Jump to latest" used to treat the
-    tap as a second tap and go to the card's last line. It now goes back up to
-    the card's title; only a tap from the title goes on to the bottom."""
+def test_jump_to_latest_from_a_card_goes_to_the_end_in_one_tap(browser):
+    """From anywhere in the final card, "Jump to latest" goes to the very
+    bottom in one tap, so Review & respond shows whole."""
     from tests._fake_app import CWD, FakeApp, fake_sessions, init_script
     s = fake_sessions(1)
     sid = s[0]["id"]
@@ -305,19 +314,15 @@ def test_jump_to_latest_from_inside_a_card_goes_up_to_its_top(browser):
             {"kind": "asst", "text": _tall_card()}]})
         app.page.wait_for_function("!!document.querySelector('#live-log .lm')", timeout=5000)
         app.advance(300)
-        # Read partway down the card.
-        app.eval("() => { const l = document.getElementById('live-log'); l.dispatchEvent(new WheelEvent('wheel')); l.scrollTop += 200; }")
+        # Scroll up to read the card's title.
+        app.eval("() => { const l = document.getElementById('live-log'); l.dispatchEvent(new WheelEvent('wheel')); l.scrollTop = Math.max(0, l.scrollTop - 400); }")
         app.advance(200)
-        assert app.eval(CARD_TOP) < -150
+        assert app.eval(TO_END) > 150
+        # One tap goes all the way down: Review & respond in full view.
         app.eval("() => ThreadScroll.catchUp()")
         app.advance(200)
-        top = app.eval(CARD_TOP)
-        # Just under the pinned "you asked" pill (40px), so its Done line shows.
-        assert 0 <= top <= 60, f"jump left the card top {top}px from the top of the thread"
-        # From the title, the next jump goes on to the bottom (never stuck).
-        app.eval("() => ThreadScroll.catchUp()")
-        app.advance(200)
-        assert app.eval("() => { const l = document.getElementById('live-log'); return l.scrollHeight - l.clientHeight - l.scrollTop; }") <= 2
+        assert app.eval(TO_END) <= 2
+        assert app.eval(MOVE_SHOWN), "Review & respond is not wholly in view"
         assert not app.errors, app.errors
     finally:
         app.close()

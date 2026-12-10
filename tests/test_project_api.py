@@ -64,8 +64,11 @@ class TestListProjects:
         real.mkdir()
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         base = str(tmp_path).replace("\\", "/")
-        paths = {"stub": base + "/CustomerNode.184a74d5edecc25e", "real": base + "/realproj"}
+        paths = {"stub": base + "/Notes.0123456789abcdef", "real": base + "/realproj"}
         monkeypatch.setattr("web.routes.project_api._decode_project", lambda name: paths[name])
+        # tmp_path sits in the system temp folder, where an empty project is
+        # hidden for another reason (tests/test_project_list_temp.py).
+        monkeypatch.setattr("web.routes.project_api._temp_dir", lambda: str(tmp_path / "elsewhere-temp"))
         (projects_dir / "stub").mkdir()
         (projects_dir / "stub" / "connector-downloads").mkdir()
         (projects_dir / "real").mkdir()

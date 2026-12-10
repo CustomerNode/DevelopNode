@@ -287,6 +287,19 @@ def _org_names_per_test(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _project_switch_log_per_test(tmp_path_factory, monkeypatch):
+    """Project switches made by tests (set_active_project, session starts) are
+    written to a test folder, never to the real logs/project_switches.log."""
+    try:
+        from web import project_switch_log
+    except Exception:
+        yield
+        return
+    monkeypatch.setattr(project_switch_log, "_LOG_DIR", _box_path(tmp_path_factory))
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_daemon_home(request, tmp_path_factory, monkeypatch):
     """Redirect ``Path.home()`` to a per-session tmp dir so daemon-owned state
     files land in a sandbox instead of the user's real ``~/.claude/``.
@@ -524,6 +537,10 @@ os.environ["VIBENODE_TEST_REUSE"] = "0"
 # did not pass.  The suite's cards are written in tests, never checked, so the
 # requirement is off here; tests/test_handoff_check.py turns it on per test.
 os.environ["VIBENODE_HANDOFF_SELF_CHECK"] = "0"
+# The stop records what its observe-mode quality checks would say in data/;
+# the suite's made-up cards are not records.  tests/test_quality_checks.py
+# turns it on with its own file.
+os.environ["VIBENODE_QUALITY_WATCH"] = "0"
 # The write-guard's "don't copy the user's own words" check reads the real
 # session transcript; off here so it never false-fires on unrelated tests.
 # tests/test_publish_guard.py turns it on per test with a fake transcript.

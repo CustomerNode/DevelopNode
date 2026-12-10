@@ -692,6 +692,7 @@
     refresh: _modernOnly('refresh'),
     followWork: _modernOnly('followWork'),   // classic already follows unless scrolled up
     landCard: _modernOnly('landCard'),       // classic top-aligns a long reply by itself
+    showFinalCard: _modernOnly('showFinalCard'),
     hasNew: _modernOnly('hasNew', false),
     isLiveScroll: _modernSetting('isLiveScroll'),
     setLiveScroll: _modernSetting('setLiveScroll'),

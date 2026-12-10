@@ -36,7 +36,14 @@ def card_of(text: str) -> dict | None:
         card = json.loads(found[-1])
     except (ValueError, TypeError):
         return None
-    return card if isinstance(card, dict) else None
+    if not isinstance(card, dict):
+        return None
+    try:   # a summary sent by reference (shared/card_refs.py)
+        from shared.card_refs import resolve
+        card = resolve(card)
+    except Exception:
+        pass
+    return card
 
 
 def minutes_of(card: dict) -> float:

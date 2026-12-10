@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,7 +28,9 @@ def repo(tmp_path):
     projects.mkdir(parents=True)
     (projects / "s1.jsonl").write_text(
         json.dumps({"type": "user", "message": {"role": "user", "content": TYPED}}) + "\n", encoding="utf-8")
-    env = dict(os.environ, VIBENODE_USER_WORDS_GUARD="1",
+    # The suite moves the home folder, and an interpreter installed as a
+    # packaged app cannot start from a moved home: name the running one.
+    env = dict(os.environ, VIBENODE_USER_WORDS_GUARD="1", VIBENODE_PYTHON=sys.executable,
                VIBENODE_USER_WORDS_FILE=str(tmp_path / "index.json"),
                VIBENODE_TRANSCRIPTS_DIR=str(tmp_path / "projects"))
     w = tmp_path / "w"

@@ -51,6 +51,23 @@ def api_repo_project():
     })
 
 
+def _temp_dir():
+    import tempfile
+    return tempfile.gettempdir()
+
+
+def _in_temp(encoded, display):
+    """Whether a project's folder is inside the system temp folder.  Checked
+    on the encoded name too, because decoding a name with dashes is lossy."""
+    temp = _temp_dir()
+    enc = _encode_cwd(temp)
+    if encoded == enc or encoded.startswith(enc + "-"):
+        return True
+    norm = temp.replace("\\", "/").rstrip("/").lower()
+    shown = display.replace("\\", "/").lower()
+    return shown == norm or shown.startswith(norm + "/")
+
+
 @bp.route("/api/projects")
 def api_projects():
     # Show all projects under the user's home directory on every platform.
@@ -76,10 +93,15 @@ def api_projects():
             continue
         count = sum(1 for _ in d.glob("*.jsonl"))
         # A project with no session whose folder does not exist is a stub the
-        # CLI or this app left behind (e.g. "CustomerNode.<hash>", holding only
+        # CLI or this app left behind (e.g. "<project>.<hash>", holding only
         # a connector-downloads folder and bookkeeping files): never shown.
         # A real project just added has its folder on disk, so it still shows.
         if count == 0 and not Path(display).is_dir():
+            continue
+        # A project with no session in the temp folder is what a test run of
+        # Claude leaves behind (the CLI makes a project folder wherever it
+        # runs, even with persistence off): never shown.
+        if count == 0 and _in_temp(d.name, display):
             continue
         results.append({
             "encoded": d.name,

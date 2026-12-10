@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .session_store import _is_auto_name
+from shared.transcripts import is_carried_background as _is_carried_background
 from .config import (
     _sessions_dir,
     _load_names,
@@ -194,11 +195,19 @@ def _scan_line(s: dict, raw: bytes) -> None:
             msg = obj.get("message", {})
             raw_c = msg.get("content", "")
             if isinstance(raw_c, str):
-                s["first_user_content"] = raw_c.strip()
+                first = raw_c.strip()
             elif isinstance(raw_c, list):
                 parts = [b.get("text", "") for b in raw_c
                          if isinstance(b, dict) and b.get("type") == "text"]
-                s["first_user_content"] = " ".join(parts).strip()
+                first = " ".join(parts).strip()
+            else:
+                first = ""
+            # The background Continue or Branch wrote is context, never the
+            # session's first message: it must not become a preview or title.
+            if _is_carried_background(first):
+                s["carried"] = True
+            else:
+                s["first_user_content"] = first
 
 
 def _scan_transcript(path: Path, size: int) -> dict:
@@ -329,7 +338,7 @@ def load_session_summary(path: Path, st: os.stat_result | None = None,
         "id": path.stem,
         "custom_title": effective_title,
         "user_named": bool(user_set_name) and not _is_auto_name(path.stem, user_set_name, _proj),
-        "display_title": effective_title if effective_title else (first_user_content[:60] + ("\u2026" if len(first_user_content) > 60 else "")) or path.stem,
+        "display_title": effective_title if effective_title else (first_user_content[:60] + ("\u2026" if len(first_user_content) > 60 else "")) or ("New Session" if scan.get("carried") else path.stem),
         "date": date_str,
         "last_activity": last_activity_str,
         "last_activity_ts": last_activity_ts,
@@ -359,6 +368,7 @@ def load_session_summary(path: Path, st: os.stat_result | None = None,
 def load_session(path: Path) -> dict:
     """Parse a .jsonl session file and return a summary dict."""
     messages = []
+    carried = False
     custom_title = None
     first_ts = None
 
@@ -426,6 +436,11 @@ def load_session(path: Path) -> dict:
                     if ts and first_ts is None:
                         first_ts = ts
 
+                    # Background carried in by Continue or Branch is context,
+                    # not a message of this session.
+                    if role == "user" and _is_carried_background(content):
+                        carried = True
+                        continue
                     # Skip empty thinking-only messages
                     if content.strip():
                         msg_data = {"role": role, "content": content.strip(), "ts": ts_str}
@@ -488,7 +503,7 @@ def load_session(path: Path) -> dict:
     payload = {
         "id": path.stem,
         "custom_title": effective_title,
-        "display_title": effective_title if effective_title else (first_user[:60] + ("\u2026" if len(first_user) > 60 else "")) or path.stem,
+        "display_title": effective_title if effective_title else (first_user[:60] + ("\u2026" if len(first_user) > 60 else "")) or ("New Session" if carried else path.stem),
         "date": date_str,
         "last_activity": last_activity_str,
         "last_activity_ts": last_activity_ts,

@@ -198,7 +198,15 @@ def get_active_project() -> str:
 
 def set_active_project(value: str) -> None:
     global _active_project
+    old = _active_project
     _active_project = value
+    if old != value:
+        # Every switch is recorded with who asked for it (logs/project_switches.log).
+        try:
+            from .project_switch_log import server_switch
+            server_switch(old, value)
+        except Exception:
+            pass
 
 
 def resolve_project_alias(project_id: str) -> str:

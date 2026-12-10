@@ -2150,6 +2150,7 @@ var _ICONS = {
   spawn:    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 3v6"/><path d="M6 9c0 4 4 6 8 6"/><polyline points="11 12 14 15 11 18"/></svg>',
   plus:     '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
   cont:     '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="13 17 18 12 13 7"/><polyline points="6 17 11 12 6 7"/></svg>',
+  branch:   '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.2v9.6"/><path d="M18 10.2c0 4-6 3-12 6.6"/></svg>',
   dup:      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
   template: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>',
   terminal: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
@@ -2259,6 +2260,8 @@ function sessionContextMenu(e, sessionId) {
   var more = [
     { label: 'Auto-name',                  icon: _ICONS.autoname, action: 'autoname' },
     { label: 'Continue',                   icon: _ICONS.cont,     action: 'continue' },
+    // Same background, new direction: sits beside Continue, its sibling.
+    { label: 'Branch',                     icon: _ICONS.branch,   action: 'branch' },
     { label: 'Move to Project…',           icon: _ICONS.folder,   action: 'move-project' },
     { label: 'Save as Template',           icon: _ICONS.template, action: 'save-template' },
     { label: 'Open in Terminal',           icon: _ICONS.terminal, action: 'terminal' },
@@ -2403,6 +2406,9 @@ function _sessCtx(action, sessionId) {
       break;
     case 'continue':
       continueSession(sessionId);
+      break;
+    case 'branch':
+      branchSession(sessionId);
       break;
     case 'duplicate':
       duplicateSession(sessionId);

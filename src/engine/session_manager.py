@@ -1241,6 +1241,8 @@ class SessionManager:
                     info._durable_aliases = set()
                 info._durable_aliases.add(old_id)
                 _sd.rename(old_id, new_id)
+                from engine import keep_warm as _kw
+                _kw.rename_launch(old_id, new_id)
                 from shared.session_names import record_engine_alias
                 record_engine_alias(old_id, new_id)
                 self._durable_save(info)
@@ -1386,6 +1388,23 @@ class SessionManager:
         # Normalize cwd to OS-native path separators (cross-platform)
         if cwd:
             cwd = os.path.normpath(cwd)
+        # A resume in a folder other than the session's home project makes the
+        # CLI file the session under that project too, so it is listed under
+        # both.  Record the change and the code path that caused it
+        # (data/project_moves.jsonl).
+        if resume and cwd:
+            try:
+                _home = self._transcript_cwd(session_id)
+                if _home:
+                    from shared.project_moves import record as _record_move
+                    if _record_move(
+                            session_id, "resumed_elsewhere", _home, cwd,
+                            reason="Session resumed in a folder outside its "
+                                   "home project", caller_file=__file__):
+                        logger.info("start_session: %s resumed in %s, outside "
+                                    "its home project %s", session_id, cwd, _home)
+            except Exception:
+                pass
         # Seed info.model from the registry on a bare resume so the badge
         # doesn't briefly show "" (or fall back to the client's system
         # default) between STARTING and the CLI's ``init`` message.  The
@@ -3529,6 +3548,7 @@ class SessionManager:
                         permission_callback=self._make_permission_callback(session_id),
                         pre_compact_callback=self._make_pre_compact_callback(session_id),
                         turn_end_callback=self._make_turn_end_callback(session_id),
+                        check_end_callback=self._make_check_end_callback(session_id),
                         append_system_prompt=self._smart_termination_prompt(
                             info.session_type, getattr(info, "freeform", False)),
                         freeform=bool(getattr(info, "freeform", False)),
@@ -3655,6 +3675,7 @@ class SessionManager:
                 permission_callback=self._make_permission_callback(session_id),
                 pre_compact_callback=self._make_pre_compact_callback(session_id),
                 turn_end_callback=self._make_turn_end_callback(session_id),
+                check_end_callback=self._make_check_end_callback(session_id),
                 model=model or None,
                 system_prompt=system_prompt or None,
                 append_system_prompt=self._smart_termination_prompt(
@@ -5643,6 +5664,8 @@ class SessionManager:
             try:
                 from engine import session_durable as _sd
                 _sd.delete(session_id)
+                from engine import keep_warm as _kw
+                _kw.forget_launch(session_id)
             except Exception:
                 logger.exception("close_session: durable delete failed for %s", session_id)
 
@@ -5724,6 +5747,138 @@ class SessionManager:
             return [k[:8] for k, s in self._sessions.items()
                     if k != sid and s.state == SessionState.WORKING and norm(getattr(s, "cwd", "")) == mine]
 
+    async def _stop_review_inputs(self, sid: str, info):
+        """What the stop's review is given for one session, for the stop
+        itself and for the passing check (``_make_check_end_callback``): the
+        rules as they are on disk now, the facts of this turn, and the
+        session's Freeform switch as keyword arguments."""
+        from engine.smart_termination_live import module as _st_live
+        # Off the event loop: after a rule edit it runs an import check.
+        _st = await asyncio.get_running_loop().run_in_executor(None, _st_live)
+        # What the session did and what the user said in this task: the
+        # card is checked against it (claims, every ask covered, the big
+        # picture kept, the user's question answered; src/engine/handoff_evidence.py).
+        facts = None
+        try:
+            from engine import handoff_evidence as _ev
+            with self._lock:
+                entries = list(info.entries)
+            facts = _ev.facts_from_entries(entries, trimmed=bool(getattr(info, "_entries_trimmed", False)))
+            # Who else in this project is working now: a card that
+            # leaves work to "another session" is sent back when nobody
+            # is (handoff_evidence.blame_problems).
+            facts.others_working = self._others_working(sid, getattr(info, "cwd", "") or "")
+            # The session's own folder: a project's stop checks apply only inside it.
+            facts.cwd = getattr(info, "cwd", "") or ""
+            facts.session_id = sid
+        except Exception as e:   # never trap a turn on a facts failure
+            logger.debug("Smart termination: no facts for %s: %s", sid[:12], e)
+            facts = None
+        # The session's captured Freeform switch (only passed when on, so a
+        # rules module from before Freeform is called exactly as it was).
+        ff_kw = {"freeform": True} if getattr(info, "freeform", False) else {}
+        return _st, facts, ff_kw
+
+    #: What the agent is told, when its next turn begins, about a turn that
+    #: ended at its summary's passing check.
+    CHECK_END_NOTE = ("The summary passed its check and was delivered to the user as written, so the "
+                      "turn ended at the check, as it should: nothing more was owed for that turn.")
+
+    @staticmethod
+    def _only_call_in_flight(info, tool_use_id: str) -> bool:
+        """True when *tool_use_id* is the only tool call of the session still
+        waiting for its result.  A turn is never ended under a call that is
+        still running (a sub-agent, a command started beside the check)."""
+        with info._lock:
+            entries = list(info.entries)
+        waiting = set()
+        for e in entries:
+            kind = getattr(e, "kind", "")
+            if kind == "tool_use" and getattr(e, "id", ""):
+                waiting.add(e.id)
+            elif kind == "tool_result":
+                waiting.discard(getattr(e, "tool_use_id", ""))
+            elif kind == "user" and not getattr(e, "auto", ""):
+                waiting.clear()   # a new message from the user: calls before it are over
+        waiting.discard(tool_use_id)
+        return not waiting
+
+    def _make_check_end_callback(self, session_id: str):
+        """The backend's after-tool hook for one session: ends the turn at the
+        summary's passing check.
+
+        With summaries sent by reference, the reply after a passing check only
+        repeats the pointer the check printed, and costs a model call that
+        reads the whole conversation again.  When the tool call was the check
+        and it handed out a pointer, the stop's own review runs HERE on that
+        pointer.  If it passes, the tool result is recorded as the turn's
+        closing (``shared/card_refs.mark_closing``) and the returned words end
+        the turn there; ``_process_message`` then adds the stored summary as
+        the turn's final message.
+
+        Returns None (the turn goes on exactly as before: the agent sends the
+        pointer and the stop judges it) whenever anything is not plainly a
+        clean end: the review finds a fault, the session was stopped by the
+        user, a message is queued, a wake-up or background command is out,
+        another tool call is still running, the summary says work is still
+        running, or the preference is off.  Nothing is counted or shown for a
+        refusal here; the stop does that."""
+        captured_sid = session_id
+
+        async def check_end_hook(tool_input=None, tool_response=None, tool_use_id="",
+                                 cli_session_id="", in_agent=False):
+            if in_agent or not tool_use_id:
+                return None
+            command = tool_input.get("command") if isinstance(tool_input, dict) else ""
+            if not isinstance(command, str) or "handoff_check" not in command:
+                return None
+            from shared import card_refs
+            name = card_refs.passed_ref(tool_response)
+            if not name:
+                return None
+            if not self._smart_termination_on() or not card_refs.end_at_check_enabled():
+                return None
+            sid = self._resolve_id(captured_sid)
+            with self._lock:
+                info = self._sessions.get(sid)
+            if info is None or getattr(info, "_interrupted", False):
+                return None
+            if getattr(info, "session_type", "") in ("planner", "title"):
+                return None
+            if getattr(info, "_wakeup_pending", False):
+                return None
+            try:
+                if self._mq.get_queue(sid):
+                    return None
+            except Exception:
+                return None
+            card = card_refs.load(name)
+            if not isinstance(card, dict) or card.get("type") == "working":
+                return None
+            if not self._only_call_in_flight(info, tool_use_id):
+                return None
+            _st, facts, ff_kw = await self._stop_review_inputs(sid, info)
+            ask = getattr(_st, "passes_at_check", None)
+            if ask is None:   # rules hot-loaded from before this existed
+                return None
+            continued = bool(getattr(info, "_st_sent_back", False))
+            sendbacks = (getattr(info, "_st_sendbacks", 0) or 0) if continued else 0
+            if not ask(card_refs.ref_block(name), continued=continued, sendbacks=sendbacks,
+                       facts=facts, session_id=cli_session_id or sid, **ff_kw):
+                return None
+            # The user may have stopped the session while the review ran.
+            if getattr(info, "_interrupted", False):
+                return None
+            if not card_refs.mark_closing(tool_use_id, name):
+                return None
+            info._st_sendbacks = 0
+            info._st_sent_back = False
+            logger.info("Smart termination: %s ended its turn at the passing check (%s)",
+                        sid[:12], name[:8])
+            return self.CHECK_END_NOTE
+
+        return check_end_hook
+
     def _make_turn_end_callback(self, session_id: str):
         """The backend's turn-end hook for one session: returns the reason to
         send the agent back (no handoff block, unexplained labels, or stopping
@@ -5754,33 +5909,9 @@ class SessionManager:
             if not continued:
                 info._st_sendbacks = 0
             sendbacks = getattr(info, "_st_sendbacks", 0) or 0
-            from engine.smart_termination_live import module as _st_live
-            # Off the event loop: after a rule edit it runs an import check.
-            _st = await asyncio.get_running_loop().run_in_executor(None, _st_live)
-            # What the session did and what the user said in this task: the
-            # card is checked against it (claims, every ask covered, the big
-            # picture kept, the user's question answered; src/engine/handoff_evidence.py).
-            facts = None
-            try:
-                from engine import handoff_evidence as _ev
-                with self._lock:
-                    entries = list(info.entries)
-                facts = _ev.facts_from_entries(entries, trimmed=bool(getattr(info, "_entries_trimmed", False)))
-                # Who else in this project is working now: a card that
-                # leaves work to "another session" is sent back when nobody
-                # is (handoff_evidence.blame_problems).
-                facts.others_working = self._others_working(sid, getattr(info, "cwd", "") or "")
-                # The session's own folder: a project's stop checks apply only inside it.
-                facts.cwd = getattr(info, "cwd", "") or ""
-                facts.session_id = sid
-            except Exception as e:   # never trap a turn on a facts failure
-                logger.debug("Smart termination: no facts for %s: %s", sid[:12], e)
-                facts = None
+            _st, facts, ff_kw = await self._stop_review_inputs(sid, info)
             # The session it judges: the self-check's stamp is per session,
             # so a card checked in another session never passes.
-            # The session's captured Freeform switch (only passed when on, so a
-            # rules module from before Freeform is called exactly as it was).
-            ff_kw = {"freeform": True} if getattr(info, "freeform", False) else {}
             try:
                 reason = _st.review(message, continued=continued, sendbacks=sendbacks,
                                     background_in_flight=background_in_flight, facts=facts,
@@ -5788,6 +5919,10 @@ class SessionManager:
             except TypeError:   # rules hot-loaded from before session_id (or Freeform) existed
                 reason = _st.review(message, continued=continued, sendbacks=sendbacks,
                                     background_in_flight=background_in_flight, facts=facts)
+            # Whether this turn is one the stop already sent back: the passing
+            # check asks the review the way the next stop would (see
+            # _make_check_end_callback).  Cleared when any turn ends (RESULT).
+            info._st_sent_back = bool(reason)
             if reason:
                 info._st_sendbacks = sendbacks + 1
                 logger.info("Smart termination: sent %s back (%d/%d): %s",
@@ -6489,6 +6624,21 @@ class SessionManager:
                         entry_index = len(info.entries) - 1
                     self._emit_entry(session_id, entry, entry_index)
 
+                    # A turn that ended at its summary's passing check has no
+                    # final message (_make_check_end_callback): the stored
+                    # summary is the message, added right after the result
+                    # that closed the turn.  Every transcript reader does the
+                    # same from the same record (shared/card_refs.closing_text).
+                    if not is_sub_agent:
+                        from shared.card_refs import closing_text as _closing_text
+                        _closing = _closing_text(entry.tool_use_id, rt)
+                        if _closing:
+                            entry = LogEntry(kind="asst", text=_closing)
+                            with info._lock:
+                                info.entries.append(entry)
+                                entry_index = len(info.entries) - 1
+                            self._emit_entry(session_id, entry, entry_index)
+
                 elif bk == BlockKind.TEXT.value:
                     user_text = (block.get("text", "") or "")[:20000]
 
@@ -6773,6 +6923,8 @@ class SessionManager:
                 info._wakeup_deadline = 0.0
             # Reset the per-turn accumulator for the next turn.
             info._wakeup_max_delay = 0.0
+            # The turn is over: the next one is not a turn the stop sent back.
+            info._st_sent_back = False
 
             info.cost_usd = message.cost_usd or 0.0
 
@@ -9427,6 +9579,7 @@ class SessionManager:
             permission_callback=self._make_permission_callback(resolved),
             pre_compact_callback=self._make_pre_compact_callback(resolved),
             turn_end_callback=self._make_turn_end_callback(resolved),
+            check_end_callback=self._make_check_end_callback(resolved),
             include_partial_messages=True,
             freeform=bool(info.freeform),
             hosted=True,
@@ -9500,6 +9653,27 @@ class SessionManager:
         else:
             info._hosted = False
             info._host_record = None
+        self._note_launch(info, client)
+
+    def _note_launch(self, info, client) -> None:
+        """Keep the settings this session's process was launched with
+        (``src/engine/keep_warm.py``).  An idle session is kept in the model's
+        memory only by a read launched with exactly those settings, and an
+        engine that later attaches to the process cannot know them.  Nothing
+        is kept for a client that attached to a running process, so what an
+        earlier launch kept stays.  Written off the event loop."""
+        try:
+            fields_of = getattr(self._sdk, "launch_fields", None)
+            fields = fields_of(client) if callable(fields_of) and client is not None else None
+            if not isinstance(fields, dict):
+                return
+            from engine import keep_warm
+            threading.Thread(target=keep_warm.save_launch,
+                             args=(self._resolve_id(info.session_id), fields, keep_warm.LAUNCH_DIR),
+                             daemon=True, name="keep-launch").start()
+        except Exception:
+            logger.debug("launch settings not kept for %s", getattr(info, "session_id", "?"),
+                         exc_info=True)
 
     def _reg_entry(self, info) -> dict:
         """One session's registry snapshot entry (see ``_save_registry_now``)."""

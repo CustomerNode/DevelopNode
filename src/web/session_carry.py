@@ -134,6 +134,17 @@ def _expand(text: str) -> str:
         return text
 
 
+def _closing(block) -> str:
+    """The stored summary a tool result closed its turn on (shared/card_refs.py),
+    as assistant text; '' for every other tool result."""
+    try:
+        from shared.card_refs import closing_of_block
+        closing = closing_of_block(block)
+    except Exception:
+        return ""
+    return _expand(closing) if closing else ""
+
+
 def _s(value) -> str:
     return value.strip() if isinstance(value, str) else ""
 
@@ -212,6 +223,12 @@ def read_source(path) -> dict:
                         if current is not None:
                             current["_tail"] = []
                             current["_worked"] = True
+                            # A turn that ended at its summary's passing
+                            # check: the stored summary is its final reply.
+                            closing = _closing(block)
+                            if closing:
+                                current["_tail"].append(closing)
+                                current["_last"] = closing
                     elif bt == "text":
                         mine = typed_text(block.get("text", ""), bool(obj.get("isMeta")))
                         if not mine:

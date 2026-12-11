@@ -2716,26 +2716,54 @@ async function _moveSessionToProject(sessionId) {
   _mtpRenderPicker(overlay, projects, current);
 }
 
+// The destinations are drawn as the Projects window draws them: each
+// sub-project indented under its project (src/web/project_tree.py sets
+// ``parent``).  The project the session is in stays in the tree, marked and
+// not clickable, so its sub-projects keep their place under it.
 function _mtpRenderPicker(overlay, projects, current) {
-  const others = (projects || []).filter(p => p && p.encoded !== current);
+  const all = (projects || []).filter(p => p && p.encoded);
+  const others = all.filter(p => p.encoded !== current);
   const esc = (typeof escHtml === 'function') ? escHtml : (s => s);
+  const listed = new Set(all.map(p => p.encoded));
+  const kidsOf = new Map();
+  all.forEach(p => {
+    if (!p.parent || !listed.has(p.parent)) return;
+    if (!kidsOf.has(p.parent)) kidsOf.set(p.parent, []);
+    kidsOf.get(p.parent).push(p);
+  });
+  const card = p => {
+    const name = (typeof _projectShortName === 'function')
+      ? _projectShortName(p) : (p.custom_name || p.display || p.encoded);
+    const here = p.encoded === current;
+    const path = (typeof _projectShortPath === 'function') ? _projectShortPath(p.display || '') : (p.display || '');
+    return '<div class="kanban-drill-chooser-card mtp-card' + (here ? ' mtp-here' : '') + '" data-encoded="' + esc(p.encoded) + '"'
+      + (here ? ' aria-disabled="true" title="This session is already here"'
+              : ' style="cursor:pointer;" onclick="_mtpDoMove(\'' + encodeURIComponent(p.encoded) + '\')"') + '>'
+      + '<div class="kanban-drill-chooser-icon" style="color:var(--accent);">' + _ICONS.folder + '</div>'
+      + '<div style="min-width:0;"><div class="kanban-drill-chooser-title">' + esc(name)
+      + (here ? '<span class="mtp-here-tag">Here now</span>' : '') + '</div>'
+      + '<div class="mtp-path">' + esc(path) + '</div></div></div>';
+  };
 
   let html = '<div class="pm-card pm-enter" style="max-width:480px;">';
   html += '<h2 class="pm-title">Move to Project</h2>';
-  html += '<div class="pm-body" style="padding:0;"><div class="kanban-create-section">';
+  html += '<div class="pm-body" style="padding:0;"><div class="kanban-create-section mtp-tree">';
 
   if (!others.length) {
     html += '<div class="kanban-create-section-label">No other projects yet. Create one:</div>';
   } else {
-    html += '<div class="kanban-create-section-label">Choose a destination</div>';
-    for (const p of others) {
-      const name = (typeof _projectShortName === 'function')
-        ? _projectShortName(p) : (p.custom_name || p.display || p.encoded);
-      html += '<div class="kanban-drill-chooser-card" style="cursor:pointer;" '
-        + 'onclick="_mtpDoMove(\'' + encodeURIComponent(p.encoded) + '\')">'
-        + '<div class="kanban-drill-chooser-icon" style="color:var(--accent);">' + _ICONS.folder + '</div>'
-        + '<div style="min-width:0;"><div class="kanban-drill-chooser-title">' + esc(name) + '</div>'
-        + '<div style="font-size:11px;color:var(--text-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(p.display || '') + '</div></div></div>';
+    html += '<div class="kanban-create-section-label">Choose a project or sub-project</div>';
+    // A project, then its sub-projects indented under it, each drawn the same
+    // way, so every level nests one indent further.
+    const family = p => {
+      const kids = kidsOf.get(p.encoded) || [];
+      // The project it is in, with nothing under it, is simply left out.
+      if (p.encoded === current && !kids.length) return '';
+      return card(p) + (kids.length ? '<div class="mtp-kids">' + kids.map(family).join('') + '</div>' : '');
+    };
+    for (const p of all) {
+      if (p.parent && listed.has(p.parent)) continue;
+      html += family(p);
     }
   }
 

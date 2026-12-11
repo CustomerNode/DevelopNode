@@ -78,4 +78,4 @@ def test_the_choose_list_stays_open_and_the_chooser_offers_only_chosen_projects(
     assert "localStorage.setItem('vnApChooseOpen', '1')" in src
     # Asking which project from All projects lists only the projects it covers.
     assert "const _rows = (_asking && _apHas && VNAllProjects.on()) ? _apShown : _allProjects;" in src
-    assert "_allRow + _rows.map(p =>" in src
+    assert "_allRow + _rows.filter(" in src

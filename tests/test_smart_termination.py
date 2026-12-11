@@ -483,6 +483,18 @@ def test_hook_is_silent_when_off_or_not_ours(hook_env, monkeypatch):
     assert _stop("Done.") is None            # a terminal claude, not VibeNode
 
 
+def test_hook_leaves_a_keep_alive_read_alone(hook_env, monkeypatch):
+    """A keep-alive read is a fork nobody talks to: no rules at its start, no
+    note on its one message, and its one-word reply is never sent back."""
+    assert _stop("OK")                       # an ordinary session is sent back
+    monkeypatch.setenv("VIBENODE_KEEP_ALIVE_READ", "1")
+    assert _stop("OK") is None
+    for event in ("SessionStart", "UserPromptSubmit"):
+        assert hook.handle({"hook_event_name": event, "session_id": "fork-1",
+                            "cwd": "/home/x/proj", "prompt": "hi"}) is None
+    assert hook._load_state("fork-1") is None    # and nothing is kept about it
+
+
 def _prompt(sid="s1", transcript=None):
     return hook.handle({"hook_event_name": "UserPromptSubmit", "session_id": sid,
                         "cwd": "/home/x/proj", "prompt": "hi",

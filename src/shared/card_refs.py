@@ -18,6 +18,10 @@ the check passed.
 
 The stored card is the record of that summary (the transcript holds only the
 pointer), so files here are never expired or cleaned up.
+
+A turn can also end at the passing check itself, with no final message at all
+(see "A turn that ends at its summary's passing check" below): the record of
+which tool result closed the turn is kept here too, for the same reason.
 """
 
 from __future__ import annotations
@@ -138,6 +142,144 @@ def expand_text(text):
         return _BLOCK.sub(swap, text)
     except Exception:
         return text
+
+
+# ── A turn that ends at its summary's passing check ───────────────────────
+#
+# With pointers on, the reply after a passing check only repeats three lines
+# the check has just printed, and costs a whole model call that reads the
+# conversation again.  The Session Engine can end the turn at the check
+# instead (``SessionManager._make_check_end_callback``): the stop's review runs
+# there, and on a pass the turn stops at that tool result.  Such a turn has
+# no final message, so the engine records WHICH tool result closed it, and
+# every reader of a session's timeline draws the stored summary right after
+# that result (:func:`closing_text`).  The record is written before the tool
+# result reaches the transcript, so a reader never sees one without the other.
+
+CLOSING_PREF = "end_turn_at_check"
+
+# What the check prints when a summary passed and is on record
+# (engine/handoff_check.py): the words, then the pointer block.
+_PASSED = re.compile(r"OK: this summary passed and is on record\b.*?\{\s*\"" + REF_KEY
+                     + r"\"\s*:\s*\"([0-9a-f]{32})\"\s*\}", re.S)
+
+
+def end_at_check_enabled() -> bool:
+    """Whether a turn may end at its summary's passing check.  Needs pointers
+    on (there is nothing to end on otherwise).  ``VIBENODE_END_AT_CHECK`` (1
+    or 0) overrides the ``end_turn_at_check`` preference, which is off unless
+    set to true: the web server's readers must know a closing before the
+    engine starts writing them."""
+    if not enabled():
+        return False
+    forced = os.environ.get("VIBENODE_END_AT_CHECK")
+    if forced in ("0", "1"):
+        return forced == "1"
+    try:
+        from shared.config import get_kanban_config
+        return get_kanban_config().get(CLOSING_PREF, False) is True
+    except Exception:
+        return False
+
+
+def _texts(value, depth: int = 0):
+    if isinstance(value, str):
+        yield value
+    elif depth < 4 and isinstance(value, dict):
+        for v in value.values():
+            yield from _texts(v, depth + 1)
+    elif depth < 4 and isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _texts(v, depth + 1)
+
+
+def passed_ref(output) -> Optional[str]:
+    """The digest a passing check handed out in *output* (a tool's result: text,
+    or the dict or list a backend reports it as), or None.  The words alone
+    prove nothing: the caller still asks the stop's review, which accepts only
+    a summary this session's own check stamped."""
+    for text in _texts(output):
+        if REF_KEY not in text:
+            continue
+        m = _PASSED.search(text)
+        if m:
+            return m.group(1)
+    return None
+
+
+def closings_dir() -> Path:
+    return store_dir() / "closings"
+
+
+def _closing_path(tool_use_id) -> Optional[Path]:
+    if not isinstance(tool_use_id, str):
+        return None
+    safe = re.sub(r"[^A-Za-z0-9_-]", "", tool_use_id)
+    if not safe or safe != tool_use_id or len(safe) > 128:
+        return None
+    return closings_dir() / safe
+
+
+def mark_closing(tool_use_id: str, name: str) -> bool:
+    """Record that the tool result *tool_use_id* closed its turn on the stored
+    summary *name*.  True only when the record reads back: the turn is ended
+    at the check only then, so a summary is never lost to a failed write."""
+    path = _closing_path(tool_use_id)
+    if path is None or load(name) is None:
+        return False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".%d.tmp" % os.getpid())
+        with open(tmp, "w", encoding="ascii") as fh:
+            fh.write(name)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        return False
+    return closing_ref(tool_use_id) == name
+
+
+def closing_ref(tool_use_id) -> Optional[str]:
+    """The digest of the summary the tool result *tool_use_id* closed its turn
+    on, or None."""
+    path = _closing_path(tool_use_id)
+    if path is None:
+        return None
+    try:
+        with open(path, encoding="ascii") as fh:
+            name = fh.read(64).strip()
+    except (OSError, ValueError):
+        return None
+    return name if _DIGEST.match(name) else None
+
+
+def closing_text(tool_use_id, result_text) -> Optional[str]:
+    """The final message of a turn that ended at the tool result
+    *tool_use_id*: the pointer block to its stored summary, or None for every
+    other tool result.  Readers of a timeline add it as an assistant message
+    right after that result.  *result_text* is the result's own text: only a
+    passing check's output is looked up, so an ordinary result costs one
+    substring test.  Never raises."""
+    try:
+        if not isinstance(result_text, str) or REF_KEY not in result_text or FENCE_LANG not in result_text:
+            return None
+        name = closing_ref(tool_use_id)
+        return ref_block(name) if name else None
+    except Exception:
+        return None
+
+
+def closing_of_block(block) -> Optional[str]:
+    """:func:`closing_text` for a tool-result block as a transcript holds it
+    (``tool_use_id`` and ``content``, a string or a list of text blocks)."""
+    if not isinstance(block, dict) or block.get("type") != "tool_result":
+        return None
+    content = block.get("content", "")
+    if isinstance(content, list):
+        content = " ".join(b.get("text", "") for b in content
+                           if isinstance(b, dict) and isinstance(b.get("text"), str))
+    return closing_text(block.get("tool_use_id"), content if isinstance(content, str) else str(content))
 
 
 def expand_entry(entry) -> None:

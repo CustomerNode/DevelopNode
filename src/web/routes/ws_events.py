@@ -330,6 +330,18 @@ def _card_text(text: str) -> str:
         return text
 
 
+def _closing_card_text(tool_use_id, result_text: str):
+    """The final message of a turn that ended at this tool result (its
+    summary's passing check, shared/card_refs.py), with the stored summary
+    filled in; None for every other tool result."""
+    try:
+        from shared.card_refs import closing_text
+        closing = closing_text(tool_use_id, result_text)
+    except Exception:
+        return None
+    return _card_text(closing) if closing else None
+
+
 def _parse_raw_line(raw: str) -> list:
     """Parse a single JSONL line into zero or more structured entries."""
     try:
@@ -377,6 +389,9 @@ def _parse_raw_line(raw: str) -> list:
                         "text": rt[:20000],
                         "is_error": bool(block.get("is_error")),
                     })
+                    closing = _closing_card_text(block.get("tool_use_id"), rt)
+                    if closing and not obj.get("isSidechain"):
+                        entries.append({"kind": "asst", "text": closing[:50000]})
     elif t == "assistant":
         msg = obj.get("message", {})
         content = msg.get("content", "")

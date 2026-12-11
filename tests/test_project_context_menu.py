@@ -1,6 +1,7 @@
-"""Right-clicking a project in the Projects window opens a menu with Rename
-and Delete, drawn like the session right-click menu, and Rename opens the
-same Rename Project prompt as the row's pencil.
+"""Right-clicking a project in the Projects window opens a menu with New
+sub-project, Rename and Delete, drawn like the session right-click menu, and
+Rename opens the same Rename Project prompt as the row's pencil.  Moving a
+project in and out of another: ``tests/test_project_subprojects.py``.
 
 Browser: ``_projectContextMenu`` in ``src/web/static/js/app.js``, run in the
 real page in headless Chromium with only the network faked.
@@ -21,7 +22,7 @@ def browser():
 OPEN = """async () => {
   openProjectOverlay();
   for (let i = 0; i < 100 && !document.querySelector(
-      '#project-list .project-item[data-encoded]:not(.project-item-all):not(.project-item-add)'); i++)
+      '#project-list.sub-projects-on .project-item[data-encoded]:not(.project-item-all):not(.project-item-add)'); i++)
     await new Promise(r => setTimeout(r, 20));
 }"""
 
@@ -57,8 +58,9 @@ def test_right_click_on_a_project_offers_rename_and_delete(browser):
         app.page.evaluate(OPEN)
         got = app.page.evaluate(RIGHT_CLICK)
         assert got["prevented"], "the browser's own menu must not open"
-        assert got["labels"] == ["Rename", "Delete"]
-        assert got["sessionLook"] and got["aboveOverlay"] and got["icons"] == 2
+        # The only project in the list: nothing to move it into.
+        assert got["labels"] == ["New sub-project\u2026", "Rename", "Delete"]
+        assert got["sessionLook"] and got["aboveOverlay"] and got["icons"] == 3
 
         # Rename opens the Rename Project prompt and saves the new name.
         app.page.click(".project-ctx-menu .ws-ctx-item[data-action='rename']")

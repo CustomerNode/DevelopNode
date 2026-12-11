@@ -132,6 +132,10 @@ KNOBS = [
      "Where the saved summary pictures are kept; default data/card_pictures. The tests point it at a temp folder."),
     ("VIBENODE_SUMMARY_BY_REFERENCE", "Session Engine", "",
      "Set to 1 or 0 to force summaries by reference on or off (shared/card_refs.py), whatever the summary_by_reference preference says. On: a summary that passes the check is stored and the session ends on a pointer to it, so it writes the summary once."),
+    ("VIBENODE_KEEP_WARM", "Session Engine", "",
+     "Set to 1 or 0 to force keeping idle conversations in the model's memory on or off (engine/keep_warm.py), whatever the keep_idle_in_memory preference says. On: an awake, idle session with a conversation of 300,000 tokens or more is read by a short separate process shortly before each hour is up, for up to 12 hours, so its next message does not pay to have the conversation written again. Nothing is added to the conversation. It stops for a session, and switches itself off, when a read does not come from memory."),
+    ("VIBENODE_END_AT_CHECK", "Session Engine", "",
+     "Set to 1 or 0 to force ending a turn at its summary's passing check on or off (shared/card_refs.py), whatever the end_turn_at_check preference says. On, with summaries by reference: the stop's review runs when the check passes and the turn ends at that tool result, so the session skips the reply that only repeats the pointer. Any doubt (a fault, a queued message, work still running) leaves the turn to end at the stop as before."),
     ("VIBENODE_QUALITY_WATCH", "Session Engine", "1",
      "Set to 0 to stop recording what the observe-mode summary quality checks would have reported (data/quality_watch.jsonl). The test suite sets it to 0."),
     ("VIBENODE_QUALITY_WATCH_FILE", "Session Engine", "",
@@ -148,6 +152,8 @@ KNOBS = [
      "Set by the Session Engine in the environment of each CLI whose session captured Freeform ON, so the self-check and the settings-file hook agree with the stop. Not for manual use."),
     ("VIBENODE_SMART_TERMINATION_ENGINE", "Session Engine", "",
      "Set by the Session Engine in the environment of each CLI it starts with its own Smart termination check, so the settings-file copy (daemon/smart_termination_hook.py) stays out of the way. Not for manual use; the on/off switch is the Smart termination preference."),
+    ("VIBENODE_KEEP_ALIVE_READ", "Session Engine", "",
+     "Set by the Session Engine in the environment of a keep-alive read (src/engine/keep_warm.py), so the settings-file copy of the end-of-turn rules leaves it alone. Not for manual use; the on/off switch is VIBENODE_KEEP_WARM or the keep_idle_in_memory preference."),
     ("VIBENODE_ENGINE_AUTO_RESTART", "Session Engine", "1",
      "Set to 0 to stop the web server restarting the Session Engine by itself, once nothing is busy, when the engine runs outdated code."),
     ("VIBENODE_PHONE_A_FRIEND", "DevelopNode Orgs", "1",
@@ -246,6 +252,7 @@ _INTERNAL = {"VIBENODE_PRESERVE_DAEMON", "VIBENODE_DAEMON_PATH_AUGMENTED",
              "VIBENODE_HOST_FORBID_REAL_CLI", "VIBENODE_HOST_TEST_OWNER",
              # Engine → settings-hook handshake (src/engine/smart_termination_hook.py)
              "VIBENODE_SMART_TERMINATION_ENGINE", "VIBENODE_FREEFORM_SESSION",
+             "VIBENODE_KEEP_ALIVE_READ",
              # Publish gate → test run handshake (src/web/routes/test_api.py → tests/conftest.py):
              # who started the run and whether the A/B tests were reused
              "VIBENODE_TEST_SOURCE", "VIBENODE_TEST_AB_REUSED",

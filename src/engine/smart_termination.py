@@ -468,6 +468,37 @@ def review(message: str, *, continued: bool, sendbacks: int,
     reason = _review(message, continued=continued, sendbacks=sendbacks,
                      background_in_flight=background_in_flight, facts=facts,
                      self_check=self_check, session_id=session_id, freeform=freeform)
+    return _after_review(reason, message, facts=facts, self_check=self_check,
+                         session_id=session_id, freeform=freeform)
+
+
+def passes_at_check(message: str, *, continued: bool, sendbacks: int, facts=None,
+                    session_id: str = "", freeform=None) -> bool:
+    """Whether the stop would let *message* end the turn, asked at the passing
+    self-check instead of after one more reply that only repeats the pointer
+    (``SessionManager._make_check_end_callback``).
+
+    True is a passing stop in full: the same verdict, and everything a passing
+    stop does (the pictures saved, the watches).  False does nothing at all,
+    so the turn goes on to the real stop exactly as it would have, and that
+    stop reports, counts and records whatever is wrong.  Background work is
+    taken as not running, which can only make this stricter than the stop.  At
+    the ceiling the stop lets a summary through with a line on screen; that is
+    left to the stop too."""
+    if not message or sendbacks >= HARD_CEILING:
+        return False
+    if _review(message, continued=continued, sendbacks=sendbacks, background_in_flight=False,
+               facts=facts, self_check=True, session_id=session_id, freeform=freeform) is not None:
+        return False
+    _after_review(None, message, facts=facts, self_check=True, session_id=session_id, freeform=freeform)
+    return True
+
+
+def _after_review(reason, message, *, facts=None, self_check: bool = True,
+                  session_id: str = "", freeform=None) -> Optional[str]:
+    """What follows a verdict without changing it: the note for a session
+    judged OFF whose card carries Freeform, the Freeform and quality
+    observations, and a copy of a passing summary's pictures."""
     if reason and message:
         # A session judged OFF whose card still has the key: say why it is refused.
         try:

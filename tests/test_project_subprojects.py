@@ -1,0 +1,555 @@
+"""Sub-projects in the Projects window: a sub-project is drawn under its
+parent, a parent folds and then carries the family's totals, the right-click
+menu makes and moves sub-projects, and dragging a project onto another nests
+it.
+
+Browser: ``_renderProjectOverlay``, ``_wireProjectNest`` and
+``_projectContextMenu`` in ``src/web/static/js/app.js``, run in the real page
+in headless Chromium with only the network faked.  Server side:
+``tests/test_project_tree.py``.
+"""
+import json
+
+import pytest
+
+from tests._browser import shared_browser_scope
+from tests._fake_app import FakeApp, fake_sessions, PROJECT, CWD
+
+ROWS = '#project-list .project-item[data-encoded]:not(.project-item-all):not(.project-item-add)'
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with shared_browser_scope() as b:
+        yield b
+
+
+def _app(browser, **kw):
+    """Alpha holds Atlas; Beta and Gamma (the open project) are on their own."""
+    projects = [
+        {"encoded": "proj-alpha", "display": "C:/test/alpha", "custom_name": "Alpha", "session_count": 3},
+        {"encoded": "proj-atlas", "display": "C:/test/alpha/subprojects/atlas", "custom_name": "Atlas", "session_count": 4},
+        {"encoded": "proj-beta", "display": "C:/test/beta", "custom_name": "Beta", "session_count": 1},
+        {"encoded": PROJECT, "display": CWD, "custom_name": "Gamma", "session_count": 2},
+    ]
+    state = {"parents": {"proj-atlas": "proj-alpha"}, "moves": [], "made": [], "order": []}
+
+    def rows():
+        tops = [p for p in projects if p["encoded"] not in state["parents"]]
+        if state["order"]:
+            rank = {e: i for i, e in enumerate(state["order"])}
+            tops.sort(key=lambda p: rank.get(p["encoded"], len(rank)))
+        out = []
+
+        def place(p, parent=None):
+            out.append(dict(p, parent=parent) if parent else dict(p))
+            for c in projects:
+                if state["parents"].get(c["encoded"]) == p["encoded"]:
+                    place(c, p["encoded"])
+
+        for p in tops:
+            place(p)
+        return out
+
+    def move(req):
+        if req.method != "POST":   # the page asking whether the server has the route
+            return 405, {}
+        body = json.loads(req.post_data or "{}")
+        state["moves"].append(body)
+        if body["parent"]:
+            state["parents"][body["encoded"]] = body["parent"]
+        else:
+            state["parents"].pop(body["encoded"], None)
+        return 200, {"ok": True, "projects": rows()}
+
+    def make(req):
+        body = json.loads(req.post_data or "{}")
+        state["made"].append(body)
+        enc = "proj-" + body["name"].lower()
+        projects.append({"encoded": enc, "display": "C:/test/made/" + body["name"],
+                         "custom_name": body["name"], "session_count": 0})
+        state["parents"][enc] = body["parent"]
+        return 200, {"ok": True, "encoded": enc, "projects": rows()}
+
+    def order(req):
+        state["order"] = json.loads(req.post_data or "{}").get("order")
+        return 200, {"ok": True, "order": state["order"]}
+
+    counts = {"proj-alpha": {"needs": 1, "standby": 0, "working": 2},
+              "proj-atlas": {"needs": 2, "standby": 1, "working": 1}}
+    app = FakeApp(browser, fake_sessions(2), extra_routes={
+        "/api/project-parent": move, "/api/sub-project": make, "/api/project-order": order,
+        "/api/project-status": lambda req: (200, counts), "/api/projects": lambda req: (200, rows())}, **kw)
+    return app, state
+
+
+def _wait(app, cond, ms=3000):
+    for _ in range(ms // 50):
+        if cond():
+            return True
+        app.page.wait_for_timeout(50)
+    return cond()
+
+
+def _open(app):
+    app.page.evaluate("() => { window.__picked = null; window.selectProjectFromOverlay = e => { window.__picked = e; }; openProjectOverlay(); }")
+    assert _wait(app, lambda: len(_tree(app)) >= 3)
+    # Making and moving sub-projects is offered once the server answers for it.
+    app.page.wait_for_selector("#project-list.sub-projects-on")
+
+
+def _tree(app):
+    """Every project row on screen, top to bottom: ``[name, parent's id or None]``."""
+    return app.eval(f"""() => [...document.querySelectorAll('{ROWS}')].map(r => {{
+      const k = r.closest('.project-kids');
+      return [r.dataset.name, k ? k.dataset.kidsOf : null];
+    }})""")
+
+
+def _row(app, name):
+    return app.page.locator(f'{ROWS}[data-name="{name}"]')
+
+
+def _menu(app, name):
+    """Right-click ``name``; the menu's rows as ``[label, switched off, note]``."""
+    _row(app, name).click(button="right", position={"x": 60, "y": 12})
+    app.page.wait_for_selector(".project-ctx-menu")
+    return _menu_rows(app)
+
+
+def _menu_rows(app):
+    return app.eval("""() => [...document.querySelectorAll('.project-ctx-menu .ws-ctx-item')].map(i => [
+      i.querySelector('.vn-ctx-lbl').textContent, i.getAttribute('aria-disabled') === 'true',
+      (i.querySelector('.project-ctx-note') || {}).textContent || ''])""")
+
+
+def _box(app, locator, what):
+    """Where ``locator`` is on screen.  The list is redrawn when its counts
+    arrive, and a row measured while it is being replaced has no box: ask
+    again until the row on screen answers.  A failure says what the page showed."""
+    box = None
+    for _ in range(60):
+        box = locator.bounding_box() if locator.count() else None
+        if box:
+            break
+        app.page.wait_for_timeout(50)
+    assert box, (what, app.eval("""() => ({
+      open: document.getElementById('project-overlay').classList.contains('show'),
+      dragging: !!window._projDragActive, ghost: !!document.querySelector('.project-nest-ghost'),
+      strip: !!document.querySelector('.project-nest-top'),
+      rows: [...document.querySelectorAll('#project-list .project-item[data-encoded]')].map(r => r.dataset.name || r.dataset.encoded),
+    })"""))
+    return box
+
+
+def _drag(app, name, to, *, drop=True):
+    """Drag row ``name`` with the mouse onto ``to`` (a row's name, or a CSS
+    selector that exists once the drag has begun); the label it shows there."""
+    a = _box(app, _row(app, name), name)
+    x, y = a["x"] + 150, a["y"] + a["height"] / 2
+    app.page.mouse.move(x, y)
+    app.page.mouse.down()
+    app.page.mouse.move(x + 4, y + 8, steps=3)
+    t = _box(app, app.page.locator(to) if to.startswith(".") else _row(app, to), to)
+    app.page.mouse.move(t["x"] + 150, t["y"] + t["height"] / 2, steps=8)
+    said = app.eval("() => { const g = document.querySelector('.project-nest-ghost em'); return g ? g.textContent : null; }")
+    if drop:
+        app.page.mouse.up()
+    return said
+
+
+@pytest.mark.slow
+def test_a_sub_project_is_drawn_under_its_parent_and_a_parent_folds(browser):
+    app, state = _app(browser)
+    try:
+        _open(app)
+        assert _tree(app) == [["Alpha", None], ["Atlas", "proj-alpha"], ["Beta", None], ["Gamma", None]]
+        # Only a project with sub-projects has a fold arrow; the sub-project is indented.
+        assert app.eval(f"() => [...document.querySelectorAll('{ROWS}')].filter(r => r.querySelector('.project-fold')).map(r => r.dataset.name)") == ["Alpha"]
+        left = lambda n: _box(app, _row(app, n).locator(".project-item-mark"), n)["x"]
+        assert left("Atlas") > left("Alpha") + 20 and left("Beta") == left("Alpha")
+        cols = app.eval("() => document.getElementById('project-list').classList.contains('ps-cols-on')")
+        assert cols, "the three status columns are how the totals are read here"
+        nums = lambda n: app.eval(
+            "n => [...document.querySelectorAll('" + ROWS + "[data-name=\"' + n + '\"] .ps-n')].map(e => e.textContent.trim())", n)
+        assert _wait(app, lambda: nums("Alpha") == ["1", "·", "2"]), nums("Alpha")
+
+        # Folding hides the sub-project, opens nothing, and the parent's row
+        # then carries the family's totals and says what is inside.
+        _row(app, "Alpha").locator(".project-fold").click()
+        assert _tree(app) == [["Alpha", None], ["Beta", None], ["Gamma", None]]
+        assert app.eval("() => window.__picked") is None
+        assert nums("Alpha") == ["3", "1", "3"]
+        inside = _row(app, "Alpha").locator(".project-item-path")
+        assert inside.text_content() == "1 sub-project inside" and inside.is_visible()
+
+        # The fold is remembered on this device, and the arrow beside All
+        # projects still opens its own list, not a project's.
+        app.page.evaluate("() => { closeProjectOverlay(); openProjectOverlay(); }")
+        assert _wait(app, lambda: _tree(app) == [["Alpha", None], ["Beta", None], ["Gamma", None]])
+        app.page.click(".project-item-all .ap-fold")
+        assert app.eval("() => !!document.querySelector('#project-list .ap-sub')")
+        assert len(_tree(app)) == 3
+        _row(app, "Alpha").locator(".project-fold").click()
+        assert _tree(app)[1] == ["Atlas", "proj-alpha"]
+
+        # A plain click still opens the project that was clicked, parent or sub-project.
+        _row(app, "Atlas").click(position={"x": 60, "y": 12})
+        assert app.eval("() => window.__picked") == "proj-atlas"
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_the_menu_moves_a_project_in_and_out(browser):
+    app, state = _app(browser)
+    try:
+        _open(app)
+        # A project that has sub-projects cannot be moved into another.
+        # A project with a sub-project can still go into another: two levels fit.
+        assert _menu(app, "Alpha") == [["New sub-project…", False, ""], ["Move into…", False, ""],
+                                       ["Rename", False, ""], ["Delete", False, ""]]
+        app.page.click('#project-card .project-header h2')
+        assert [r[0] for r in _menu(app, "Beta")] == ["New sub-project…", "Move into…", "Rename", "Delete"]
+        app.page.click('#project-card .project-header h2')
+
+        # A sub-project: out to the top level, or into another project.  The
+        # second page lists the top-level projects other than its own parent.
+        assert [r[0] for r in _menu(app, "Atlas")] == ["Move to top level", "New sub-project…", "Move into…", "Rename", "Delete"]
+        app.page.click(".project-ctx-menu [data-action='into']")
+        assert [r[0] for r in _menu_rows(app)] == ["Move into", "Beta", "Gamma"]
+        app.page.click(".project-ctx-menu .project-ctx-back")
+        assert _menu_rows(app)[0][0] == "Move to top level"
+        app.page.click(".project-ctx-menu [data-action='into']")
+        app.page.click(".project-ctx-menu [data-action='into:proj-beta']")
+        assert _wait(app, lambda: state["moves"] == [{"encoded": "proj-atlas", "parent": "proj-beta"}]), state["moves"]
+        assert _wait(app, lambda: _tree(app) == [["Alpha", None], ["Beta", None], ["Atlas", "proj-beta"], ["Gamma", None]]), _tree(app)
+        assert app.eval("() => !document.querySelector('.project-ctx-menu')")
+
+        _menu(app, "Atlas")
+        app.page.click(".project-ctx-menu [data-action='top']")
+        assert _wait(app, lambda: state["moves"][-1] == {"encoded": "proj-atlas", "parent": ""}), state["moves"]
+        assert _wait(app, lambda: all(parent is None for _, parent in _tree(app))), _tree(app)
+        assert app.eval("() => window.__picked") is None
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_new_sub_project_names_it_and_shows_it_under_its_parent(browser):
+    app, state = _app(browser)
+    try:
+        _open(app)
+        _menu(app, "Beta")
+        app.page.click(".project-ctx-menu [data-action='new-sub']")
+        app.page.wait_for_selector("text=New Sub-project", timeout=5000)
+        field = app.page.locator("input[placeholder='Sub-project name']")
+        field.fill("Drafts")
+        field.press("Enter")
+        assert _wait(app, lambda: state["made"] == [{"parent": "proj-beta", "name": "Drafts"}]), state["made"]
+        assert _wait(app, lambda: ["Drafts", "proj-beta"] in _tree(app)), _tree(app)
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_dragging_a_project_onto_another_makes_it_a_sub_project(browser):
+    app, state = _app(browser)
+    try:
+        _open(app)
+        # Onto a project: the label says what letting go does, the target is
+        # marked, and the drop saves the move without opening anything.
+        assert _drag(app, "Gamma", "Beta", drop=False) == "Sub-project of Beta"
+        assert app.eval(f"() => [...document.querySelectorAll('{ROWS}.nest-target')].map(r => r.dataset.name)") == ["Beta"]
+        assert app.eval("() => !document.querySelector('.project-nest-top')"), "the strip is for a sub-project only"
+        app.page.mouse.up()
+        assert _wait(app, lambda: state["moves"] == [{"encoded": PROJECT, "parent": "proj-beta"}]), state["moves"]
+        assert _wait(app, lambda: ["Gamma", "proj-beta"] in _tree(app)), _tree(app)
+        assert app.eval("() => !document.querySelector('.project-nest-ghost') && !window._projDragActive")
+        assert app.eval("() => window.__picked") is None
+
+        # Onto a sub-project: a second level, nested under it.
+        assert _drag(app, "Gamma", "Atlas") == "Sub-project of Atlas"
+        assert _wait(app, lambda: state["moves"][-1] == {"encoded": PROJECT, "parent": "proj-atlas"}), state["moves"]
+        assert _wait(app, lambda: ["Gamma", "proj-atlas"] in _tree(app)), _tree(app)
+
+        # Refused moves say why and save nothing: past two levels with what is
+        # under it, into its own sub-project, into the project it is already in.
+        moves = len(state["moves"])
+        assert _drag(app, "Alpha", "Beta") == "Too deep with its sub-projects"
+        assert _drag(app, "Alpha", "Atlas") == "Cannot go into its own sub-project"
+        assert _drag(app, "Gamma", "Atlas") == "Already in Atlas"
+        # Onto a project already two levels down: into the one above it.
+        assert _drag(app, "Beta", "Gamma", drop=False) == "Sub-project of Atlas"
+        app.page.keyboard.press("Escape")
+        app.page.mouse.up()
+        app.page.wait_for_timeout(200)
+        assert len(state["moves"]) == moves
+
+        # A sub-project dragged to the strip over the top of the list goes
+        # back to the top level.
+        assert _drag(app, "Gamma", ".project-nest-top") == "Top level"
+        assert _wait(app, lambda: state["moves"][-1] == {"encoded": PROJECT, "parent": ""}), state["moves"]
+        assert _wait(app, lambda: ["Gamma", None] in _tree(app)), _tree(app)
+        assert app.eval("() => !document.querySelector('.project-nest-top')")
+
+        moves = len(state["moves"])
+        assert _drag(app, "Atlas", "Alpha") == "Already in Alpha"
+        # Escape lets go of a drag without moving anything.
+        assert _drag(app, "Gamma", "Beta", drop=False) == "Sub-project of Beta"
+        app.page.keyboard.press("Escape")
+        app.page.mouse.up()
+        app.page.wait_for_timeout(300)
+        assert len(state["moves"]) == moves and app.eval("() => !document.querySelector('.project-nest-ghost')")
+        # Let go beside the window: nothing moves and the window stays open.
+        a = _box(app, _row(app, "Gamma"), "Gamma")
+        app.page.mouse.move(a["x"] + 150, a["y"] + a["height"] / 2)
+        app.page.mouse.down()
+        app.page.mouse.move(a["x"] + 150, a["y"] + a["height"] / 2 + 9, steps=3)
+        app.page.mouse.move(12, a["y"], steps=6)
+        app.page.mouse.up()
+        app.page.wait_for_timeout(200)
+        assert app.eval("() => document.getElementById('project-overlay').classList.contains('show')")
+        # Let go on the row it started from: the project is not opened.
+        app.page.mouse.move(a["x"] + 150, a["y"] + a["height"] / 2)
+        app.page.mouse.down()
+        app.page.mouse.move(a["x"] + 160, a["y"] + a["height"] / 2 + 6, steps=3)
+        app.page.mouse.up()
+        app.page.wait_for_timeout(200)
+        assert len(state["moves"]) == moves
+        assert app.eval("() => window.__picked") is None
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_edit_order_arranges_the_top_level_only(browser):
+    app, state = _app(browser)
+    try:
+        _open(app)
+        app.page.click(".project-edit-order")
+        assert _tree(app) == [["Alpha", None], ["Beta", None], ["Gamma", None]]
+        assert _row(app, "Alpha").locator(".project-item-path").text_content() == "1 sub-project inside"
+        assert app.eval("() => !document.querySelector('#project-list .project-fold')")
+        a, t = _box(app, _row(app, "Gamma"), "Gamma"), _box(app, _row(app, "Alpha"), "Alpha")
+        x = a["x"] + 120
+        app.page.mouse.move(x, a["y"] + a["height"] / 2)
+        app.page.mouse.down()
+        app.page.mouse.move(x, a["y"] + a["height"] / 2 - 10, steps=3)
+        app.page.mouse.move(x, t["y"] + 2, steps=12)
+        app.page.mouse.up()
+        assert _wait(app, lambda: state["order"] == [PROJECT, "proj-alpha", "proj-beta"]), state["order"]
+        assert not state["moves"], "a drag in Edit order never nests a project"
+        # Done: the sub-project is back under its parent, in the new order.
+        app.page.click(".project-edit-order")
+        assert _wait(app, lambda: _tree(app) == [["Gamma", None], ["Alpha", None], ["Atlas", "proj-alpha"], ["Beta", None]]), _tree(app)
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_on_a_phone_the_same_choices_are_a_sheet(browser):
+    app, state = _app(browser, viewport={"width": 390, "height": 800})
+    try:
+        _open(app)
+        fire = """n => document.querySelector('""" + ROWS + """[data-name="' + n + '"]').dispatchEvent(
+          new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 60, clientY: 200}))"""
+        labels = lambda: app.eval("() => [...document.querySelectorAll('#mobile-sheet.show .sheet-item')].map(e => e.textContent.trim())")
+        app.eval(fire, "Atlas")
+        assert _wait(app, lambda: len(labels()) == 5), labels()
+        assert labels()[0] == "Move to top level" and labels()[2].startswith("Move into…")
+        app.page.locator("#mobile-sheet .sheet-item", has_text="Move into…").click()
+        assert _wait(app, lambda: labels()[1:] == ["Beta", "Gamma"] and "Back" in labels()[0]), labels()
+        app.page.locator("#mobile-sheet .sheet-item", has_text="Gamma").click()
+        assert _wait(app, lambda: state["moves"] == [{"encoded": "proj-atlas", "parent": PROJECT}]), state["moves"]
+        assert _wait(app, lambda: ["Atlas", PROJECT] in _tree(app)), _tree(app)
+        assert app.eval("() => !document.querySelector('#mobile-sheet.show')")
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_a_server_without_the_routes_is_offered_none_of_it(browser):
+    """The web server keeps the code it started with: a newer page on an older
+    server draws the plain list and offers only Rename and Delete."""
+    gone = lambda req: (404, {})
+    app = FakeApp(browser, fake_sessions(2), extra_routes={
+        "/api/project-parent": gone, "/api/sub-project": gone,
+        "/api/projects": lambda req: (200, [
+            {"encoded": "proj-alpha", "display": "C:/test/alpha", "custom_name": "Alpha", "session_count": 3},
+            {"encoded": PROJECT, "display": CWD, "custom_name": "Gamma", "session_count": 2}])})
+    try:
+        app.page.evaluate("() => openProjectOverlay()")
+        assert _wait(app, lambda: len(_tree(app)) == 2)
+        assert _wait(app, lambda: any("/api/project-parent" in r for r in app.requests))
+        app.page.wait_for_timeout(150)
+        assert app.eval("() => !document.querySelector('#project-list.sub-projects-on')")
+        assert [r[0] for r in _menu(app, "Alpha")] == ["Rename", "Delete"]
+        app.page.click('#project-card .project-header h2')
+        assert _drag(app, "Alpha", "Gamma") is None, "no drag starts"
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_move_to_project_shows_the_tree(browser):
+    """A session's Move to Project lists the destinations as the Projects
+    window does, so a session can go into a project or a sub-project."""
+    app, state = _app(browser)
+    try:
+        _open(app)
+        app.eval("() => closeProjectOverlay()")
+        cards = """() => [...document.querySelectorAll('#pm-overlay .mtp-card')].map(c => [
+          c.querySelector('.kanban-drill-chooser-title').firstChild.textContent,
+          c.closest('.mtp-kids') ? 'under' : 'top', c.classList.contains('mtp-here')])"""
+        # In a project with nothing under it: the others, each sub-project under its project.
+        app.eval("() => _mtpRenderPicker(document.getElementById('pm-overlay'), _allProjects, 'proj-beta')")
+        assert app.eval(cards) == [["Alpha", "top", False], ["Atlas", "under", False], ["Gamma", "top", False]]
+        # In a project that has sub-projects: it stays, marked and not a choice,
+        # so its sub-project keeps its place under it.
+        app.eval("() => _mtpRenderPicker(document.getElementById('pm-overlay'), _allProjects, 'proj-alpha')")
+        assert app.eval(cards) == [["Alpha", "top", True], ["Atlas", "under", False], ["Beta", "top", False], ["Gamma", "top", False]]
+        app.eval("() => { window.__moved = []; window._mtpDoMove = e => window.__moved.push(decodeURIComponent(e)); }")
+        app.page.click("#pm-overlay .mtp-card.mtp-here", force=True)
+        app.page.click("#pm-overlay .mtp-kids .mtp-card")
+        assert app.eval("() => window.__moved") == ["proj-atlas"]
+        indent = app.eval("""() => { const [t, k] = ['Alpha', 'Atlas'].map(n => [...document.querySelectorAll('#pm-overlay .mtp-card')]
+          .find(c => c.textContent.startsWith(n)).getBoundingClientRect().left); return k - t; }""")
+        assert indent > 30, indent
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+def _deep_app(browser, **kw):
+    """Alpha > Atlas > Gamma: three levels."""
+    app, state = _app(browser, **kw)
+    state["parents"][PROJECT] = "proj-atlas"
+    return app, state
+
+
+@pytest.mark.slow
+def test_a_second_level_nests_folds_and_has_its_own_menu(browser):
+    app, state = _deep_app(browser)
+    try:
+        _open(app)
+        assert _tree(app) == [["Alpha", None], ["Atlas", "proj-alpha"], ["Gamma", "proj-atlas"], ["Beta", None]]
+        left = lambda n: _box(app, _row(app, n).locator(".project-item-mark"), n)["x"]
+        assert left("Gamma") > left("Atlas") + 20 > left("Alpha") + 40
+        # Atlas folds on its own; Alpha folded carries all three levels' totals.
+        _row(app, "Atlas").locator(".project-fold").click()
+        assert _tree(app) == [["Alpha", None], ["Atlas", "proj-alpha"], ["Beta", None]]
+        assert _row(app, "Atlas").locator(".project-item-path").text_content().startswith("1 sub-project inside")
+        _row(app, "Atlas").locator(".project-fold").click()
+        _row(app, "Alpha").locator(".project-fold").click()
+        assert _row(app, "Alpha").locator(".project-item-path").text_content().startswith("2 sub-projects inside")
+        nums = app.eval("() => [...document.querySelectorAll('" + ROWS + "[data-name=\"Alpha\"] .ps-n')].map(e => e.textContent.trim())")
+        # Alpha 1 + Atlas 2 + Gamma 2 (the open project counts its own two sessions).
+        assert nums == ["5", "1", "3"], nums
+        _row(app, "Alpha").locator(".project-fold").click()
+
+        # The third level takes no sub-project of its own; it moves up or across.
+        assert [r[0] for r in _menu(app, "Gamma")] == ["Move to top level", "Move into…", "Rename", "Delete"]
+        app.page.click(".project-ctx-menu [data-action='into']")
+        # Every project that can take it, at any level, indented by level.
+        assert [r[0] for r in _menu_rows(app)] == ["Move into", "Alpha", "Beta"]
+        app.page.click('#project-card .project-header h2')
+        # The middle level: New sub-project is offered, and making one posts it.
+        assert [r[0] for r in _menu(app, "Atlas")][:3] == ["Move to top level", "New sub-project…", "Move into…"]
+        app.page.click(".project-ctx-menu [data-action='new-sub']")
+        app.page.wait_for_selector("text=New Sub-project", timeout=5000)
+        field = app.page.locator("input[placeholder='Sub-project name']")
+        field.fill("Drafts")
+        field.press("Enter")
+        assert _wait(app, lambda: state["made"] == [{"parent": "proj-atlas", "name": "Drafts"}]), state["made"]
+        assert _wait(app, lambda: ["Drafts", "proj-atlas"] in _tree(app)), _tree(app)
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_move_to_project_shows_every_level(browser):
+    app, state = _deep_app(browser)
+    try:
+        _open(app)
+        app.eval("() => closeProjectOverlay()")
+        app.eval("() => _mtpRenderPicker(document.getElementById('pm-overlay'), _allProjects, 'proj-beta')")
+        depth = """() => [...document.querySelectorAll('#pm-overlay .mtp-card')].map(c => {
+          let n = 0, k = c.parentElement; while (k && k.id !== 'pm-overlay') { if (k.classList.contains('mtp-kids')) n++; k = k.parentElement; }
+          return [c.querySelector('.kanban-drill-chooser-title').firstChild.textContent, n]; })"""
+        assert app.eval(depth) == [["Alpha", 0], ["Atlas", 1], ["Gamma", 2]]
+        app.eval("() => { window.__moved = []; window._mtpDoMove = e => window.__moved.push(decodeURIComponent(e)); }")
+        app.page.click("#pm-overlay .mtp-kids .mtp-kids .mtp-card")
+        assert app.eval("() => window.__moved") == [PROJECT]
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+def _touch(app):
+    """Real touch input (what an iPad sends): ``go(kind, x, y)`` with
+    touchStart / touchMove / touchEnd, through the browser's own input path."""
+    cdp = app.page.context.new_cdp_session(app.page)
+
+    def go(kind, x=0, y=0):
+        pts = [] if kind == "touchEnd" else [{"x": x, "y": y, "id": 1}]
+        cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": pts})
+    return go
+
+
+@pytest.mark.slow
+def test_on_an_ipad_a_hold_opens_the_menu_and_a_hold_then_move_nests(browser):
+    """A finger has no right-click: holding a project opens its menu, holding
+    then moving drags it into another project, and a quick swipe does neither."""
+    app, state = _app(browser, viewport={"width": 1024, "height": 1366}, context={"has_touch": True})
+    try:
+        _open(app)
+        # The list is drawn again when its counts arrive; hold a row that stays.
+        assert _wait(app, lambda: app.eval("() => !!document.querySelector('#project-list .ps-n, #project-list .ps-cols')") or True)
+        app.page.wait_for_timeout(300)
+        go = _touch(app)
+        menu = lambda: app.eval("() => !!document.querySelector('.project-ctx-menu')")
+
+        # A quick swipe: no menu, no move, no project opened.
+        b = _box(app, _row(app, "Beta"), "Beta")
+        x, y = b["x"] + 150, b["y"] + b["height"] / 2
+        go("touchStart", x, y)
+        go("touchMove", x, y + 40)
+        go("touchEnd")
+        app.page.wait_for_timeout(700)
+        assert not menu() and not state["moves"]
+
+        # Hold still, let go: the menu, and the project is not opened.
+        go("touchStart", x, y)
+        app.page.wait_for_timeout(600)
+        go("touchEnd")
+        assert _wait(app, menu), "no menu after a hold"
+        assert app.eval("() => window.__picked") is None
+        assert [r[0] for r in _menu_rows(app)][:2] == ["New sub-project…", "Move into…"]
+        app.page.keyboard.press("Escape")
+        app.eval("() => document.querySelectorAll('.project-ctx-menu').forEach(m => m.remove())")
+
+        # Hold, then move onto Gamma: Beta becomes Gamma's sub-project.
+        g = _box(app, _row(app, "Gamma"), "Gamma")
+        go("touchStart", x, y)
+        app.page.wait_for_timeout(600)
+        for i in range(1, 9):
+            go("touchMove", x, y + (g["y"] + g["height"] / 2 - y) * i / 8)
+        said = app.eval("() => { const g = document.querySelector('.project-nest-ghost em'); return g ? g.textContent : null; }")
+        assert said == "Sub-project of Gamma", said
+        go("touchEnd")
+        assert _wait(app, lambda: state["moves"] == [{"encoded": "proj-beta", "parent": PROJECT}]), state["moves"]
+        assert _wait(app, lambda: ["Beta", PROJECT] in _tree(app)), _tree(app)
+        assert not menu() and app.eval("() => window.__picked") is None
+        assert not app.eval("() => document.querySelector('.project-nest-ghost')")
+        assert not app.errors, app.errors
+    finally:
+        app.close()

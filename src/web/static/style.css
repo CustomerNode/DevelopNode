@@ -9635,6 +9635,16 @@ html[data-theme] #live-log .msg.user.vn-tap-msg .msg-body { background: none; bo
   transform: scale(0.98);
   opacity: 1;
 }
+/* Move to Project: sub-projects under their project, as in the Projects window. */
+.mtp-tree .mtp-path { font-size: 11px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mtp-tree .mtp-kids { position: relative; display: flex; flex-direction: column; gap: var(--sp-4); margin-left: 34px; padding-left: 14px; }
+.mtp-tree .mtp-kids::before { content: ''; position: absolute; left: 0; top: 4px; bottom: 26px; width: 1px; background: rgba(var(--bt), .18); }
+.mtp-tree .mtp-kids .kanban-drill-chooser-card { padding: 12px 16px; }
+.mtp-tree .mtp-kids .kanban-drill-chooser-icon { width: 28px; height: 28px; }
+.mtp-tree .mtp-kids .kanban-drill-chooser-title { font-size: var(--fs-lg, 14px); }
+.mtp-tree .mtp-card.mtp-here { cursor: default; opacity: .6; border-style: dashed; }
+.mtp-tree .mtp-card.mtp-here:hover { border-color: var(--border); background: none; transform: none; box-shadow: none; }
+.mtp-tree .mtp-here-tag { margin-left: 8px; font-size: 11px; font-weight: 500; color: var(--text-faint); }
 .kanban-drill-chooser-card.chosen .kanban-drill-chooser-title::after {
   content: ' \2026';
   color: var(--text-dim);
@@ -14237,6 +14247,40 @@ header #git-badge-push svg, header #git-badge-pull svg, header #git-badge-sync s
 #project-overlay .editing .project-item.lifting { z-index: 5; transition: none; background: var(--bg-modal) !important; box-shadow: 0 14px 34px -10px rgba(0,0,0,.55); }
 #project-overlay .editing .project-item.settling { transition: transform .16s ease-out; }
 #project-overlay .project-list.dragging, #project-overlay .project-list.dragging * { user-select: none; -webkit-user-select: none; cursor: grabbing !important; }
+/* Sub-projects (src/web/project_tree.py): drawn under their parent behind a
+   guide line, with a smaller tile, so the right-hand columns still line up. */
+#project-overlay .project-kids { position: relative; margin-left: 28px; padding-left: 10px; }
+#project-overlay .project-kids::before { content: ''; position: absolute; left: 0; top: 0; bottom: 22px; width: 1px; background: rgba(var(--bt), .16); }
+html #project-overlay .project-list .project-kids .project-item { padding-top: 8px; padding-bottom: 8px; }
+html #project-overlay .project-list .project-kids .project-item .project-item-mark { width: 24px; height: 24px; font-size: 11px; }
+/* A folded parent says how many sub-projects it holds, also where the folder line is hidden. */
+html #project-overlay .project-item .project-item-path.project-item-inside { display: block !important; font-size: 11.5px; margin-top: 2px; color: var(--text-faint); }
+/* Dragging a project onto another: the row stays, a label follows the pointer. */
+html.vn-project-nesting, html.vn-project-nesting * { user-select: none !important; -webkit-user-select: none !important; cursor: grabbing !important; }
+#project-overlay .project-list.nesting .project-item.nest-source { opacity: .4; }
+/* A finger's hold is the menu or the start of a drag (_wireProjectHold), so
+   iPad Safari's own text selection and callout must not take it. */
+#project-overlay .project-item[data-encoded] { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+html body #project-overlay .project-list .project-item.project-held { background: rgba(139,143,247,.14) !important; border-radius: 12px; transform: scale(.985); transition: transform .12s ease-out, background .12s; }
+html body #project-overlay .project-list.nesting .project-item.project-item.nest-target { background: rgba(139,143,247,.14) !important; border-radius: 12px !important; box-shadow: none !important;
+  outline: 1.5px solid var(--accent); outline-offset: -1.5px; }
+.project-nest-ghost { position: fixed; z-index: 2147483000; pointer-events: none; display: flex; align-items: center; gap: 10px; padding: 7px 14px 7px 8px;
+  border-radius: 12px; background: var(--bg-modal, #1c1c1f); border: 1px solid rgba(127,127,127,.3); box-shadow: 0 14px 34px -10px rgba(0,0,0,.55);
+  font: 500 13.5px var(--font-sans, system-ui); color: var(--text-primary); transform: translate(14px, -50%); white-space: nowrap; }
+.project-nest-ghost .project-item-mark { width: 26px; height: 26px; border-radius: 50%; font-size: 12px; }
+.project-nest-ghost em { font-style: normal; font-size: 12px; color: var(--accent); }
+.project-nest-ghost em:empty { display: none; }
+.project-nest-ghost.bad em { color: var(--text-faint); }
+.project-nest-top { position: fixed; z-index: 2147482999; box-sizing: border-box; display: flex; align-items: center; justify-content: center; padding: 0 11px; border: 1px dashed rgba(127,127,127,.5); border-radius: 10px;
+  font-size: 12.5px; color: var(--text-muted); background: var(--bg-modal, #1c1c1f); cursor: grabbing; }
+.project-nest-top.nest-target { border-color: var(--accent); border-style: solid; color: var(--text-heading); background: color-mix(in srgb, var(--accent) 16%, var(--bg-modal, #1c1c1f)); }
+/* The project menu: a choice that is switched off, with why, and the way back from its second page. */
+.project-ctx-menu .ws-ctx-item.project-ctx-off { opacity: .45; cursor: default; pointer-events: none; }
+.project-ctx-menu .project-ctx-note { margin-left: auto; padding-left: 14px; font-size: 11.5px; color: var(--text-faint); white-space: nowrap; }
+.project-ctx-menu .project-ctx-back svg { transform: scaleX(-1); }
+/* Move into lists every level, each sub-project indented under its project. */
+.project-ctx-menu .ws-ctx-item.project-ctx-d1 { padding-left: 30px; }
+.project-ctx-menu .ws-ctx-item.project-ctx-d2 { padding-left: 48px; }
 /* Compact panel (desktop): a window centred over a heavy blur that ends
    after its last project, a small accent count over a bold title, one project per line with its
    folder, the open one marked by an accent bar. The phone keeps its sheet

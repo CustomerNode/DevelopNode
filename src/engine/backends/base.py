@@ -143,6 +143,15 @@ class SessionOptions:
     # None lets the turn end.  Backends without a turn-end hook ignore it.
     append_system_prompt: Optional[str] = None
     turn_end_callback: Optional[Callable] = None
+    # End at the passing check -- set by SessionManager.  Runs after a shell
+    # command the agent ran returns::
+    #     async (tool_input: dict, tool_response: Any, tool_use_id: str,
+    #            cli_session_id: str, in_agent: bool) -> str | None
+    # A returned string ends the turn at that tool result, with no further
+    # reply; the string is what the agent is told happened when its next turn
+    # begins.  None leaves the turn alone.  Backends without an after-tool
+    # hook ignore it, and the turn ends at the stop as before.
+    check_end_callback: Optional[Callable] = None
     # Freeform (src/engine/freeform_rules.py): this session captured the switch ON
     # at launch.  The backend puts it in the CLI's environment so the
     # self-check and the settings-file hook, which run inside the CLI, agree.

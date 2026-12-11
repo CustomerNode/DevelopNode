@@ -2341,6 +2341,149 @@ paths:
                   error:
                     type: string
 
+  /api/project-parent:
+    post:
+      tags: [Projects]
+      summary: Move a project under another project, or back to the top level
+      operationId: setProjectParent
+      description: |
+        Saves a link that makes `encoded` a sub-project of `parent`; an empty
+        `parent` puts it back at the top level. No folder is moved: sessions
+        stay tied to the folder they started in. Sub-projects go at most two
+        levels below a project, and a project never goes into its own
+        sub-project.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [encoded]
+              properties:
+                encoded:
+                  type: string
+                  description: Encoded directory name of the project to move
+                parent:
+                  type: string
+                  description: Encoded directory name of the new parent, or "" for the top level
+            example:
+              encoded: "C-Users-dev-Documents-my-project-tools"
+              parent: "C-Users-dev-Documents-my-project"
+      responses:
+        "200":
+          description: Saved; the project list as `GET /api/projects` now returns it
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  projects:
+                    type: array
+                    items:
+                      type: object
+        "400":
+          description: "`encoded` is missing or `parent` is not a string"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  error:
+                    type: string
+        "409":
+          description: The move is refused (too deep, into itself, or a phoned project)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  error:
+                    type: string
+
+  /api/sub-project:
+    post:
+      tags: [Projects]
+      summary: Create a sub-project inside a project's folder
+      operationId: createSubProject
+      description: |
+        Makes `<parent folder>/subprojects/<name>` and lists it as a project.
+        Being inside the parent's folder is what makes it that project's
+        sub-project.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [parent, name]
+              properties:
+                parent:
+                  type: string
+                  description: Encoded directory name of the parent project
+                name:
+                  type: string
+                  description: Name of the new sub-project
+            example:
+              parent: "C-Users-dev-Documents-my-project"
+              name: "tools"
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  encoded:
+                    type: string
+                  path:
+                    type: string
+                  projects:
+                    type: array
+                    items:
+                      type: object
+        "400":
+          description: No name was given
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  error:
+                    type: string
+        "404":
+          description: The parent project is not listed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  error:
+                    type: string
+        "409":
+          description: Too deep, the parent's folder is missing, or the name is taken
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  error:
+                    type: string
+
   /api/project-status:
     get:
       tags: [Projects]

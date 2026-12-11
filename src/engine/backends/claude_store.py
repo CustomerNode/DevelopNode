@@ -1139,6 +1139,7 @@ class ClaudeJsonlStore(ChatStore):
             is_system_content, system_content_label, CLI_SYSTEM_MARKERS,
             sent_back_entry, automated_source,
         )
+        from shared.card_refs import closing_text
         rows = []
         for raw in data.splitlines():
             if not raw.strip():
@@ -1200,6 +1201,11 @@ class ClaudeJsonlStore(ChatStore):
                             _row(kind="tool_result", text=rt[:20000],
                                  tool_use_id=block.get("tool_use_id", "") or "",
                                  is_error=bool(block.get("is_error")))
+                            # A turn that ended at its summary's passing check:
+                            # the stored summary is its final message.
+                            closing = closing_text(block.get("tool_use_id"), rt)
+                            if closing and not obj.get("isSidechain"):
+                                _row(kind="asst", text=closing)
             else:
                 if isinstance(content, str):
                     if content.strip():

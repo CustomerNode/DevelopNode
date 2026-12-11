@@ -119,8 +119,62 @@ def api_projects():
     for r in results:
         if r["encoded"].startswith(pre):
             r["phoned"] = True
-    # By name, or in the order the person dragged them (src/web/project_order.py).
-    return jsonify(sort_projects(results))
+    # By name, or in the order the person dragged them (src/web/project_order.py);
+    # each sub-project right after its parent (src/web/project_tree.py).
+    from ..project_tree import apply as with_sub_projects
+    return jsonify(with_sub_projects(sort_projects(results)))
+
+
+def _listed_projects():
+    """The rows ``/api/projects`` returns now."""
+    return api_projects().get_json() or []
+
+
+@bp.route("/api/project-parent", methods=["POST"])
+def api_project_parent():
+    """Move a project under another, or back to the top level:
+    ``{"encoded": <project>, "parent": <project> | ""}`` (src/web/project_tree.py).
+    Saves a link; no folder is moved."""
+    from .. import project_tree
+    data = request.get_json(silent=True) or {}
+    child, parent = data.get("encoded"), data.get("parent", "")
+    if not isinstance(child, str) or not child.strip() or not isinstance(parent, str):
+        return jsonify({"ok": False, "error": "Missing project"}), 400
+    why = project_tree.set_parent(_listed_projects(), child.strip(), parent.strip())
+    if why:
+        return jsonify({"ok": False, "error": why}), 409
+    return jsonify({"ok": True, "projects": _listed_projects()})
+
+
+@bp.route("/api/sub-project", methods=["POST"])
+def api_sub_project():
+    """Create a sub-project: ``{"parent": <project>, "name": <name>}`` makes
+    ``<parent folder>/subprojects/<name>`` and lists it.  Being inside the
+    parent's folder is what makes it that project's sub-project."""
+    from .. import project_tree
+    data = request.get_json(silent=True) or {}
+    parent = data.get("parent") if isinstance(data.get("parent"), str) else ""
+    name = project_tree.clean_name(data.get("name") if isinstance(data.get("name"), str) else "")
+    listed = _listed_projects()
+    rows = {r["encoded"]: r for r in listed}
+    row = rows.get(parent.strip())
+    if not row:
+        return jsonify({"ok": False, "error": "Project not found"}), 404
+    if not name:
+        return jsonify({"ok": False, "error": "Give the sub-project a name"}), 400
+    tree = {r["encoded"]: r["parent"] for r in listed if r.get("parent")}
+    if row.get("phoned") or project_tree.depth(tree, row["encoded"]) >= project_tree.MAX_DEPTH:
+        return jsonify({"ok": False, "error": "Sub-projects go two levels deep"}), 409
+    base = Path(row["display"])
+    if not base.is_dir():
+        return jsonify({"ok": False, "error": "The project's folder is missing"}), 409
+    path = base / project_tree.SUBPROJECTS_DIR / name
+    encoded = _encode_cwd(str(path))
+    if path.exists() or (_CLAUDE_PROJECTS / encoded).is_dir():
+        return jsonify({"ok": False, "error": "A sub-project with that name already exists"}), 409
+    path.mkdir(parents=True)
+    (_CLAUDE_PROJECTS / encoded).mkdir(parents=True, exist_ok=True)
+    return jsonify({"ok": True, "encoded": encoded, "path": str(path), "projects": _listed_projects()})
 
 
 @bp.route("/api/project-order", methods=["POST"])
@@ -234,6 +288,8 @@ def api_delete_project():
     names = _load_project_names()
     names.pop(encoded, None)
     _save_project_names(names)
+    from ..project_tree import forget
+    forget(encoded)
     return jsonify({"ok": True})
 
 

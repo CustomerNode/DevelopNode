@@ -541,6 +541,11 @@ os.environ["VIBENODE_HANDOFF_SELF_CHECK"] = "0"
 # the suite's made-up cards are not records.  tests/test_quality_checks.py
 # turns it on with its own file.
 os.environ["VIBENODE_QUALITY_WATCH"] = "0"
+# Keeping idle conversations in memory and ending a turn at the passing check
+# follow this machine's preferences; the suite's made-up sessions must not.
+# tests/test_keep_warm.py and tests/test_end_at_check.py turn each on per test.
+os.environ["VIBENODE_KEEP_WARM"] = "0"
+os.environ["VIBENODE_END_AT_CHECK"] = "0"
 # The stop's Publish scan of what a turn changed reads this repository's real
 # working tree; the suite's made-up turns must not.  tests/test_turn_scan.py
 # turns it on against its own repository.
@@ -688,6 +693,22 @@ def _isolate_engine_data_dir(tmp_path_factory, monkeypatch):
     try:
         from shared import session_names as _sn
         monkeypatch.setattr(_sn, "ENGINE_ALIASES_PATH", box / "session_aliases.json")
+    except Exception:
+        pass
+    # The keep-in-memory job's record and the launch settings it keeps
+    # (src/engine/keep_warm.py).
+    try:
+        from engine import keep_warm as _kw
+        monkeypatch.setattr(_kw, "STATE_PATH", box / "keep_warm.json")
+        monkeypatch.setattr(_kw, "LOG_PATH", box / "keep_warm.jsonl")
+        monkeypatch.setattr(_kw, "LAUNCH_DIR", box / "keep_warm_launch")
+    except Exception:
+        pass
+    # The record of sessions changing project (src/shared/project_moves.py):
+    # move and resume tests would otherwise write test lines into the real log.
+    try:
+        from shared import project_moves as _pmv
+        monkeypatch.setattr(_pmv, "_LOG", box / "project_moves.jsonl")
     except Exception:
         pass
     # Session Host records, spill files and logs (src/engine/session_host_protocol.py).

@@ -22,11 +22,12 @@ from engine import health_monitor as hm
 
 REPO = Path(__file__).resolve().parents[1]
 WATCHDOG_FILES = ("__init__.py", "health_monitor.py", "orphaned_workers.py",
-                  "silent_wait.py", "limit_watch.py", "eta_watch.py", "engine_code.py")
+                  "silent_wait.py", "limit_watch.py", "eta_watch.py", "keep_warm.py",
+                  "engine_code.py")
 # The watchdog reads the backend's disk layout (claude_layout.py, SDK-free).
 # Importing it runs src/engine/backends/__init__.py, which imports these.
 WATCHDOG_BACKEND_FILES = ("__init__.py", "base.py", "messages.py", "chat_store.py",
-                          "claude_layout.py")
+                          "claude_layout.py", "claude_touch.py")
 
 
 class _FakeSM:
@@ -134,9 +135,10 @@ _DRIVER = textwrap.dedent(r'''
     sys.path.insert(0, os.getcwd())
     # The copies keep the repo's mtimes; a file edited moments ago would
     # (correctly) be "still being edited".  Start from settled files.
-    for name in os.listdir("engine"):
-        t = time.time() - 3600
-        os.utime(os.path.join("engine", name), (t, t))
+    for folder in ("engine", os.path.join("engine", "backends")):
+        for name in os.listdir(folder):
+            t = time.time() - 3600
+            os.utime(os.path.join(folder, name), (t, t))
     from engine import health_monitor as hm
     from engine import silent_wait
 

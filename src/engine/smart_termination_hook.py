@@ -65,6 +65,9 @@ def _ours(data: dict) -> bool:
     """A VibeNode session that talks to a person (engine-run or not)."""
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "") != "sdk-py":
         return False
+    # A keep-alive read (src/engine/keep_warm.py) is a fork nobody talks to.
+    if os.environ.get("VIBENODE_KEEP_ALIVE_READ") == "1":
+        return False
     # normcase + normpath: on Windows a folder can arrive with either slash.
     raw = str(data.get("cwd") or "")
     cwd = os.path.normcase(os.path.normpath(raw)) if raw else ""

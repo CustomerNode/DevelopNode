@@ -1,5 +1,6 @@
 """Session health monitor: stall auto-restart, sleep/wake healing, keep-awake,
-stranded-worker recovery, silent-wait backstop, usage-limit resume backstop.
+stranded-worker recovery, silent-wait backstop, usage-limit resume backstop,
+keeping idle conversations in the model's memory.
 
 This module runs ONE background daemon thread inside the session daemon
 process (started from ``SessionManager.start()``).  Every tick it does
@@ -72,6 +73,15 @@ six independent jobs, all read-mostly and O(number of sessions):
    the user stopped, slept or deleted are never touched: they are neither
    live-IDLE nor in the restart memory.
 
+8. **Keeping idle conversations in memory.**  The model service keeps a
+   conversation it has read for an hour; after that, the session's next
+   message pays to have all of it written again.  An awake, idle session with
+   a large conversation is read by a short separate process shortly before
+   the hour is up, as a fork that is never saved, so nothing is added to the
+   conversation (``src/engine/keep_warm.py``).  Off unless the preference is
+   on; it stops per session, and switches itself off, when a read does not
+   come from memory.
+
 Tuning knobs (environment variables, read once at import):
     VIBENODE_STALL_MINUTES        minutes of zero output before a WORKING
                                   session counts as stalled (default 10)
@@ -88,6 +98,8 @@ Tuning knobs (environment variables, read once at import):
                                   acts when nothing is running (default
                                   10, minimum 2)
     VIBENODE_LIMIT_BACKSTOP       set to "0" to disable job 6 (default on)
+    VIBENODE_KEEP_WARM            "1" or "0" forces job 8 on or off, whatever
+                                  the preference says
 
 Design constraints honored here:
 - No changes to any PERF-CRITICAL path.  The monitor only READS session
@@ -112,6 +124,7 @@ from pathlib import Path
 # Via claude_layout, not base: see its ImportError fallback (hot reload).
 from engine.backends.claude_layout import ClaudeTranscriptLayout, TranscriptLayout
 from engine import eta_watch
+from engine import keep_warm
 from engine.limit_watch import due_at as limit_due_at
 from engine.limit_watch import stopped_on_error
 from engine.orphaned_workers import ScanCache, build_nudge, find_orphaned_workers
@@ -207,6 +220,8 @@ HOT_RELOAD_MODULES = (
     "engine.silent_wait",
     "engine.limit_watch",
     "engine.eta_watch",
+    "engine.backends.claude_touch",
+    "engine.keep_warm",
     "engine.health_monitor",
 )
 # New code is taken only once its files have been unchanged this long, so a
@@ -335,6 +350,11 @@ class HealthMonitor:
         self._limit_attempts: dict[str, tuple] = {}
         # transcript path -> ((size, mtime_ns), stopped_on_error result)
         self._limit_stop_cache: dict = {}
+        # ── Job 8 bookkeeping (keeping idle conversations in memory) ──
+        # Built on first use; its record is on disk, so a hot-reloaded
+        # monitor builds its own from the new code.
+        self._keeper = None
+        self._keep_swept_at = 0.0
         # ── Hot reload bookkeeping ──
         # The watchdog files' mtimes as of the code this instance runs.
         self._code_mtimes: dict = watchdog_code_mtimes()
@@ -347,7 +367,7 @@ class HealthMonitor:
     # ``_orphan_nudged`` ARE carried, so nothing is nudged twice).
     _NOT_ADOPTED = frozenset({
         "_sm", "_stop_event", "_thread", "_orphan_caches", "_limit_stop_cache",
-        "_code_mtimes", "_reload_failed_for",
+        "_code_mtimes", "_reload_failed_for", "_keeper",
     })
 
     def _adopt_state(self, old) -> None:
@@ -590,6 +610,13 @@ class HealthMonitor:
             self._limit_backstop(now, sessions)
         except Exception:
             logger.exception("Usage-limit resume backstop failed")
+
+        # Job 8 is last and isolated: it is the newest job, and nothing above
+        # may depend on it.
+        try:
+            self._keep_idle_warm(now, sessions)
+        except Exception:
+            logger.exception("Keeping idle conversations in memory failed")
 
         if KEEP_AWAKE and any_working:
             self._pulse_keep_awake()
@@ -1119,6 +1146,64 @@ class HealthMonitor:
         if not result.get("ok"):
             logger.error("Limit backstop could not resume %s: %s",
                          sid, result.get("error"))
+
+    # ── Job 8: keeping idle conversations in memory ───────────────────
+
+    def _keep_idle_warm(self, now: float, sessions: list) -> None:
+        """Hand each live session to the keeper (``src/engine/keep_warm.py``),
+        which decides whether a read is due and runs it on its own thread."""
+        if not keep_warm.enabled():
+            return
+        keeper = self._keeper
+        if keeper is None:
+            from engine.backends import claude_touch as reads
+            keeper = self._keeper = keep_warm.Keeper(
+                last_call=reads.last_call, first_call_after=reads.first_call_after,
+                touch=reads.touch)
+        if keeper.off:
+            return
+        sm = self._sm
+        clean = getattr(sm, "_cli_model_id", None)
+        efforts = getattr(sm, "VALID_EFFORTS", ()) or ()
+        for info in sessions:
+            sid = info.session_id
+            try:
+                idle = getattr(info.state, "value", str(info.state)) == "idle"
+                if not idle and not keeper.watching(sid):
+                    continue
+                if getattr(info, "session_type", "") in ("planner", "title"):
+                    continue
+                path = self._transcript_path(info)
+                if path is None:
+                    continue
+                model = getattr(info, "model", "") or ""
+                if callable(clean):
+                    model = clean(model) or ""
+                effort = getattr(info, "effort", "") or ""
+                keeper.consider(
+                    sid, idle=idle, path=path, model=model if isinstance(model, str) else "",
+                    effort=effort if effort in efforts else None,
+                    fields=lambda info=info: self._launch_fields(info))
+            except Exception:
+                logger.exception("Keeping %s in memory failed", sid)
+        if now - self._keep_swept_at > 3600:
+            self._keep_swept_at = now
+            live = {info.session_id for info in sessions}
+            keeper.forget(live)
+            keep_warm.sweep_launch(live, now)
+
+    def _launch_fields(self, info):
+        """The settings the session's own process was launched with, or None
+        when they are not known (then it is not read).  A client this engine
+        launched carries them.  A client that attached to a process an earlier
+        engine launched does not: those were kept on disk at launch."""
+        client = getattr(info, "client", None)
+        if client is not None and getattr(client, "_attach_record", None) is None:
+            from engine.backends import claude_touch as reads
+            fields = reads.fields_of(getattr(client, "options", None))
+            if fields:
+                return fields
+        return keep_warm.load_launch(info.session_id)
 
     def _layout(self):
         """The backend's on-disk layout, or Claude's when the SessionManager

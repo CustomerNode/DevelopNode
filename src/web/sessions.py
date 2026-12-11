@@ -86,6 +86,20 @@ def _card_of(content) -> dict | None:
     return last_card(content)
 
 
+def _closing_of(blocks: list) -> str | None:
+    """The pointer to the stored summary when one of these tool results
+    closed its turn, else None.  One substring test for an ordinary result."""
+    try:
+        from shared.card_refs import closing_of_block
+    except Exception:
+        return None
+    for b in blocks:
+        closing = closing_of_block(b)
+        if closing:
+            return closing
+    return None
+
+
 def _next_step_of(card: dict | None) -> dict | None:
     """``{"verb", "line"}`` from the final assistant message's handoff card."""
     from shared.handoff_status import next_step_of_card
@@ -182,6 +196,13 @@ def _scan_line(s: dict, raw: bytes) -> None:
                     isinstance(b, dict) and b.get("type") == "text" for b in _c))
             if _has_text:
                 s["last_asst_content"] = _c if t == "assistant" else None
+            elif t == "user" and isinstance(_c, list):
+                # A turn that ended at its summary's passing check has no
+                # final message: the stored summary stands in for it
+                # (shared/card_refs.py closing_text).
+                _closing = _closing_of(_c)
+                if _closing:
+                    s["last_asst_content"] = _closing
         ts_str = obj.get("timestamp", "")
         if ts_str:
             try:

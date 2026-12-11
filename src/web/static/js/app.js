@@ -595,7 +595,8 @@ function _renderProjectOverlay(fromStatus) {
     if (fromStatus === true) return;
     list.classList.remove('project-picked');
   }
-  if (fromStatus !== true) _refreshProjectStatus();
+  if (fromStatus !== true) { _refreshProjectStatus(); _probeSubProjects(); }
+  list.classList.toggle('sub-projects-on', _subProjectsReady);
   const saved = localStorage.getItem('activeProject');
 
   if (!_allProjects || _allProjects.length === 0) {
@@ -700,18 +701,46 @@ function _renderProjectOverlay(fromStatus) {
   // which project from All projects (New Session, Workflow, Subsessions)
   // offers only the projects that view covers.
   const _rows = (_asking && _apHas && VNAllProjects.on()) ? _apShown : _allProjects;
-  list.innerHTML = _sortLine + _head + _allRow + _rows.map(p => {
+  // Sub-projects (src/web/project_tree.py): a row whose parent is on screen is
+  // drawn under it, behind a guide line.  A parent folds; folded, its row
+  // carries the whole family's counts.  Edit order shows the top level only,
+  // because the saved order is the top level's.
+  const _onScreen = new Set(_rows.map(p => p.encoded));
+  const _kidsOf = new Map();
+  _rows.forEach(p => {
+    if (!p.parent || !_onScreen.has(p.parent)) return;
+    if (!_kidsOf.has(p.parent)) _kidsOf.set(p.parent, []);
+    _kidsOf.get(p.parent).push(p);
+  });
+  const _folds = _projectFolds();
+  // Everything under a project on screen, at every level.
+  const _below = enc => (_kidsOf.get(enc) || []).reduce((a, k) => a.concat([k], _below(k.encoded)), []);
+  const _rowHtml = p => {
     const shortName = _projectShortName(p);
     const isActive = !_inAll && !_asking && p.encoded === saved;
+    const kids = _below(p.encoded);
+    const shut = kids.length > 0 && (_projEditing || _folds.has(p.encoded));
+    const fam = shut ? [p].concat(kids) : [p];
+    // Folded: one total for the family, and which sub-project is open, if any.
+    let counts = _pc[p.encoded];
+    if (shut) {
+      counts = null;
+      fam.forEach(q => { const c = _pc[q.encoded]; if (c) { counts = counts || {}; _PS_GROUPS.forEach(g => { counts[g] = (counts[g] || 0) + (c[g] || 0); }); } });
+    }
+    const total = fam.reduce((n, q) => n + (q.session_count || 0), 0);
+    const openKid = shut && !_inAll && !_asking ? kids.find(q => q.encoded === saved) : null;
+    const inside = `${kids.length} ${kids.length === 1 ? 'sub-project' : 'sub-projects'} inside` + (openKid ? ` · ${_projectShortName(openKid)} open` : '');
+    const fold = (kids.length && !_projEditing)
+      ? `<button type="button" class="ap-fold project-fold${shut ? '' : ' open'}" aria-expanded="${!shut}" title="${shut ? 'Show' : 'Hide'} its sub-projects"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>` : '';
     return `
-    <div class="project-item${isActive ? ' active' : ''}" data-encoded="${escHtml(p.encoded)}" data-name="${escHtml(shortName)}" title="${escHtml(p.display)}">
+    <div class="project-item${isActive ? ' active' : ''}" data-encoded="${escHtml(p.encoded)}" data-name="${escHtml(shortName)}"${_kidsOf.has(p.encoded) ? ` data-kids="${_kidsOf.get(p.encoded).length}"` : ''} title="${escHtml(p.display)}">
       <span class="project-item-mark${p.phoned ? ' project-item-phoned' : ''}" style="--h:${_projectHue(shortName)}" aria-hidden="true">${p.phoned ? _PHONED_PROJECT_SVG : escHtml((shortName || '?').trim().charAt(0).toUpperCase())}</span>
       <div class="project-item-info">
-        <div class="project-item-name"><span>${escHtml(shortName)}</span>${isActive ? _check : ''}</div>
-        <div class="project-item-path">${escHtml(_projectShortPath(p.display))}</div>
+        <div class="project-item-name"><span>${escHtml(shortName)}</span>${fold}${isActive ? _check : ''}</div>
+        <div class="project-item-path${shut ? ' project-item-inside' : ''}">${escHtml(shut ? inside : _projectShortPath(p.display))}</div>
       </div>
       <div class="project-item-right">
-      ${_cols ? _colsHtml(_pc[p.encoded]) : `<span class="project-item-count" title="${_sessions(p.session_count)}">${p.session_count}</span>`}
+      ${_cols ? _colsHtml(counts) : `<span class="project-item-count" title="${_sessions(total)}">${total}</span>`}
       <div class="project-item-actions">
         <button class="project-act-btn project-rename-btn" title="Rename">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
@@ -723,18 +752,37 @@ function _renderProjectOverlay(fromStatus) {
       </div>
       ${_canReorder ? `<button type="button" class="project-grip" aria-label="Drag to reorder ${escHtml(shortName)}" title="Drag to reorder">${_PROJECT_GRIP_SVG}</button>` : ''}
     </div>`;
-  }).join('') + _addRow;
+  };
+  // A project, then (unless folded) its sub-projects indented under it, each
+  // drawn the same way, so every level nests one indent further.
+  const _family = p => {
+    const kids = _kidsOf.get(p.encoded) || [];
+    const open = kids.length && !_projEditing && !_folds.has(p.encoded);
+    return _rowHtml(p) + (open ? `<div class="project-kids" data-kids-of="${escHtml(p.encoded)}">${kids.map(_family).join('')}</div>` : '');
+  };
+  list.innerHTML = _sortLine + _head + _allRow + _rows.filter(p => !(p.parent && _onScreen.has(p.parent))).map(_family).join('') + _addRow;
 
   const _reset = list.querySelector('.project-sort-reset');
   if (_reset) _reset.onclick = e => { e.stopPropagation(); _saveProjectOrder([]); };
   if (_projEditing) _wireProjectReorder(list);
+  else if (!_asking && _subProjectsReady) _wireProjectNest(list);
+  list.querySelectorAll('.project-fold').forEach(b => {
+    b.onclick = e => {
+      e.stopPropagation();
+      const enc = b.closest('.project-item').dataset.encoded;
+      const folds = _projectFolds();
+      if (folds.has(enc)) folds.delete(enc); else folds.add(enc);
+      _saveProjectFolds(folds);
+      _renderProjectOverlay(true);
+    };
+  });
 
   // Event delegation for project items
   const _allItem = list.querySelector('.project-item-all');
   if (_allItem) _allItem.onclick = () => selectProjectFromOverlay(VNAllProjects.ALL);
   // The arrow beside All projects folds open its projects, each with its own
   // counts and a tick that puts it in or out of the row's total.
-  const _fold = list.querySelector('.ap-fold');
+  const _fold = list.querySelector('.project-item-all .ap-fold');
   if (_fold) _fold.onclick = e => {
     e.stopPropagation();
     _apChooseOpen = !_apChooseOpen;
@@ -770,6 +818,70 @@ function _renderProjectOverlay(fromStatus) {
     // list hides rename and delete.
     if (!_asking) item.oncontextmenu = e => _projectContextMenu(e, enc, name);
   });
+  if (!_asking && !_projEditing) _wireProjectHold(list);
+}
+
+// A finger has no right-click and iPad Safari sends none on a hold, so on a
+// touch screen a hold is the gesture: hold still and let go for the menu, or
+// hold and then move to drag the project into another one (as on the iPad
+// home screen).  A quick swipe still scrolls the list.
+const _PROJECT_HOLD_MS = 450;
+function _wireProjectHold(list) {
+  const SEL = '.project-item[data-encoded]:not(.project-item-all):not(.project-item-add)';
+  list.querySelectorAll(SEL).forEach(row => {
+    row.addEventListener('touchstart', e => {
+      if (e.touches.length !== 1 || e.target.closest('button, input, label')) return;
+      const t0 = e.touches[0];
+      const x0 = t0.clientX, y0 = t0.clientY;
+      let held = false, drag = null, timer = 0, x = x0, y = y0;
+      const enc = row.dataset.encoded, name = row.dataset.name;
+      const end = () => {
+        clearTimeout(timer);
+        row.classList.remove('project-held');
+        row.removeEventListener('touchmove', mv);
+        row.removeEventListener('touchend', up);
+        row.removeEventListener('touchcancel', cn);
+      };
+      const mv = ev => {
+        const p = ev.touches[0];
+        x = p.clientX; y = p.clientY;
+        if (!held) {
+          // Moving before the hold is a scroll: let the list have it.
+          if (Math.hypot(x - x0, y - y0) > 10) end();
+          return;
+        }
+        ev.preventDefault();
+        if (!drag && Math.hypot(x - x0, y - y0) > 8 && row._nestDrag) {
+          row.classList.remove('project-held');
+          drag = row._nestDrag();
+        }
+        if (drag) drag.move(x, y);
+      };
+      const up = ev => {
+        end();
+        if (!held) return;
+        ev.preventDefault();   // no click: it would open the project
+        if (drag) drag.done(false);
+        else _projectContextMenu({ clientX: x0, clientY: y0, preventDefault() {}, stopPropagation() {} }, enc, name);
+      };
+      const cn = () => {
+        // iOS cancels a touch when it starts a gesture of its own; a drag
+        // already under way ends where it is, a bare hold still opens the menu.
+        end();
+        if (!held) return;
+        if (drag) drag.done(true);
+        else _projectContextMenu({ clientX: x0, clientY: y0, preventDefault() {}, stopPropagation() {} }, enc, name);
+      };
+      row.addEventListener('touchmove', mv, { passive: false });
+      row.addEventListener('touchend', up);
+      row.addEventListener('touchcancel', cn);
+      timer = setTimeout(() => {
+        held = true;
+        row.classList.add('project-held');
+        try { if (navigator.vibrate) navigator.vibrate(12); } catch (e2) {}
+      }, _PROJECT_HOLD_MS);
+    }, { passive: true });
+  });
 }
 
 // ── Edit order: drag projects into your own order ──
@@ -785,7 +897,12 @@ async function _saveProjectOrder(order) {
   const before = _allProjects.slice();
   if (order.length) {
     const rank = new Map(order.map((e, i) => [e, i]));
-    _allProjects = _allProjects.slice().sort((a, b) => rank.get(a.encoded) - rank.get(b.encoded))
+    // The order names the top level; a sub-project stays right after its parent.
+    const byId = new Map(_allProjects.map(p => [p.encoded, p]));
+    const top = p => { let q = p, n = 0; while (q.parent && byId.has(q.parent) && n++ < 8) q = byId.get(q.parent); return q; };
+    const at = p => rank.has(top(p).encoded) ? rank.get(top(p).encoded) : order.length;
+    // A stable sort keeps each family in the order the server gave it.
+    _allProjects = _allProjects.slice().sort((a, b) => at(a) - at(b))
       .map(p => Object.assign({}, p, { ordered: true }));
     _renderProjectOverlay(true);
   }
@@ -909,25 +1026,291 @@ function _wireProjectReorder(list) {
   });
 }
 
-// Right-click menu on a project row: Rename and Delete, drawn with the session
-// right-click menu's classes so the two menus look the same.
+// ── Sub-projects: fold, move, create (src/web/project_tree.py) ──
+// Which parents are folded is kept per device: it is how this screen is read,
+// not something the project is.
+const _PROJECT_FOLDS = 'vnProjectFolds';
+function _projectFolds() {
+  try {
+    const a = JSON.parse(localStorage.getItem(_PROJECT_FOLDS) || '[]');
+    return new Set(Array.isArray(a) ? a : []);
+  } catch (e) { return new Set(); }
+}
+function _saveProjectFolds(folds) {
+  try {
+    if (folds.size) localStorage.setItem(_PROJECT_FOLDS, JSON.stringify([...folds]));
+    else localStorage.removeItem(_PROJECT_FOLDS);
+  } catch (e) { /* full or private */ }
+}
+// The web server keeps the code it started with, so a page can be newer than
+// its server.  Making and moving sub-projects is offered only once the server
+// answers for them: a route it knows refuses a GET (405), one it lacks is a 404.
+let _subProjectsReady = false;
+function _probeSubProjects() {
+  if (_subProjectsReady) return;
+  fetch('/api/project-parent', { cache: 'no-store' }).then(r => {
+    if (r.status === 404) return;
+    _subProjectsReady = true;
+    const overlay = document.getElementById('project-overlay');
+    if (overlay && overlay.classList.contains('show')) _renderProjectOverlay(true);
+  }).catch(() => {});
+}
+function _unfoldProject(encoded) {
+  const folds = _projectFolds();
+  if (folds.delete(encoded)) _saveProjectFolds(folds);
+}
+
+// Two levels may sit under a top-level project: a project, its sub-projects
+// and theirs (MAX_DEPTH in src/web/project_tree.py).
+const _PROJECT_MAX_DEPTH = 2;
+/** Levels above, levels below and everything under a project, read from
+ *  the ``parent`` each row of the project list carries. */
+function _projectDepth(encoded) {
+  const by = new Map((_allProjects || []).map(p => [p.encoded, p]));
+  let n = 0, q = by.get(encoded);
+  while (q && q.parent && by.has(q.parent) && n < 8) { q = by.get(q.parent); n++; }
+  return n;
+}
+function _projectsUnder(encoded) {
+  const kids = (_allProjects || []).filter(p => p.parent === encoded);
+  return kids.reduce((a, k) => a.concat([k], _projectsUnder(k.encoded)), []);
+}
+function _projectHeight(encoded) {
+  const kids = (_allProjects || []).filter(p => p.parent === encoded);
+  return kids.length ? 1 + Math.max(...kids.map(k => _projectHeight(k.encoded))) : 0;
+}
+
+/** Why ``child`` cannot go under ``parent`` ('' when it can).  The server
+ *  holds the same rules; these words are for the drag label and the menu. */
+function _projectNestRefusal(child, parent) {
+  if (!child || !parent || child.encoded === parent.encoded || child.phoned || parent.phoned) return ' ';
+  if (parent.encoded === child.parent) return 'Already in ' + _projectShortName(parent);
+  if (_projectsUnder(child.encoded).some(p => p.encoded === parent.encoded)) return 'Cannot go into its own sub-project';
+  if (_projectDepth(parent.encoded) >= _PROJECT_MAX_DEPTH) return 'Sub-projects go two levels deep';
+  if (_projectDepth(parent.encoded) + 1 + _projectHeight(child.encoded) > _PROJECT_MAX_DEPTH) return 'Too deep with its sub-projects';
+  return '';
+}
+
+/** Move a project under ``parent`` ('' = the top level) and redraw from the
+ *  server's list, so the screen never shows a move the server did not keep. */
+async function _setProjectParent(encoded, parent) {
+  try {
+    const res = await fetch('/api/project-parent', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ encoded, parent }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || "Couldn't move the project. Try again.");
+    if (Array.isArray(data.projects)) _allProjects = data.projects;
+    const into = parent && _allProjects.find(p => p.encoded === parent);
+    if (into) _unfoldProject(parent);
+    if (typeof showToast === 'function') showToast(into ? 'Moved into ' + _projectShortName(into) : 'Moved to the top level');
+  } catch (e) {
+    if (typeof showToast === 'function') showToast(e.message || "Couldn't move the project. Try again.", true);
+  }
+  _renderProjectOverlay(true);
+}
+
+async function newSubProjectOverlay(encoded, parentName) {
+  // Close the project overlay first so the prompt dialog has a clean backdrop
+  closeProjectOverlay();
+  const name = await showPrompt('New Sub-project', '<p>Name a sub-project of <strong>' + escHtml(parentName)
+    + '</strong>. It gets its own folder inside that project.</p>', { placeholder: 'Sub-project name', confirmText: 'Create' });
+  if (name === null || !String(name).trim()) return;
+  try {
+    const res = await fetch('/api/sub-project', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ parent: encoded, name }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || "Couldn't create the sub-project. Try again.");
+    if (Array.isArray(data.projects)) _allProjects = data.projects;
+    _unfoldProject(encoded);
+    showToast('Created "' + String(name).trim() + '"');
+    openProjectOverlay();
+  } catch (e) {
+    showToast(e.message || "Couldn't create the sub-project. Try again.", true);
+  }
+}
+
+// Drag a project onto another to make it its sub-project (a mouse drags at
+// once; a finger holds first, see _wireProjectHold, so a swipe still scrolls the list).  The row
+// stays put; a label follows the pointer and says what letting go will do.
+// A sub-project being dragged also gets a strip over the top of the list that
+// takes it back to the top level.
+function _wireProjectNest(list) {
+  const SEL = '.project-item[data-encoded]:not(.project-item-all):not(.project-item-add)';
+  const byId = new Map(_allProjects.map(p => [p.encoded, p]));
+  if (_allProjects.filter(p => !p.phoned).length < 2) return;
+  list.querySelectorAll(SEL).forEach(row => {
+    const me = byId.get(row.dataset.encoded);
+    if (!me || me.phoned) return;
+    // The drag itself, shared by the mouse (below) and a finger's hold-then-move
+    // (_wireProjectHold): start it, follow the pointer, let go or cancel.
+    row._nestDrag = () => {
+      let st = null;
+      const clear = () => {
+        list.querySelectorAll('.nest-target').forEach(el => el.classList.remove('nest-target'));
+        if (st.strip) st.strip.classList.remove('nest-target');
+      };
+      const start = () => {
+        const name = _projectShortName(me);
+        const ghost = document.createElement('div');
+        ghost.className = 'project-nest-ghost';
+        ghost.innerHTML = '<span class="project-item-mark" style="--h:' + _projectHue(name) + '">'
+          + escHtml((name || '?').trim().charAt(0).toUpperCase()) + '</span><span>' + escHtml(name) + '</span><em></em>';
+        document.body.appendChild(ghost);
+        let strip = null;
+        if (me.parent && byId.has(me.parent)) {
+          // Laid over the lines above the first row (the sort line and the
+          // column icons), so showing it moves no row under the pointer.
+          const b = list.getBoundingClientRect();
+          const firstRow = list.querySelector('.project-item');
+          const room = firstRow ? firstRow.getBoundingClientRect().top - b.top : 0;
+          strip = document.createElement('div');
+          strip.className = 'project-nest-top';
+          strip.textContent = 'Drop here to make it a top-level project';
+          strip.style.left = (b.left + 8) + 'px';
+          strip.style.top = b.top + 'px';
+          strip.style.width = (b.width - 16) + 'px';
+          strip.style.height = Math.max(40, Math.round(room) - 4) + 'px';
+          document.body.appendChild(strip);
+        }
+        st = { ghost, strip, drop: null };
+        window._projDragActive = true;
+        // The press that began the drag also began a text selection.
+        try { window.getSelection().removeAllRanges(); } catch (e2) {}
+        document.documentElement.classList.add('vn-project-nesting');
+        list.classList.add('nesting');
+        row.classList.add('nest-source');
+      };
+      const move = (x, y) => {
+        st.ghost.style.left = x + 'px';
+        st.ghost.style.top = y + 'px';
+        clear();
+        st.drop = null;
+        let say = '', bad = false;
+        const el = document.elementFromPoint(x, y);
+        if (st.strip && el && st.strip.contains(el)) {
+          st.drop = { parent: '' };
+          st.strip.classList.add('nest-target');
+          say = 'Top level';
+        } else {
+          const hit = el && el.closest ? el.closest(SEL) : null;
+          const over = hit && list.contains(hit) ? byId.get(hit.dataset.encoded) : null;
+          // Over a project that cannot take it (already two levels down), the
+          // drop goes to the project above it, as long as that one can.
+          let into = over;
+          if (over && _projectDepth(over.encoded) >= _PROJECT_MAX_DEPTH && over.parent && byId.has(over.parent)) into = byId.get(over.parent);
+          if (into && into.encoded !== me.encoded) {
+            const why = _projectNestRefusal(me, into);
+            if (why) { say = why.trim(); bad = true; }
+            else {
+              st.drop = { parent: into.encoded };
+              const target = [...list.querySelectorAll(SEL)].find(r => r.dataset.encoded === into.encoded);
+              if (target) target.classList.add('nest-target');
+              say = 'Sub-project of ' + _projectShortName(into);
+            }
+          }
+        }
+        st.ghost.classList.toggle('bad', bad);
+        st.ghost.querySelector('em').textContent = say;
+      };
+      const done = cancel => {
+        if (!st) return;
+        const d = st;
+        clear();
+        st = null;
+        d.ghost.remove();
+        if (d.strip) d.strip.remove();
+        list.classList.remove('nesting');
+        document.documentElement.classList.remove('vn-project-nesting');
+        row.classList.remove('nest-source');
+        window._projDragActive = false;
+        // The click that ends a drag does nothing: it would open the project
+        // under the pointer, or close the window when let go beside it.
+        const eat = ev => { ev.stopPropagation(); ev.preventDefault(); };
+        window.addEventListener('click', eat, true);
+        setTimeout(() => window.removeEventListener('click', eat, true), 80);
+        if (!cancel && d.drop) _setProjectParent(me.encoded, d.drop.parent);
+      };
+      start();
+      return { move, done };
+    };
+    row.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || e.pointerType !== 'mouse' || e.target.closest('button')) return;
+      const x0 = e.clientX, y0 = e.clientY;
+      let drag = null;
+      const mv = ev => {
+        if (!drag) {
+          if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
+          drag = row._nestDrag();
+        }
+        ev.preventDefault();
+        drag.move(ev.clientX, ev.clientY);
+      };
+      const done = cancel => {
+        window.removeEventListener('pointermove', mv);
+        window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', cn);
+        window.removeEventListener('keydown', esc, true);
+        if (drag) drag.done(cancel);
+      };
+      const up = () => done(false);
+      const cn = () => done(true);
+      const esc = ev => { if (ev.key === 'Escape' && drag) { ev.stopPropagation(); done(true); } };
+      window.addEventListener('pointermove', mv, { passive: false });
+      window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', cn);
+      window.addEventListener('keydown', esc, true);
+    });
+  });
+}
+
+// Right-click menu on a project row, drawn with the session right-click
+// menu's classes so the two menus look the same: where the project sits (a new
+// sub-project, a move into another project or back to the top level), then
+// Rename and Delete.  "Move into" opens a second page listing the projects
+// that can take it.
 function _projectContextMenu(e, encoded, name) {
   e.preventDefault();
   e.stopPropagation();
   const old = document.querySelector('.session-ctx-menu');
   if (old) old.remove();
   const icons = (typeof _ICONS !== 'undefined') ? _ICONS : {};
-  const items = [
-    { label: 'Rename', icon: icons.rename, action: 'rename' },
+  const me = (_allProjects || []).find(p => p.encoded === encoded) || {};
+  const hasKids = (_allProjects || []).some(p => p.parent === encoded);
+  // Every project that can take it, in list order, at any level; a project
+  // friends phoned you about is never arranged.
+  const others = me.phoned ? [] : (_allProjects || []).filter(p => !p.phoned && p.encoded !== encoded);
+  const targets = others.filter(p => !_projectNestRefusal(me, p));
+  const byId = new Map((_allProjects || []).map(p => [p.encoded, p]));
+  // On the phone sheet a sub-project reads with the project it is in.
+  const trail = t => (t.parent && byId.has(t.parent) ? _projectShortName(byId.get(t.parent)) + ' \u203a ' : '') + _projectShortName(t);
+  const items = [];
+  if (_subProjectsReady && !me.phoned && me.encoded) {
+    if (me.parent) items.push({ label: 'Move to top level', icon: icons.open, action: 'top' });
+    if (_projectDepth(encoded) < _PROJECT_MAX_DEPTH) items.push({ label: 'New sub-project…', icon: icons.plus, action: 'new-sub' });
+    // `sub` is the phone sheet's own second page (it adds the way back).
+    // Nowhere to go only because of what is under it: say so.
+    if (targets.length) items.push({ label: 'Move into…', icon: icons.folder, action: 'into',
+      sub: targets.map(t => ({ label: trail(t), icon: icons.folder, action: 'into:' + t.encoded })) });
+    else if (hasKids && others.length) items.push({ label: 'Move into…', icon: icons.folder, action: 'into', disabled: true, value: 'has sub-projects' });
+    items.push({ divider: true });
+  }
+  items.push({ label: 'Rename', icon: icons.rename, action: 'rename' },
     { divider: true },
-    { label: 'Delete', icon: icons.trash, action: 'delete', danger: true },
-  ];
-  const run = action => {
+    { label: 'Delete', icon: icons.trash, action: 'delete', danger: true });
+  const shut = () => {
     const m = document.querySelector('.session-ctx-menu');
     if (m) m.remove();
     if (typeof _closeSessionSheet === 'function') _closeSessionSheet();
+  };
+  const run = action => {
+    shut();
     if (action === 'rename') renameProjectOverlay(encoded, name);
     else if (action === 'delete') deleteProjectOverlay(encoded, name);
+    else if (action === 'new-sub') newSubProjectOverlay(encoded, name);
+    else if (action === 'top') _setProjectParent(encoded, '');
+    else if (action.indexOf('into:') === 0) _setProjectParent(encoded, action.slice(5));
   };
   if (typeof _isMobileCtx === 'function' && _isMobileCtx() && typeof _openSessionSheet === 'function') {
     _openSessionSheet(items, run);
@@ -936,23 +1319,36 @@ function _projectContextMenu(e, encoded, name) {
   const icon = i => (i && typeof _iconDesktop === 'function') ? _iconDesktop(i) : '';
   const menu = document.createElement('div');
   menu.className = 'session-ctx-menu ws-ctx-menu project-ctx-menu';
-  menu.innerHTML = items.map(it => it.divider
+  const first = () => items.map(it => it.divider
     ? '<div class="ws-ctx-divider"></div>'
-    : '<div class="ws-ctx-item' + (it.danger ? ' danger' : '') + '" data-action="' + it.action + '">'
-      + icon(it.icon) + '<span class="vn-ctx-lbl">' + escHtml(it.label) + '</span></div>').join('');
+    : '<div class="ws-ctx-item' + (it.danger ? ' danger' : '') + (it.disabled ? ' project-ctx-off' : '') + '"'
+      + (it.disabled ? ' aria-disabled="true"' : ' data-action="' + it.action + '"') + '>'
+      + icon(it.icon) + '<span class="vn-ctx-lbl">' + escHtml(it.label) + '</span>'
+      + (it.value ? '<span class="project-ctx-note">' + escHtml(it.value) + '</span>' : '') + '</div>').join('');
+  const second = () => '<div class="ws-ctx-item project-ctx-back" data-action="back">' + icon(icons.cont)
+    + '<span class="vn-ctx-lbl">Move into</span></div><div class="ws-ctx-divider"></div>'
+    + targets.map(t => '<div class="ws-ctx-item project-ctx-d' + Math.min(_projectDepth(t.encoded), 2) + '" data-action="into:' + escHtml(t.encoded) + '">' + icon(icons.folder)
+      + '<span class="vn-ctx-lbl">' + escHtml(_projectShortName(t)) + '</span></div>').join('');
+  const fit = () => requestAnimationFrame(() => {
+    const r = menu.getBoundingClientRect();
+    if (r.right > window.innerWidth) menu.style.left = (window.innerWidth - r.width - 8) + 'px';
+    if (r.bottom > window.innerHeight) menu.style.top = (window.innerHeight - r.height - 8) + 'px';
+  });
+  menu.innerHTML = first();
   menu.style.left = e.clientX + 'px';
   menu.style.top = e.clientY + 'px';
   menu.addEventListener('click', ev => {
     ev.stopPropagation();
     const row = ev.target.closest('[data-action]');
-    if (row) run(row.dataset.action);
+    if (!row) return;
+    const action = row.dataset.action;
+    // The second page replaces the first inside the same menu.
+    if (action === 'into') { menu.innerHTML = second(); fit(); }
+    else if (action === 'back') { menu.innerHTML = first(); fit(); }
+    else run(action);
   });
   document.body.appendChild(menu);
-  requestAnimationFrame(() => {
-    const r = menu.getBoundingClientRect();
-    if (r.right > window.innerWidth) menu.style.left = (window.innerWidth - r.width - 8) + 'px';
-    if (r.bottom > window.innerHeight) menu.style.top = (window.innerHeight - r.height - 8) + 'px';
-  });
+  fit();
   const closer = ev => {
     if (!menu.contains(ev.target)) {
       menu.remove();

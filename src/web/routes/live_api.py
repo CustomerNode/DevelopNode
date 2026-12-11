@@ -32,7 +32,7 @@ from ..platform_utils import is_system_user_content as _is_system_user_content
 from shared.transcripts import sent_back_entry as _sent_back_entry
 from shared.transcripts import automated_source as _automated_source
 from shared import playbook_standard as _playbook_standard
-from shared.card_refs import expand_text as _card_text
+from shared.card_refs import expand_text as _card_text, closing_text as _closing_text
 from ..platform_utils import system_user_label as _system_user_label
 
 bp = Blueprint('live_api', __name__)
@@ -916,6 +916,11 @@ def api_session_log(session_id):
                             "text": rt[:20000],
                             "is_error": bool(block.get("is_error"))
                         })
+                        # A turn that ended at its summary's passing check:
+                        # the stored summary is its final message.
+                        closing = _closing_text(block.get("tool_use_id"), rt)
+                        if closing and not obj.get("isSidechain"):
+                            entries.append({"kind": "asst", "text": _card_text(closing)[:50000]})
         elif t == "assistant":
             msg = obj.get("message", {})
             content = msg.get("content", "")

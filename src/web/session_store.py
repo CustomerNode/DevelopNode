@@ -634,6 +634,14 @@ def move_session(session_id: str, from_project: str, to_project: str,
         except Exception:
             pass
 
+        try:
+            from shared.project_moves import record as _record_move
+            _record_move(session_id, "moved", from_project, to_project,
+                         reason="Session moved to another project",
+                         caller_file=__file__)
+        except Exception:
+            pass
+
         return {"ok": True, "name": saved_name}
 
 

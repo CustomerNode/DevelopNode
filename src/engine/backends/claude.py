@@ -145,6 +145,35 @@ class ClaudeAgentSDK(AgentSDK):
                 return {}
         hooks_config = dict(hooks_config or {})
         hooks_config["PreToolUse"] = [HookMatcher(matcher=None, hooks=[_tool_guard_wrap])]
+        # End at the passing check (SessionManager._make_check_end_callback):
+        # after a shell command returns, the engine may end the turn at that
+        # tool result.  Registered AFTER every hook above, so their callback
+        # ids stay where a reattached Session Host has them; a CLI launched
+        # before this hook existed never calls it and ends its turns at the
+        # stop as before.  Shell tools only: the summary's check is a shell
+        # command, and every other tool call skips the round trip.  Any
+        # failure leaves the turn alone.
+        if getattr(options, "check_end_callback", None):
+            ccb = options.check_end_callback
+
+            async def _check_end_wrap(input_data, tool_use_id, context):
+                try:
+                    data = input_data if isinstance(input_data, dict) else {}
+                    told = await ccb(
+                        tool_input=data.get("tool_input") or {},
+                        tool_response=data.get("tool_response"),
+                        tool_use_id=str(data.get("tool_use_id") or tool_use_id or ""),
+                        cli_session_id=str(data.get("session_id") or ""),
+                        # A sub-agent's own call: stopping there would end the
+                        # agent, not the turn.
+                        in_agent=bool(data.get("agent_id") or data.get("agent_type")))
+                except Exception as e:
+                    logger.warning("check_end_callback raised: %s", e)
+                    return {}
+                if isinstance(told, str) and told:
+                    return {"continue": False, "stopReason": told}
+                return {}
+            hooks_config["PostToolUse"] = [HookMatcher(matcher="Bash|PowerShell", hooks=[_check_end_wrap])]
         # Tells src/engine/smart_termination_hook.py (the settings-file copy of
         # these rules, for CLIs an older engine starts) that this engine runs
         # them itself, so a session is never checked twice.
@@ -212,6 +241,16 @@ class ClaudeAgentSDK(AgentSDK):
         t = self._host_transport(client)
         if t is not None:
             t.release_replay(skip_ids)
+
+    def launch_fields(self, client: Any) -> Optional[dict]:
+        """The settings a client's CLI was launched with, as plain JSON
+        values (``src/engine/backends/claude_touch.fields_of``).  None for a
+        client that attached to a process an earlier engine launched: its
+        options are not the ones that process was given."""
+        if client is None or getattr(client, "_attach_record", None) is not None:
+            return None
+        from engine.backends.claude_touch import fields_of
+        return fields_of(getattr(client, "options", None))
 
     async def host_detach(self, client: Any) -> None:
         t = self._host_transport(client)

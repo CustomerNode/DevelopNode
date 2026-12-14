@@ -4,8 +4,9 @@
  * Sync) and above Settings, and always shows the same stacked-layers icon.  A press opens a menu in the look of the
  * Settings menu beside it:
  *
- *  - Projects, above a line: the Projects window (openProjectOverlay), the
- *    project tree.  It is not a view, so it never has a tick.
+ *  - Projects, above a line: the project tree as its own page
+ *    (openProjectOverlay({page: true})), ticked while it is open; choosing
+ *    any other view closes it.
  *  - Home: setViewMode('homepage').
  *  - Sessions: setViewMode('sessions').
  *  - Tasks: the Workflow view on its task columns (VNFeed.setMode('tasks')).
@@ -43,7 +44,12 @@
   function fleetOpen() { return !!(window.VNAgentFleet && window.VNAgentFleet.isOpen()); }
   function feedOpen() { try { return window.VNDoom.state().state === 'open'; } catch (_e) { return false; } }
   /** The view on screen, as one of the menu's keys ('' for any other view). */
+  function projectsPage() {
+    const o = document.getElementById('project-overlay');
+    return !!(o && o.classList.contains('show') && o.classList.contains('as-page'));
+  }
   function current() {
+    if (projectsPage()) return 'projects';
     if (fleetOpen()) return 'fleet';
     const m = (typeof viewMode !== 'undefined') ? viewMode : 'sessions';
     if (m === 'kanban') return (window.VNFeed && VNFeed.mode && VNFeed.mode() !== 'tasks') ? 'workflow' : 'tasks';
@@ -53,7 +59,7 @@
     if (!box) return;
     const at = current(), feed = feedOpen();
     box.querySelectorAll('[data-view]').forEach(b => {
-      const v = b.getAttribute('data-view'), on = v === 'doom' ? feed : v !== 'projects' && v === at;
+      const v = b.getAttribute('data-view'), on = v === 'doom' ? feed : v === at;
       b.classList.toggle('on', on);
       b.setAttribute('aria-checked', on ? 'true' : 'false');
     });
@@ -62,8 +68,11 @@
   function open() { if (!box) return; sync(); box.classList.add('open'); box.querySelector('.vv-trg').setAttribute('aria-expanded', 'true'); }
   const MODES = { home: 'homepage', sessions: 'sessions', workforce: 'workplace', subsessions: 'compose' };
   function go(view) {
+    // Projects is a page over the others: going anywhere else closes it.
+    if (view !== 'projects' && view !== 'doom' && projectsPage() && typeof closeProjectOverlay === 'function') closeProjectOverlay();
     if (view === 'projects') {
-      if (typeof openProjectOverlay === 'function') openProjectOverlay();
+      if (fleetOpen()) window.VNAgentFleet.close();
+      if (typeof openProjectOverlay === 'function') openProjectOverlay({ page: true });
     } else if (view === 'doom') {
       if (!window.VNDoom) return;
       if (feedOpen()) window.VNDoom.close();

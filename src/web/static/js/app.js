@@ -444,9 +444,15 @@ async function setProject(encoded, reload = true) {
 }
 
 // --- Project Overlay ---
-function openProjectOverlay() {
+/** Open the Projects window.  ``{page: true}`` (the Views menu) opens it as
+ *  its own page on a computer: it fills the screen beside the rail with no
+ *  box or backdrop, and stays until another view or a project is chosen.
+ *  The project-name button keeps the quick pop-up. */
+function openProjectOverlay(opts) {
   const overlay = document.getElementById('project-overlay');
   const card = document.getElementById('project-card');
+  const asPage = !!(opts && opts.page) && !window.matchMedia('(max-width: 768px)').matches;
+  overlay.classList.toggle('as-page', asPage);
 
   // The Choose list under All projects stays as it was left (per device), so
   // the projects picked there are in view whenever the picker opens again.
@@ -461,8 +467,9 @@ function openProjectOverlay() {
   overlay.classList.add('show');
   card.classList.add('pm-enter');
   requestAnimationFrame(() => card.classList.remove('pm-enter'));
-  // Close on backdrop click
-  overlay.onclick = e => { if (e.target === overlay) closeProjectOverlay(); };
+  // Close on backdrop click (a page has no backdrop: its margins are the page)
+  overlay.onclick = e => { if (e.target === overlay && !overlay.classList.contains('as-page')) closeProjectOverlay(); };
+  if (window.VNViews && VNViews.sync) VNViews.sync();
 
   _renderProjectOverlay();
 
@@ -897,14 +904,19 @@ const _PROJECT_GRIP_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill=
 async function _saveProjectOrder(order) {
   const before = _allProjects.slice();
   if (order.length) {
+    // Every project has its place; a sub-project stays under its parent, in
+    // its own place among its siblings (as src/web/project_tree.py lays it out).
     const rank = new Map(order.map((e, i) => [e, i]));
-    // The order names the top level; a sub-project stays right after its parent.
-    const byId = new Map(_allProjects.map(p => [p.encoded, p]));
-    const top = p => { let q = p, n = 0; while (q.parent && byId.has(q.parent) && n++ < 8) q = byId.get(q.parent); return q; };
-    const at = p => rank.has(top(p).encoded) ? rank.get(top(p).encoded) : order.length;
-    // A stable sort keeps each family in the order the server gave it.
-    _allProjects = _allProjects.slice().sort((a, b) => at(a) - at(b))
+    const at = p => rank.has(p.encoded) ? rank.get(p.encoded) : order.length;
+    const sorted = _allProjects.slice().sort((a, b) => at(a) - at(b))
       .map(p => Object.assign({}, p, { ordered: true }));
+    const ids = new Set(sorted.map(p => p.encoded));
+    const kids = new Map();
+    sorted.forEach(p => { if (p.parent && ids.has(p.parent)) { if (!kids.has(p.parent)) kids.set(p.parent, []); kids.get(p.parent).push(p); } });
+    const out = [];
+    const place = (p, n) => { out.push(p); if (n < 8) (kids.get(p.encoded) || []).forEach(k => place(k, n + 1)); };
+    sorted.forEach(p => { if (!(p.parent && ids.has(p.parent))) place(p, 0); });
+    _allProjects = out;
     _renderProjectOverlay(true);
   }
   try {
@@ -920,6 +932,26 @@ async function _saveProjectOrder(order) {
     if (typeof showToast === 'function') showToast("Couldn't save the project order. Try again.", true);
   }
   _renderProjectOverlay(true);
+}
+
+/** The whole list's order (every project, sub-projects included) with
+ *  ``enc`` moved just before (or after) ``target``.  Saving all of it keeps
+ *  each family's own order too: the server ranks every project it is given. */
+function _projectOrderMoving(enc, target, after) {
+  const order = _allProjects.filter(p => !p.phoned && p.encoded !== enc).map(p => p.encoded);
+  let i = order.indexOf(target);
+  if (i < 0) return null;
+  if (after) {
+    // After a project means after its whole family, so the moved row lands
+    // where the line was drawn.
+    const fam = new Set([target]);
+    let grew = true;
+    while (grew) { grew = false; _allProjects.forEach(p => { if (p.parent && fam.has(p.parent) && !fam.has(p.encoded)) { fam.add(p.encoded); grew = true; } }); }
+    while (i + 1 < order.length && fam.has(order[i + 1])) i++;
+    i++;
+  }
+  order.splice(i, 0, enc);
+  return order;
 }
 
 function _wireProjectReorder(list) {
@@ -987,9 +1019,8 @@ function _wireProjectReorder(list) {
       list.classList.remove('dragging');
       window._projDragActive = false;
       if (to !== d.from) {
-        const order = d.rows.map(r => r.dataset.encoded);
-        order.splice(to, 0, order.splice(d.from, 1)[0]);
-        _saveProjectOrder(order);
+        const order = _projectOrderMoving(d.rows[d.from].dataset.encoded, d.rows[to].dataset.encoded, to > d.from);
+        if (order) _saveProjectOrder(order);
       }
       setTimeout(() => { d.row._dragged = false; }, 250);
     }, 170);
@@ -1138,7 +1169,8 @@ async function newSubProjectOverlay(encoded, parentName, fromHome) {
   }
 }
 
-// Drag a project onto another to make it its sub-project (a mouse drags at
+// Drag a project onto another to make it its sub-project, or onto the top or
+// bottom edge of one at the same level to put it above or below (a mouse drags at
 // once; a finger holds first, see _wireProjectHold, so a swipe still scrolls the list).  The row
 // stays put; a label follows the pointer and says what letting go will do.
 // A sub-project being dragged also gets a strip over the top of the list that
@@ -1155,7 +1187,7 @@ function _wireProjectNest(list) {
     row._nestDrag = () => {
       let st = null;
       const clear = () => {
-        list.querySelectorAll('.nest-target').forEach(el => el.classList.remove('nest-target'));
+        list.querySelectorAll('.nest-target, .order-before, .order-after').forEach(el => el.classList.remove('nest-target', 'order-before', 'order-after'));
         if (st.strip) st.strip.classList.remove('nest-target');
       };
       const start = () => {
@@ -1203,6 +1235,20 @@ function _wireProjectNest(list) {
         } else {
           const hit = el && el.closest ? el.closest(SEL) : null;
           const over = hit && list.contains(hit) ? byId.get(hit.dataset.encoded) : null;
+          // The top or bottom quarter of a project at the same level puts it
+          // above or below that one: the list's order, saved for good.
+          if (over && over.encoded !== me.encoded && !over.phoned && (over.parent || '') === (me.parent || '')) {
+            const b = hit.getBoundingClientRect();
+            const edge = Math.min(14, b.height / 4);
+            const above = y < b.top + edge, below = y > b.bottom - edge;
+            if (above || below) {
+              st.drop = { before: over.encoded, after: below };
+              hit.classList.add(below ? 'order-after' : 'order-before');
+              st.ghost.classList.remove('bad');
+              st.ghost.querySelector('em').textContent = (below ? 'Below ' : 'Above ') + _projectShortName(over);
+              return;
+            }
+          }
           // Over a project that cannot take it (already two levels down), the
           // drop goes to the project above it, as long as that one can.
           let into = over;
@@ -1237,7 +1283,10 @@ function _wireProjectNest(list) {
         const eat = ev => { ev.stopPropagation(); ev.preventDefault(); };
         window.addEventListener('click', eat, true);
         setTimeout(() => window.removeEventListener('click', eat, true), 80);
-        if (!cancel && d.drop) _setProjectParent(me.encoded, d.drop.parent);
+        if (!cancel && d.drop && d.drop.before) {
+          const order = _projectOrderMoving(me.encoded, d.drop.before, d.drop.after);
+          if (order) _saveProjectOrder(order);
+        } else if (!cancel && d.drop) _setProjectParent(me.encoded, d.drop.parent);
       };
       start();
       return { move, done };
@@ -1414,7 +1463,10 @@ async function _refreshProjectsAndRerender() {
 
 function closeProjectOverlay() {
   _closeChoiceOverlay();
-  document.getElementById('project-overlay').classList.remove('show');
+  const overlay = document.getElementById('project-overlay');
+  overlay.classList.remove('show');
+  overlay.classList.remove('as-page');
+  if (window.VNViews && VNViews.sync) VNViews.sync();
   // A question it was asking (all-projects.js chooser) is answered "none".
   if (window.VNAllProjects && VNAllProjects.choosing()) VNAllProjects.finishChoice(null);
 }

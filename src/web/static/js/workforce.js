@@ -24,6 +24,9 @@ function getSessionStatus(id) {
 }
 
 function setViewMode(mode) {
+  // The Projects page sits over every view: going to a view leaves it.
+  const _pp = document.getElementById('project-overlay');
+  if (_pp && _pp.classList.contains('as-page') && _pp.classList.contains('show') && typeof closeProjectOverlay === 'function') closeProjectOverlay();
   // All projects: Workflow and Subsessions show one project, so ask which (all-projects.js).
   if (window.VNAllProjects && VNAllProjects.on() && VNAllProjects.PER_PROJECT_VIEWS[mode]) {
     if (mode !== viewMode) { VNAllProjects.openPerProjectView(mode); return; }

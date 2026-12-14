@@ -72,6 +72,8 @@ class TestListProjects:
         (projects_dir / "stub").mkdir()
         (projects_dir / "stub" / "connector-downloads").mkdir()
         (projects_dir / "real").mkdir()
+        from web.routes.project_api import ADDED_MARK
+        (projects_dir / "real" / ADDED_MARK).write_text("{}")   # added through the app
         data = client.get('/api/projects').get_json()
         assert [p["encoded"] for p in data] == ["real"]
 

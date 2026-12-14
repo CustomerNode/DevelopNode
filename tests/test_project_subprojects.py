@@ -24,26 +24,33 @@ def browser():
         yield b
 
 
-def _app(browser, **kw):
-    """Alpha holds Atlas; Beta and Gamma (the open project) are on their own."""
+def _app(browser, extra=(), **kw):
+    """Alpha holds Atlas; Beta and Gamma (the open project) are on their own.
+    ``extra``: more sub-projects of Alpha, ``(id, name)``."""
     projects = [
         {"encoded": "proj-alpha", "display": "C:/test/alpha", "custom_name": "Alpha", "session_count": 3},
         {"encoded": "proj-atlas", "display": "C:/test/alpha/subprojects/atlas", "custom_name": "Atlas", "session_count": 4},
         {"encoded": "proj-beta", "display": "C:/test/beta", "custom_name": "Beta", "session_count": 1},
         {"encoded": PROJECT, "display": CWD, "custom_name": "Gamma", "session_count": 2},
-    ]
-    state = {"parents": {"proj-atlas": "proj-alpha"}, "moves": [], "made": [], "order": []}
+    ] + [{"encoded": e, "display": "C:/test/alpha/subprojects/" + n.lower(), "custom_name": n, "session_count": 1}
+         for e, n in extra]
+    state = {"parents": {"proj-atlas": "proj-alpha", **{e: "proj-alpha" for e, _ in extra}},
+             "moves": [], "made": [], "order": []}
 
     def rows():
-        tops = [p for p in projects if p["encoded"] not in state["parents"]]
-        if state["order"]:
-            rank = {e: i for i, e in enumerate(state["order"])}
-            tops.sort(key=lambda p: rank.get(p["encoded"], len(rank)))
+        # As the server does: every project in the saved order, each
+        # sub-project under its parent in its own place among its siblings.
+        rank = {e: i for i, e in enumerate(state["order"])}
+        ranked = sorted(projects, key=lambda p: rank.get(p["encoded"], len(rank)))
+        tops = [p for p in ranked if p["encoded"] not in state["parents"]]
         out = []
 
         def place(p, parent=None):
-            out.append(dict(p, parent=parent) if parent else dict(p))
-            for c in projects:
+            row = dict(p, parent=parent) if parent else dict(p)
+            if p["encoded"] in rank:
+                row["ordered"] = True
+            out.append(row)
+            for c in ranked:
                 if state["parents"].get(c["encoded"]) == p["encoded"]:
                     place(c, p["encoded"])
 
@@ -342,11 +349,63 @@ def test_edit_order_arranges_the_top_level_only(browser):
         app.page.mouse.move(x, a["y"] + a["height"] / 2 - 10, steps=3)
         app.page.mouse.move(x, t["y"] + 2, steps=12)
         app.page.mouse.up()
-        assert _wait(app, lambda: state["order"] == [PROJECT, "proj-alpha", "proj-beta"]), state["order"]
+        # The whole order is saved, sub-projects included, so a family keeps its own order.
+        assert _wait(app, lambda: state["order"] == [PROJECT, "proj-alpha", "proj-atlas", "proj-beta"]), state["order"]
         assert not state["moves"], "a drag in Edit order never nests a project"
         # Done: the sub-project is back under its parent, in the new order.
         app.page.click(".project-edit-order")
         assert _wait(app, lambda: _tree(app) == [["Gamma", None], ["Alpha", None], ["Atlas", "proj-alpha"], ["Beta", None]]), _tree(app)
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+def _edge_drag(app, name, to, where):
+    """Drag ``name`` to the top or bottom edge of row ``to``; the label shown there."""
+    a = _box(app, _row(app, name), name)
+    x, y = a["x"] + 150, a["y"] + a["height"] / 2
+    app.page.mouse.move(x, y)
+    app.page.mouse.down()
+    app.page.mouse.move(x + 4, y + 8, steps=3)
+    t = _box(app, _row(app, to), to)
+    ty = t["y"] + 3 if where == "top" else t["y"] + t["height"] - 3
+    app.page.mouse.move(t["x"] + 150, ty, steps=8)
+    said = app.eval("() => document.querySelector('.project-nest-ghost em').textContent")
+    line = app.eval("() => { const r = document.querySelector('.order-before, .order-after'); return r ? [r.dataset.name, r.classList.contains('order-after') ? 'after' : 'before'] : null; }")
+    app.page.mouse.up()
+    return said, line
+
+
+@pytest.mark.slow
+def test_dragging_to_a_rows_edge_puts_it_there_and_the_order_is_saved(browser):
+    app, state = _app(browser, extra=[("proj-apex", "Apex")])
+    try:
+        _open(app)
+        assert _tree(app) == [["Alpha", None], ["Atlas", "proj-alpha"], ["Apex", "proj-alpha"], ["Beta", None], ["Gamma", None]]
+        # The top edge of a project at the same level: above it, nothing nested.
+        said, line = _edge_drag(app, "Gamma", "Alpha", "top")
+        assert said == "Above Alpha" and line == ["Alpha", "before"], (said, line)
+        assert _wait(app, lambda: state["order"][:1] == [PROJECT]), state["order"]
+        assert not state["moves"], "an edge drop reorders and never nests"
+        assert _wait(app, lambda: _tree(app) == [["Gamma", None], ["Alpha", None], ["Atlas", "proj-alpha"], ["Apex", "proj-alpha"], ["Beta", None]]), _tree(app)
+        # Below a project with sub-projects: after its whole family.
+        said, line = _edge_drag(app, "Gamma", "Alpha", "bottom")
+        assert said == "Below Alpha", said
+        assert _wait(app, lambda: _tree(app) == [["Alpha", None], ["Atlas", "proj-alpha"], ["Apex", "proj-alpha"], ["Gamma", None], ["Beta", None]]), _tree(app)
+        # Sub-projects are ordered among themselves the same way.
+        said, _ = _edge_drag(app, "Apex", "Atlas", "top")
+        assert said == "Above Atlas", said
+        assert _wait(app, lambda: _tree(app)[1:3] == [["Apex", "proj-alpha"], ["Atlas", "proj-alpha"]]), _tree(app)
+        assert state["order"] == ["proj-alpha", "proj-apex", "proj-atlas", PROJECT, "proj-beta"], state["order"]
+        # A project at another level takes no edge drop: its middle still nests.
+        said, line = _edge_drag(app, "Beta", "Atlas", "top")
+        assert line is None and said.startswith("Sub-project of"), (said, line)
+        # Opened again (a reload, another device), the list comes back in that order.
+        app.page.evaluate("() => closeProjectOverlay()")
+        state["moves"].clear()
+        _open(app)
+        assert _tree(app)[0] == ["Alpha", None] and _tree(app)[1] == ["Apex", "proj-alpha"], _tree(app)
+        assert app.eval("() => document.querySelector('.project-sortline').textContent").startswith("Your order")
         assert not app.errors, app.errors
     finally:
         app.close()

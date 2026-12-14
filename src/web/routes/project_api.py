@@ -105,6 +105,31 @@ def _clone_project(root: str, own: str):
     return (best[1], best[2]) if best else None
 
 
+# Written into a project's folder under ~/.claude/projects when the person adds
+# it here (Add project, New sub-project).  The CLI makes such a folder wherever
+# any Claude program runs, even a probe with persistence off, so a folder with
+# no session is listed only when the person added it, named it or placed it.
+ADDED_MARK = "_added_by_person.json"
+
+
+def _mark_added(encoded):
+    import json as _json
+    import time as _time
+    target = _CLAUDE_PROJECTS / encoded
+    target.mkdir(parents=True, exist_ok=True)
+    (target / ADDED_MARK).write_text(_json.dumps({"added": _time.time()}), encoding="utf-8")
+
+
+def _person_added(d, names):
+    if d.name in names or (d / ADDED_MARK).is_file():
+        return True
+    from ..project_tree import load_links
+    try:
+        return d.name in load_links()
+    except Exception:
+        return False
+
+
 def _temp_dir():
     import tempfile
     return tempfile.gettempdir()
@@ -157,6 +182,10 @@ def api_projects():
         # Claude leaves behind (the CLI makes a project folder wherever it
         # runs, even with persistence off): never shown.
         if count == 0 and _in_temp(d.name, display):
+            continue
+        # A project with no session the person never added is a folder some
+        # Claude program run left behind: never shown.
+        if count == 0 and not _person_added(d, project_names):
             continue
         results.append({
             "encoded": d.name,
@@ -228,7 +257,7 @@ def api_sub_project():
     if path.exists() or (_CLAUDE_PROJECTS / encoded).is_dir():
         return jsonify({"ok": False, "error": "A sub-project with that name already exists"}), 409
     path.mkdir(parents=True)
-    (_CLAUDE_PROJECTS / encoded).mkdir(parents=True, exist_ok=True)
+    _mark_added(encoded)
     return jsonify({"ok": True, "encoded": encoded, "path": str(path), "projects": _listed_projects()})
 
 
@@ -384,8 +413,7 @@ def api_add_project():
         return jsonify({"ok": False, "error": "Unknown mode"}), 400
 
     encoded = _encode_cwd(path)
-    target = _CLAUDE_PROJECTS / encoded
-    target.mkdir(parents=True, exist_ok=True)
+    _mark_added(encoded)
     return jsonify({"ok": True, "encoded": encoded, "path": path})
 
 

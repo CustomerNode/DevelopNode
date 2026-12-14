@@ -208,6 +208,7 @@ def site(tmp_path, monkeypatch, links):
         folder.mkdir(parents=True)
         enc[key] = project_api._encode_cwd(str(folder))
         (projects / enc[key]).mkdir(parents=True)
+        (projects / enc[key] / project_api.ADDED_MARK).write_text("{}")   # added through the app
         names[enc[key]] = str(folder)
 
     def decode(name):

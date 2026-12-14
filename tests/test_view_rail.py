@@ -206,15 +206,31 @@ def test_every_place_to_go_opens_from_it_and_is_ticked(browser):
         app.close()
 
 
-def test_projects_opens_the_projects_window_and_is_never_ticked(browser):
+def test_projects_opens_as_its_own_page_and_another_view_leaves_it(browser):
+    """Projects in the Views menu is a page of its own: the tree fills the
+    screen beside the rail with a solid background, it is ticked while open,
+    and choosing another view closes it."""
     app = _app(browser)
     try:
         page = app.page
-        app.eval("() => { window.__opened = 0; window.openProjectOverlay = () => { window.__opened++; }; }")
+        page.set_viewport_size({"width": 1400, "height": 900})
         _pick(page, "projects")
-        assert app.eval("() => window.__opened") == 1
+        page.wait_for_selector("#project-overlay.show.as-page")
+        look = app.eval("""() => { const o = getComputedStyle(document.getElementById('project-overlay'));
+          const c = getComputedStyle(document.getElementById('project-card'));
+          return [o.backgroundColor === getComputedStyle(document.body).backgroundColor, c.boxShadow, o.zIndex]; }""")
+        assert look == [True, "none", "55"], look
+        page.locator("#vn-views .vv-trg").click()
+        assert app.eval(ON) == ["projects"]
+        page.locator("#vn-views [data-view='sessions']").click()
+        assert app.eval("() => document.getElementById('project-overlay').className") == ""
         page.locator("#vn-views .vv-trg").click()
         assert app.eval(ON) == ["sessions"]
+        page.keyboard.press("Escape")
+
+        # The project-name button keeps the quick pop-up.
+        app.eval("() => openProjectOverlay()")
+        assert app.eval("() => document.getElementById('project-overlay').className") == "show"
     finally:
         app.close()
 

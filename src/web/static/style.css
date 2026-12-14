@@ -15272,3 +15272,10 @@ details.rw-internal > summary { cursor: pointer; }
 }
 @keyframes vn-ms-up { from { transform: translateY(100%); } to { transform: none; } }
 @keyframes vn-ms-fade { from { opacity: 0; } to { opacity: 1; } }
+/* Dragging a project to a row's top or bottom edge: a line where it will land. */
+html body #project-overlay .project-list.nesting .project-item.order-before,
+html body #project-overlay .project-list.nesting .project-item.order-after { position: relative; }
+html body #project-overlay .project-list.nesting .project-item.order-before::after,
+html body #project-overlay .project-list.nesting .project-item.order-after::after { content: ''; position: absolute; left: 8px; right: 8px; height: 2px; border-radius: 2px; background: var(--accent); pointer-events: none; }
+html body #project-overlay .project-list.nesting .project-item.order-before::after { top: -1px; }
+html body #project-overlay .project-list.nesting .project-item.order-after::after { bottom: -1px; }

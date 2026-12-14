@@ -29,3 +29,29 @@ body.vn-embed:not(.vn-embed-chrome) #btn-git-sync {
 body.vn-embed:not(.vn-embed-chrome) .sidebar-header {
   gap: 6px;
 }
+
+/* ?bare=1: no page background of its own (the colour and the soft top glow), so
+   the host app's surface shows through and the panel reads as part of that page. */
+html.vn-embed-bare,
+html.vn-embed-bare body {
+  background: transparent !important;
+}
+
+html.vn-embed-bare body .layout .sidebar,
+html.vn-embed-bare[data-finish] body .layout .sidebar {
+  background: transparent !important;
+}
+
+/* On a narrow panel the session list opens as a drawer over the project view (mobile.css).
+   See-through, the view would show behind the list, so while the drawer is open the view
+   steps out of sight; it comes back the moment a session opens and the drawer closes. */
+@media (max-width: 768px) {
+  html.vn-embed-bare body:has(.sidebar:not(.collapsed)) #main-panel {
+    visibility: hidden;
+  }
+}
+
+/* ?theme=: the host page owns the theme, so the embed shows no theme switch of its own. */
+body.vn-embed-host-theme #btn-theme {
+  display: none !important;
+}

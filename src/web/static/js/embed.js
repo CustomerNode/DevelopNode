@@ -34,6 +34,11 @@
  *   view=<mode>             optional; defaults to "sessions".
  *   chrome=1                optional; keep the hidden controls visible, for
  *                           debugging an embed without losing navigation.
+ *   theme=light|dark        optional; draw in the host page's theme. The user's own
+ *                           saved theme is read as this and never overwritten, so the
+ *                           main window keeps its own.
+ *   bare=1                  optional; no page background of its own, so the host's
+ *                           surface shows through and the panel reads as part of it.
  */
 (function () {
   'use strict';
@@ -44,6 +49,8 @@
   var raw = (params.get('project') || '').trim();
   var view = (params.get('view') || 'sessions').trim();
   var keepChrome = params.get('chrome') === '1';
+  var hostTheme = /^(light|dark)$/.test(params.get('theme') || '') ? params.get('theme') : '';
+  var bare = params.get('bare') === '1';
 
   /**
    * Encode a filesystem path the way Claude Code names project folders:
@@ -73,10 +80,11 @@
   function isHostOwnedKey(key) {
     return key === 'activeProject' ||
            key === 'viewMode' ||
+           (hostTheme && key === 'theme') ||
            key.indexOf('projectView_') === 0;
   }
 
-  if (project) {
+  if (project || hostTheme) {
     // Define the overrides as OWN properties of localStorage rather than
     // patching Storage.prototype. Two reasons:
     //   1. It works whether the real methods live on the prototype (browsers)
@@ -94,10 +102,11 @@
       configurable: true,
       writable: true,
       value: function (key) {
-        if (key === 'activeProject') return project;
+        if (key === 'theme' && hostTheme) return hostTheme;
+        if (key === 'activeProject' && project) return project;
         // Pin the per-project view too, so a stale saved view cannot pull the
         // embed onto kanban or compose on load.
-        if (key === 'projectView_' + project) return view;
+        if (project && key === 'projectView_' + project) return view;
         return realGet(key);
       }
     });
@@ -113,11 +122,17 @@
   }
 
   // Published so other scripts (and the host app) can detect the mode.
-  window.VN_EMBED = { enabled: true, project: project, view: view };
+  window.VN_EMBED = { enabled: true, project: project, view: view, theme: hostTheme, bare: bare };
 
   function applyEmbedChrome() {
     document.body.classList.add('vn-embed');
     if (keepChrome) document.body.classList.add('vn-embed-chrome');
+    // The host owns the theme: no second switch inside its page.
+    if (hostTheme) document.body.classList.add('vn-embed-host-theme');
+    if (bare) {
+      document.body.classList.add('vn-embed-bare');
+      document.documentElement.classList.add('vn-embed-bare');
+    }
 
     // Neutralise the project picker even if something reaches it another way
     // (keyboard shortcut, stray call). Failing closed beats a half-hidden UI

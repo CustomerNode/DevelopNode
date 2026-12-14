@@ -64,6 +64,13 @@
    smaller initial (as in the Projects window); _hpTreeOrder in toolbar.js. */
 .hd-proj.hd-kid { padding-left: calc(14px + var(--hd-d, 1) * 24px); grid-template-columns: 24px minmax(0, 1fr) auto; }
 .hd-proj.hd-kid .hd-mono { font-size: 11px; }
+/* The fold arrow beside a project's name, as in the Projects window (.ap-fold). */
+.hd-pt .nm-line { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.hd-fold { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px; margin-left: 2px;
+  border-radius: 5px; color: var(--text-muted); cursor: pointer; transition: transform .15s; }
+.hd-fold.open { transform: rotate(90deg); }
+.hd-fold:hover { color: var(--text-heading); background: rgba(var(--bt), .07); }
+.hd-fold:focus-visible { outline: 2px solid rgba(124, 124, 255, .7); outline-offset: 1px; }
 .hd-proj:focus-visible { outline: 2px solid rgba(124, 124, 255, .7); outline-offset: 2px; }
 .hd-pt { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .hd-pt .nm { font: 600 14px var(--font-sans); color: var(--text-heading); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

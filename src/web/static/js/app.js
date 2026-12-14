@@ -1591,6 +1591,18 @@ async function deleteProjectOverlay(encoded, name, fromHome) {
     icon: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
   });
   if (!confirmed) return;
+  // Deleting erases the project's session history for good, so a second,
+  // plainer question comes before anything is removed.
+  const me = (_allProjects || []).find(p => p.encoded === encoded) || {};
+  const n = me.session_count || 0;
+  const sure = await showConfirm('Delete for good?', `<p>Really delete <strong>${escHtml(name)}</strong>?</p>`
+    + `<p>${n ? 'Its <strong>' + n + ' session' + (n === 1 ? '' : 's') + '</strong> will be erased and cannot be brought back.' : 'It will be removed from DevelopNode.'}`
+    + ' The files in its folder on disk are not touched.</p>', {
+    danger: true,
+    confirmText: 'Delete for good',
+    cancelText: 'Keep it',
+  });
+  if (!sure) return;
   try {
     const resp = await fetch('/api/delete-project', {
       method: 'POST', headers: {'Content-Type': 'application/json'},

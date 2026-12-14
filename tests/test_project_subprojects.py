@@ -602,6 +602,8 @@ def test_the_home_screen_list_has_the_project_menu(browser):
           window.addNewAgent = () => { window.__new++; };
           setViewMode('homepage');
         }""")
+        app.page.wait_for_selector(".hd-proj[data-enc='proj-alpha'] .hd-fold")
+        app.page.click(".hd-proj[data-enc='proj-alpha'] .hd-fold")
         app.page.wait_for_selector(".hd-proj[data-enc='proj-atlas']")
         assert _home_menu(app, "Atlas") == ["Open", "New session", "Move to top level", "New sub-project…",
                                             "Move into…", "Rename", "Delete"]
@@ -618,7 +620,123 @@ def test_the_home_screen_list_has_the_project_menu(browser):
         app.page.click(".project-ctx-menu [data-action='into:proj-beta']")
         assert _wait(app, lambda: state["moves"] == [{"encoded": "proj-atlas", "parent": "proj-beta"}]), state["moves"]
         assert not app.eval("() => document.getElementById('project-overlay').classList.contains('show')")
-        assert app.eval("() => !!document.querySelector('.hd-proj[data-enc=\"proj-atlas\"]')")
+        # Home redraws: Atlas now sits, folded away, under Beta.
+        assert _wait(app, lambda: app.eval("() => !!document.querySelector('.hd-proj[data-enc=\"proj-beta\"] .hd-fold')"))
         assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+def test_the_home_screen_list_is_a_tree_led_by_the_open_projects_line(browser):
+    """Home draws each sub-project under its parent, and at every level the
+    branch holding the open project comes first; the rest keep their order."""
+    app, _ = _app(browser)
+    try:
+        app.page.evaluate("() => setViewMode('homepage')")
+        app.page.wait_for_selector(".hd-proj[data-enc='proj-alpha'] .hd-fold")
+        rows = lambda: app.eval("""() => [...document.querySelectorAll('.hd-proj[data-enc]')]
+          .map(r => [r.querySelector('.nm').textContent, +r.dataset.depth])""")
+        # Gamma is the open project, on its own: it leads.  Alpha's family is
+        # not why anything is on top, so it starts folded.
+        assert _wait(app, lambda: rows() == [["Gamma", 0], ["Alpha", 0], ["Beta", 0]]), rows()
+        app.page.click(".hd-proj[data-enc='proj-alpha'] .hd-fold")
+        # Atlas sits under Alpha.
+        assert _wait(app, lambda: rows() == [["Gamma", 0], ["Alpha", 0], ["Atlas", 1], ["Beta", 0]]), rows()
+
+        order = app.eval("""() => _hpTreeOrder([
+            {encoded: 'a'}, {encoded: 'a1', parent: 'a'}, {encoded: 'a2', parent: 'a'},
+            {encoded: 'a2x', parent: 'a2'}, {encoded: 'a2y', parent: 'a2'},
+            {encoded: 'b'}, {encoded: 'c'}, {encoded: 'c1', parent: 'c'},
+            {encoded: 'loop1', parent: 'loop2'}, {encoded: 'loop2', parent: 'loop1'},
+          ], 'c1').map(([p, d]) => p.encoded + ':' + d)""")
+        # The open project's family first, then the others in their own order;
+        # a parent loop is still listed.
+        assert order[:6] == ["c:0", "c1:1", "a:0", "a1:1", "a2:1", "a2x:2"], order
+        deep = app.eval("""() => _hpTreeOrder([
+            {encoded: 'a'}, {encoded: 'a1', parent: 'a'}, {encoded: 'a2', parent: 'a'},
+            {encoded: 'a2x', parent: 'a2'}, {encoded: 'a2y', parent: 'a2'}, {encoded: 'b'},
+          ], 'a2y').map(([p, d]) => p.encoded + ':' + d)""")
+        # Inside the family the line down to the open project leads at each level.
+        assert deep == ["a:0", "a2:1", "a2y:2", "a2x:2", "a1:1", "b:0"], deep
+        assert {"loop1:0", "loop2:1"} <= set(order), order
+        # After the open project's family, newest activity first; a family
+        # counts its newest activity anywhere in it.
+        recent = app.eval("""() => _hpTreeOrder([
+            {encoded: 'old'}, {encoded: 'fam'}, {encoded: 'kidOld', parent: 'fam'}, {encoded: 'kidNew', parent: 'fam'},
+            {encoded: 'mid'}, {encoded: 'open'},
+          ], 'open', e => ({old: 10, fam: 5, kidOld: 20, kidNew: 90, mid: 50, open: 1})[e])
+          .map(([p, d]) => p.encoded + ':' + d)""")
+        assert recent == ["open:0", "fam:0", "kidNew:1", "kidOld:1", "mid:0", "old:0"], recent
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+def test_home_screen_folds_open_only_down_to_the_open_project(browser):
+    """A family on top because its sub-project is open unfolds down to it;
+    one on top because the top project itself is open stays folded, with the
+    family's counts on its row.  A tap overrides until the open project changes."""
+    app, state = _app(browser)
+    try:
+        app.page.evaluate("() => setViewMode('homepage')")
+        app.page.wait_for_selector(".hd-proj[data-enc='proj-alpha'] .hd-fold")
+        show = """(enc) => { localStorage.setItem('activeProject', enc);
+          document.getElementById('hd-side').innerHTML = _hpSideHtml(); }"""
+        rows = lambda: app.eval("""() => [...document.querySelectorAll('.hd-proj[data-enc]')]
+          .map(r => r.querySelector('.nm').textContent + (r.querySelector('.hd-fold') ? (r.querySelector('.hd-fold.open') ? ' v' : ' >') : ''))""")
+
+        # The open project is Atlas, a sub-project: Alpha unfolds to show it.
+        app.page.evaluate(show, "proj-atlas")
+        assert rows() == ["Alpha v", "Atlas", "Beta", "Gamma"], rows()
+
+        # The open project is Alpha itself: its family leads, folded, and
+        # its row carries Atlas's counts too (1+2 need you, 2+1 working).
+        app.page.evaluate(show, "proj-alpha")
+        assert rows() == ["Alpha >", "Beta", "Gamma"], rows()
+        cells = app.eval("""() => [...document.querySelectorAll(".hd-proj[data-enc='proj-alpha'] .ps-n")].map(n => +n.textContent || 0)""")
+        want = app.eval("""() => { const c = _hpCounts(), a = c['proj-alpha'] || {}, t = c['proj-atlas'] || {};
+          return ['needs', 'standby', 'working'].map(g => (a[g] || 0) + (t[g] || 0)); }""")
+        assert cells == want and sum(want) > 0, (cells, want)
+        assert "1 sub-project inside" in app.eval("""() => document.querySelector(".hd-proj[data-enc='proj-alpha'] .s").textContent""")
+
+        # A tap opens it, and the tap does not pick or open the project.
+        app.page.evaluate("() => { window.__opened = 0; window._hpOpenProject = () => { window.__opened++; }; }")
+        app.page.click(".hd-proj[data-enc='proj-alpha'] .hd-fold")
+        assert rows() == ["Alpha v", "Atlas", "Beta", "Gamma"], rows()
+        app.page.dblclick(".hd-proj[data-enc='proj-alpha'] .hd-fold")
+        assert app.eval("() => window.__opened") == 0
+
+        # Another open project: the rule sets the list again.
+        app.page.evaluate(show, "proj-beta")
+        app.page.evaluate(show, "proj-alpha")
+        assert rows() == ["Alpha >", "Beta", "Gamma"], rows()
+        assert not app.errors, app.errors
+    finally:
+        app.page.evaluate("(enc) => localStorage.setItem('activeProject', enc)", PROJECT)
+        app.close()
+
+
+def test_deleting_a_project_asks_twice(browser):
+    """Delete erases a project's sessions for good: two questions come first,
+    and saying no to either removes nothing."""
+    app, _ = _app(browser)
+    calls = []
+    app.page.route("**/api/delete-project", lambda r: (calls.append(1), r.fulfill(status=200, body='{"ok": true}', content_type="application/json")))
+    try:
+        app.page.evaluate("() => { deleteProjectOverlay('proj-beta', 'Beta'); }")
+        app.page.wait_for_selector("#pm-overlay #pm-confirm")
+        app.page.click("#pm-confirm")
+        app.page.wait_for_selector("#pm-overlay .pm-title:text('Delete for good?')")
+        assert "1 session" in app.eval("() => document.querySelector('#pm-overlay .pm-body').textContent")
+        app.page.click("#pm-cancel")
+        app.page.wait_for_timeout(300)
+        assert calls == []
+
+        app.page.evaluate("() => { deleteProjectOverlay('proj-beta', 'Beta'); }")
+        app.page.wait_for_selector("#pm-overlay #pm-confirm")
+        app.page.click("#pm-confirm")
+        app.page.wait_for_selector("#pm-overlay .pm-title:text('Delete for good?')")
+        app.page.click("#pm-confirm")
+        assert _wait(app, lambda: calls == [1]), calls
     finally:
         app.close()

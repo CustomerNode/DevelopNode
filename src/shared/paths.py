@@ -120,3 +120,11 @@ def sessions_dir(project: str = "") -> Path:
     Identical to what ``app.config._sessions_dir`` resolved to inside the
     engine process, where its active project was always empty."""
     return resolve_sessions_dir(project, "", claude_projects_dir(), REPO_ROOT)
+
+
+def is_sync_conflict_copy(name: str) -> bool:
+    """A file sync tool's copy of a transcript that two computers changed at
+    the same time (Syncthing names it ``<id>.sync-conflict-<date>-<device>.jsonl``).
+    It repeats the session it came from, so it is never listed as a session of
+    its own; the file stays on disk untouched."""
+    return ".sync-conflict-" in name

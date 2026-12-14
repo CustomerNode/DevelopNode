@@ -304,14 +304,17 @@ def test_the_pin_on_a_card_pins_and_unpins_without_opening_it(browser):
 @pytest.mark.slow
 def test_a_pinned_pin_is_one_colour_with_no_dot(browser):
     # Every pinned pin is one colour whatever the session's status (white in
-    # dark theme, the colour of Send's arrow; the Send colour in light) and
-    # draws no dot behind it, on cards and list rows alike.
+    # dark theme, the colour of Send's arrow; the Send colour in light; the
+    # slate ink of hairline.css in the hairline finish's light theme) and
+    # draws no dot behind it, on cards and list rows alike.  The theme follows
+    # the time of day by default, so either branch can run.
     rows = _sessions(pinned_index=2)
     rows[3]["pinned"] = True
     rows[2]["hold"] = "standby"
     look = ("(s) => { const e = document.querySelector(s), c = getComputedStyle(e);"
             " return [c.color, c.backgroundColor]; }")
     send = ("() => { if (document.documentElement.dataset.theme !== 'light') return 'rgb(255, 255, 255)';"
+            " if (document.documentElement.dataset.finish === 'hairline') return 'rgb(40, 48, 64)';"
             " const p = document.createElement('i'); p.style.color = 'var(--accent)';"
             " document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; }")
     for mode, sel in (("cards", ".wf-card[data-sid='{}'] .vn-pin.on"),

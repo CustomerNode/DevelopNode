@@ -3,6 +3,7 @@ replayed, failures run again, and a session's environment routes real pytest
 and Node jobs through it."""
 import importlib
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -318,6 +319,8 @@ def shutil_which(name):
     ("@playwright/test", "cli.js", ["test"], "--workers="),
 ])
 def test_a_sessions_js_test_run_is_capped_queued_and_replayed(tmp_path, pkg, script, args, cap):
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
     repo = _git_repo(tmp_path / "repo")
     fake = repo / "node_modules" / pkg
     fake.mkdir(parents=True)
@@ -331,6 +334,8 @@ def test_a_sessions_js_test_run_is_capped_queued_and_replayed(tmp_path, pkg, scr
 
 
 def test_a_sessions_node_job_goes_through_the_queue(tmp_path):
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
     repo = _git_repo(tmp_path / "repo")
     fake = repo / "node_modules" / "typescript" / "bin"
     fake.mkdir(parents=True)
@@ -449,3 +454,18 @@ def test_a_malformed_hold_is_ignored_and_the_queue_still_counts_memory(rq, tmp_p
     assert first[0] == "run", "a malformed hold made the queue skip its checks or hold the machine"
     assert first[1] is not None, "admission failed open instead of granting a lease"
     rq.finish(first[1], 1)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps no execute bit")
+def test_a_session_gives_the_stand_ins_their_execute_bit_back(tmp_path, monkeypatch):
+    """A copy synced from Windows drops the bit, and a PATH lookup then skips the stand-in."""
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    (shims / "go").write_text("#!/bin/sh\n", encoding="utf-8")
+    (shims / "go").chmod(0o644)
+    (shims / "go.cmd").write_text("@echo off\r\n", encoding="utf-8")
+    (shims / "go.cmd").chmod(0o644)
+    monkeypatch.setattr(package, "SHIMS_DIR", shims)
+    package.session_env({"PATH": "/usr/bin"})
+    assert os.access(shims / "go", os.X_OK)
+    assert not os.access(shims / "go.cmd", os.X_OK)       # the Windows twin is left as it is

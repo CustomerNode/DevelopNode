@@ -91,6 +91,7 @@ let viewMode = 'sessions';
 // Hash-based routing: URL hash overrides stored viewMode for direct-link support
 if (window.location.hash.startsWith('#kanban')) viewMode = 'kanban';
 if (window.location.hash.startsWith('#compose')) viewMode = 'compose';
+if (window.location.hash.startsWith('#home')) viewMode = 'homepage';
 // A fresh tab opened on /#kanban or /#compose while the STORED mode was
 // 'homepage': the boot script in index.html hid the sidebar
 // for the homepage before this file ran, and loadSessions() then calls
@@ -1047,8 +1048,8 @@ function _saveProjectFolds(folds) {
 // answers for them: a route it knows refuses a GET (405), one it lacks is a 404.
 let _subProjectsReady = false;
 function _probeSubProjects() {
-  if (_subProjectsReady) return;
-  fetch('/api/project-parent', { cache: 'no-store' }).then(r => {
+  if (_subProjectsReady) return Promise.resolve();
+  return fetch('/api/project-parent', { cache: 'no-store' }).then(r => {
     if (r.status === 404) return;
     _subProjectsReady = true;
     const overlay = document.getElementById('project-overlay');
@@ -1108,9 +1109,15 @@ async function _setProjectParent(encoded, parent) {
     if (typeof showToast === 'function') showToast(e.message || "Couldn't move the project. Try again.", true);
   }
   _renderProjectOverlay(true);
+  _redrawHomeProjects();
 }
 
-async function newSubProjectOverlay(encoded, parentName) {
+/** The Home screen lists the projects too: redraw it after a change (it does nothing while Home is not on screen). */
+function _redrawHomeProjects() {
+  if (typeof _updateHomepageStats === 'function') _updateHomepageStats();
+}
+
+async function newSubProjectOverlay(encoded, parentName, fromHome) {
   // Close the project overlay first so the prompt dialog has a clean backdrop
   closeProjectOverlay();
   const name = await showPrompt('New Sub-project', '<p>Name a sub-project of <strong>' + escHtml(parentName)
@@ -1125,7 +1132,7 @@ async function newSubProjectOverlay(encoded, parentName) {
     if (Array.isArray(data.projects)) _allProjects = data.projects;
     _unfoldProject(encoded);
     showToast('Created "' + String(name).trim() + '"');
-    openProjectOverlay();
+    if (fromHome) _redrawHomeProjects(); else openProjectOverlay();
   } catch (e) {
     showToast(e.message || "Couldn't create the sub-project. Try again.", true);
   }
@@ -1270,7 +1277,7 @@ function _wireProjectNest(list) {
 // sub-project, a move into another project or back to the top level), then
 // Rename and Delete.  "Move into" opens a second page listing the projects
 // that can take it.
-function _projectContextMenu(e, encoded, name) {
+function _projectContextMenu(e, encoded, name, from) {
   e.preventDefault();
   e.stopPropagation();
   const old = document.querySelector('.session-ctx-menu');
@@ -1286,6 +1293,14 @@ function _projectContextMenu(e, encoded, name) {
   // On the phone sheet a sub-project reads with the project it is in.
   const trail = t => (t.parent && byId.has(t.parent) ? _projectShortName(byId.get(t.parent)) + ' \u203a ' : '') + _projectShortName(t);
   const items = [];
+  const fromHome = from === 'home';
+  // On the Home screen the row only previews a project, so the menu starts
+  // with what you came to do: open it, or start work in it.
+  if (fromHome) {
+    items.push({ label: 'Open', icon: icons.open, action: 'open' },
+      { label: 'New session', icon: icons.plus, action: 'new-session' },
+      { divider: true });
+  }
   if (_subProjectsReady && !me.phoned && me.encoded) {
     if (me.parent) items.push({ label: 'Move to top level', icon: icons.open, action: 'top' });
     if (_projectDepth(encoded) < _PROJECT_MAX_DEPTH) items.push({ label: 'New sub-project…', icon: icons.plus, action: 'new-sub' });
@@ -1306,9 +1321,11 @@ function _projectContextMenu(e, encoded, name) {
   };
   const run = action => {
     shut();
-    if (action === 'rename') renameProjectOverlay(encoded, name);
-    else if (action === 'delete') deleteProjectOverlay(encoded, name);
-    else if (action === 'new-sub') newSubProjectOverlay(encoded, name);
+    if (action === 'open') _hpOpenProject(encoded);
+    else if (action === 'new-session') _hpNewSessionIn(encoded);
+    else if (action === 'rename') renameProjectOverlay(encoded, name);
+    else if (action === 'delete') deleteProjectOverlay(encoded, name, fromHome);
+    else if (action === 'new-sub') newSubProjectOverlay(encoded, name, fromHome);
     else if (action === 'top') _setProjectParent(encoded, '');
     else if (action.indexOf('into:') === 0) _setProjectParent(encoded, action.slice(5));
   };
@@ -1558,6 +1575,7 @@ async function renameProjectOverlay(encoded, currentName) {
       _allProjects = await res.json();
       const p = _allProjects.find(x => x.encoded === encoded);
       if (p) _updateProjectLabel(p);
+      _redrawHomeProjects();
     } else {
       showToast(data.error || 'Rename failed', true);
     }
@@ -1566,7 +1584,7 @@ async function renameProjectOverlay(encoded, currentName) {
   }
 }
 
-async function deleteProjectOverlay(encoded, name) {
+async function deleteProjectOverlay(encoded, name, fromHome) {
   const confirmed = await showConfirm('Delete Project', `<p>Delete <strong>${escHtml(name)}</strong> and all its sessions?</p><p>This cannot be undone.</p>`, {
     danger: true,
     confirmText: 'Delete',
@@ -1582,7 +1600,7 @@ async function deleteProjectOverlay(encoded, name) {
     if (data.ok) {
       showToast('Project deleted');
       await loadProjects();
-      openProjectOverlay();
+      if (fromHome) _redrawHomeProjects(); else openProjectOverlay();
     } else {
       showToast(data.error || 'Delete failed', true);
     }
@@ -4251,4 +4269,64 @@ function openAddDepartment() {
     e.stopPropagation();
     window.top.location.href = 'https://developnode.com/';
   }, true);
+})();
+
+// ── Which computer this window is on ──────────────────────────────────────
+// Two computers that share their sessions look identical, so the window title
+// names the computer: "DevelopNode · petunia". The name is the device label
+// the page already carries for the phone's home-screen icon (Mobile Command
+// settings; the computer's own name until someone changes it).
+(function () {
+  try {
+    var m = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+    var name = m && (m.getAttribute('content') || '').trim();
+    if (name && name !== 'DevelopNode' && document.title === 'DevelopNode') {
+      document.title = 'DevelopNode · ' + name;
+    }
+  } catch (e) { /* the plain title stays */ }
+})();
+
+// ── The session list follows the disk ────────────────────────────────────
+// A session file that appears or disappears behind this window (the other
+// computer's sync, or a conflict copy set aside) sends no event, so the list
+// kept rows the server no longer has, or missed new ones. Now and then, and
+// when the window comes back into view, compare the ids the server lists with
+// the ids shown, and reload the list only when they differ. The same
+// difference is acted on once, so a row the server keeps listing differently
+// can never make the list reload every minute.
+(function () {
+  var busy = false, lastActed = '';
+  function hiddenByList(s) {
+    var remaps = window._idRemaps || {};
+    return s.id.startsWith('_') || remaps[s.id] ||
+      (s.session_type && (s.session_type === 'planner' || s.session_type === 'title'));
+  }
+  async function check() {
+    if (busy || document.hidden || !window._initialLoadDone) return;
+    if (typeof allSessions === 'undefined' || typeof loadSessions !== 'function') return;
+    if (window.VNAllProjects && VNAllProjects.on()) return;
+    var proj = localStorage.getItem('activeProject') || '';
+    if (!proj) return;
+    busy = true;
+    try {
+      var r = await fetch('/api/sessions?project=' + encodeURIComponent(proj), { cache: 'no-store' });
+      if (!r.ok) return;
+      var fresh = (await r.json()).filter(function (s) { return !hiddenByList(s); });
+      if ((localStorage.getItem('activeProject') || '') !== proj) return;
+      var freshIds = new Set(fresh.map(function (s) { return s.id; }));
+      var shownIds = new Set(allSessions.map(function (s) { return s.id; }));
+      var gone = allSessions.filter(function (s) {
+        return !freshIds.has(s.id) && s.id !== liveSessionId && !s.unsent;
+      }).map(function (s) { return '-' + s.id; });
+      var added = fresh.filter(function (s) { return !shownIds.has(s.id); })
+        .map(function (s) { return '+' + s.id; });
+      var diff = gone.concat(added).sort().join(',');
+      if (!diff || diff === lastActed) return;
+      lastActed = diff;
+      loadSessions();
+    } catch (e) { /* next check */ } finally { busy = false; }
+  }
+  setInterval(check, 60000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
+  window._checkSessionListDrift = check;
 })();

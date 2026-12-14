@@ -128,6 +128,11 @@
     ['filter', 'Filter sessions', function () { if (typeof toggleFilterMenu === 'function') toggleFilterMenu(); }],
     ['sort', 'Sort and display', function () { if (typeof toggleSidebarMenu === 'function') toggleSidebarMenu(); }],
     ['sync', 'Sync', function () { if (typeof openGitSyncBoth === 'function') openGitSyncBoth(); }],
+    ['projects', 'Projects', function () { if (typeof openProjectOverlay === 'function') openProjectOverlay(); }],
+    ['home', 'Home', function () { if (typeof setViewMode === 'function') setViewMode('homepage'); }],
+    ['workflow', 'Workflow', function () { if (window.VNViews) VNViews.go('workflow'); }],
+    ['workforce', 'Workforce', function () { if (typeof setViewMode === 'function') setViewMode('workplace'); }],
+    ['subsessions', 'Subsessions', function () { if (typeof setViewMode === 'function') setViewMode('compose'); }],
     ['fleet', 'Where agents are', function () { if (typeof openAgentFleet === 'function') openAgentFleet(); }],
     ['doom', 'Needs you', function () { if (window.VNDoom) VNDoom.open(); }],
     ['settings', 'Settings', function () { if (typeof toggleHdrSys === 'function') toggleHdrSys(); }],
@@ -140,6 +145,11 @@
     sync: _svg('<path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4 4 0 0 1 .5 7.97"/><path d="M12 12v8M9 15l3-3 3 3"/>'),
     doom: _svg('<rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 8 6 4-6 4Z"/>'),
     fleet: _svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>'),
+    projects: _svg('<path d="M3 6a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+    home: _svg('<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/>'),
+    workflow: _svg('<path d="M4 6h16M4 12h10M4 18h6"/>'),
+    workforce: _svg('<circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M16 5a3 3 0 0 1 0 6M21 20a6 6 0 0 0-4-5.6"/>'),
+    subsessions: _svg('<rect x="3" y="4" width="18" height="6" rx="1.5"/><path d="M7 10v4h4M7 14v4h4"/><rect x="11" y="12" width="10" height="4" rx="1"/><rect x="11" y="17" width="10" height="4" rx="1"/>'),
     settings: _svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>'),
     theme: _svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>')
   };

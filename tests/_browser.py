@@ -344,7 +344,7 @@ def _new_warm_page(key, ctx):
     state = page._vn = _WarmState(key, ctx)
     state.cdp = ctx.new_cdp_session(page)
     page.on("request", lambda r: _note_origin(state, r.url))
-    state.events = {k: dict(v) for k, v in page._impl_obj._events.items()}
+    state.events = {k: _copy_handlers(v) for k, v in page._impl_obj._events.items()}
     return page
 
 
@@ -370,7 +370,9 @@ def _reset_page(page) -> None:
     impl = page._impl_obj
     impl._events.clear()
     for name, handlers in state.events.items():
-        impl._events[name] = _handlers(handlers)
+        impl._events[name] = _copy_handlers(handlers)
+    if hasattr(impl, "_events_count"):     # Playwright's own emitter counts event names
+        impl._events_count = len(impl._events)
     for item in state.disposables:
         with contextlib.suppress(Exception):
             item.dispose()
@@ -407,8 +409,15 @@ def _reset_page(page) -> None:
 CLEARED = "cookies,file_systems,indexeddb,local_storage,websql,service_workers,cache_storage"
 
 
-def _handlers(saved):
-    return collections.OrderedDict(saved)
+def _copy_handlers(saved):
+    """A copy of one event's listeners.  Older Playwright releases used pyee, which
+    keeps an ordered dict per event; later releases have their own emitter,
+    which keeps one listener, or a list of them when there are several."""
+    if isinstance(saved, dict):
+        return collections.OrderedDict(saved)
+    if isinstance(saved, list):
+        return list(saved)
+    return saved
 
 
 def warm_page(browser, options: dict, size: dict):

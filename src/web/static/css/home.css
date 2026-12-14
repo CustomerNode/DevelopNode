@@ -60,6 +60,10 @@
 .hd-proj.on { background: rgba(var(--bt), .035); }
 .hd-proj.on::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent); }
 .hd-add { border-bottom: 0; }
+/* A sub-project sits under its parent, indented one step per level, with a
+   smaller initial (as in the Projects window); _hpTreeOrder in toolbar.js. */
+.hd-proj.hd-kid { padding-left: calc(14px + var(--hd-d, 1) * 24px); grid-template-columns: 24px minmax(0, 1fr) auto; }
+.hd-proj.hd-kid .hd-mono { font-size: 11px; }
 .hd-proj:focus-visible { outline: 2px solid rgba(124, 124, 255, .7); outline-offset: 2px; }
 .hd-pt { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .hd-pt .nm { font: 600 14px var(--font-sans); color: var(--text-heading); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -160,4 +164,5 @@
   .hd-proj:hover { background: none; }
   .hd-proj:hover { border-color: rgba(var(--bt), .06); }
   .hd-ps-head { padding-right: 2px; }
+  .hd-proj.hd-kid { padding-left: calc(2px + var(--hd-d, 1) * 22px); }
 }

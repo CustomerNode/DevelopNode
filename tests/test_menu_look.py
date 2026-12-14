@@ -81,7 +81,7 @@ def test_the_sidebar_menu_is_four_rows_whose_lists_open_beside_it(browser):
     pg.locator("#sidebar-menu-btn").click()
     dd = pg.locator("#sidebar-menu-dropdown")
     assert dd.locator(":scope > .sidebar-menu-sub").all_inner_texts()[0].startswith("Sort")
-    assert dd.locator(":scope > .sidebar-menu-sub").count() == 4
+    assert dd.locator(":scope > .sidebar-menu-sub").count() == 3
     assert dd.bounding_box()["height"] < 220
     assert pg.locator("#sidebar-menu-sort-val").inner_text().strip()     # the current sort, beside Sort
     dd.locator(".sidebar-menu-sub", has_text="Sort").hover()
@@ -103,7 +103,7 @@ def test_on_a_phone_menus_are_sheets_with_lists_in_place(browser):
     pg = app.page
     pg.evaluate("toggleSidebarMenu()")
     sheet = pg.locator("#mobile-sheet")
-    assert sheet.locator(".sheet-item").count() == 4
+    assert sheet.locator(".sheet-item").count() == 3
     sheet.locator(".sheet-item", has_text="Sort").click()
     assert "Oldest first" in sheet.inner_text()
     assert sheet.locator(".sheet-item .vn-ctx-tick").count() == 1          # the current sort is ticked

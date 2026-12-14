@@ -2,7 +2,8 @@
 
 ``src/web/static/js/view-rail.js`` adds one button among the rail's bottom
 icons, under the cloud and above Settings.  It always shows the same icon; a press opens a menu in the look of the
-Settings menu: Sessions, Tasks, Where agents are and, under a line, Needs you.
+Settings menu: Projects, then under a line every view (Home, Sessions, Tasks,
+Workflow, Workforce, Subsessions, Where agents are) and, under a line, Needs you.
 The view on screen has a tick; it is the way back to Sessions from the agents
 view, which is drawn over the app.
 
@@ -79,8 +80,8 @@ def test_a_press_opens_the_menu_with_needs_you_under_a_line(browser):
         icon = app.eval("() => document.querySelector('#vn-views .vv-trg').innerHTML")
         page.locator("#vn-views .vv-trg").click()
         assert app.eval(OPEN)
-        assert app.eval("() => [...document.querySelectorAll('#vn-views .vv-menu > *')].map(e => e.dataset.view || 'line')") == ["sessions", "tasks", "fleet", "line", "doom"]
-        assert app.eval("() => [...document.querySelectorAll('#vn-views [data-view] span')].map(s => s.textContent)") == ["Sessions", "Tasks", "Where agents are", "Needs you"]
+        assert app.eval("() => [...document.querySelectorAll('#vn-views .vv-menu > *')].map(e => e.dataset.view || 'line')") == ["projects", "line", "home", "sessions", "tasks", "workflow", "workforce", "subsessions", "fleet", "line", "doom"]
+        assert app.eval("() => [...document.querySelectorAll('#vn-views [data-view] span')].map(s => s.textContent)") == ["Projects", "Home", "Sessions", "Tasks", "Workflow", "Workforce", "Subsessions", "Where agents are", "Needs you"]
         assert app.eval(ON) == ["sessions"]
         menu, btn = page.locator("#vn-views .vv-menu").bounding_box(), page.locator("#vn-views .vv-trg").bounding_box()
         assert menu["x"] > btn["x"] + btn["width"] and menu["y"] + menu["height"] <= btn["y"] + btn["height"] + 1   # beside it, growing upward
@@ -107,11 +108,11 @@ def test_tasks_opens_the_task_columns_and_sessions_comes_back(browser):
         assert app.eval(ON) == ["tasks"]
         page.locator("#vn-views [data-view=sessions]").click()
         page.wait_for_function("viewMode === 'sessions' && !location.hash.startsWith('#kanban')")   # the fade has finished
-        # A view the menu does not hold ticks nothing.
+        # A view switched to from elsewhere is ticked here too.
         app.eval("() => { setViewMode('workplace'); }")
         page.wait_for_function("viewMode === 'workplace'")
         page.locator("#vn-views .vv-trg").click()
-        assert app.eval(ON) == []
+        assert app.eval(ON) == ["workforce"]
     finally:
         app.close()
 
@@ -183,3 +184,44 @@ def test_a_phone_has_no_view_button(browser):
         assert "fleet" in items and "doom" in items                         # both stay in the More menu there
     finally:
         app.close()
+
+
+def test_every_place_to_go_opens_from_it_and_is_ticked(browser):
+    """The menu is the one list of places: each entry opens its view and ticks it."""
+    app = _app(browser)
+    try:
+        page = app.page
+        for view, mode in (("home", "homepage"), ("workforce", "workplace"), ("subsessions", "compose"), ("sessions", "sessions")):
+            _pick(page, view)
+            page.wait_for_function(f"viewMode === '{mode}'")
+            page.locator("#vn-views .vv-trg").click()
+            assert app.eval(ON) == [view]
+            page.keyboard.press("Escape")
+        _pick(page, "workflow")
+        page.wait_for_function("viewMode === 'kanban' && location.hash === '#kanban'")
+        assert app.eval("() => window.VNFeed ? VNFeed.mode() : 'feed'") != "tasks"     # the feed, not the columns
+        page.locator("#vn-views .vv-trg").click()
+        assert app.eval(ON) == ["workflow"]
+    finally:
+        app.close()
+
+
+def test_projects_opens_the_projects_window_and_is_never_ticked(browser):
+    app = _app(browser)
+    try:
+        page = app.page
+        app.eval("() => { window.__opened = 0; window.openProjectOverlay = () => { window.__opened++; }; }")
+        _pick(page, "projects")
+        assert app.eval("() => window.__opened") == 1
+        page.locator("#vn-views .vv-trg").click()
+        assert app.eval(ON) == ["sessions"]
+    finally:
+        app.close()
+
+
+def test_the_session_list_menu_no_longer_repeats_the_views():
+    html = (ROOT / "src" / "web" / "templates" / "index.html").read_text("utf-8")
+    assert "Other views" not in html
+    js = (STATIC / "js" / "topbar.js").read_text("utf-8")
+    for item in ("'projects'", "'home'", "'workflow'", "'workforce'", "'subsessions'"):
+        assert item in js                                                    # the phone's More menu holds them too

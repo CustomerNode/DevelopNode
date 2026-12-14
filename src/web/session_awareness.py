@@ -13,7 +13,7 @@ import os
 import threading
 import time
 
-from .config import cwd_matches_active_project, _encode_cwd
+from .config import state_in_project, _encode_cwd
 
 # ---------------------------------------------------------------------------
 # Caps
@@ -199,8 +199,7 @@ def build_cross_session_context(
             continue
 
         # Skip sessions from other projects
-        session_cwd = state.get("cwd", "")
-        if session_cwd and not cwd_matches_active_project(session_cwd, project=project):
+        if not state_in_project(state, project):
             continue
 
         # Build the line

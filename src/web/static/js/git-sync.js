@@ -1740,8 +1740,15 @@ async function _startFixSession(title, preview, prompt) {
   let cwd = (typeof _currentProjectDir === 'function') ? _currentProjectDir() : '';
   let project = localStorage.getItem('activeProject') || '';
   if (repo) {
-    cwd = repo.root;
+    // The session starts in the project's folder (that is what lists it under
+    // the project).  When that folder is another copy of the repository, the
+    // work still happens in the copy that ran the check.
+    cwd = repo.cwd || repo.root;
     project = repo.project;
+    if (cwd !== repo.root) {
+      prompt = 'The copy of this repository that ran this check is ' + repo.root +
+        '. Run every command and make every edit there, not in the folder this session started in.\n\n' + prompt;
+    }
     if (localStorage.getItem('activeProject') !== repo.project) {
       const known = (typeof _allProjects !== 'undefined') && _allProjects.some(p => p.encoded === repo.project);
       if (known && typeof setProject === 'function') {

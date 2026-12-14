@@ -496,6 +496,35 @@ function _hpCountCells(c) {
   }).join('') + '</span>';
 }
 
+/** The projects as a tree: each sub-project under its parent, indented by
+ *  ``depth``.  At every level the branch holding the open project comes
+ *  first, so the open project's whole family leads the list and, inside it,
+ *  the line down to the open project leads too; everything else keeps the
+ *  server's order.  Returns ``[[project, depth], ...]``. */
+function _hpTreeOrder(list, act) {
+  const by = new Map(list.map(p => [p.encoded, p]));
+  const parentOf = p => (p.parent && p.parent !== p.encoded && by.has(p.parent)) ? p.parent : '';
+  const kids = new Map();
+  list.forEach(p => { const k = parentOf(p); if (!kids.has(k)) kids.set(k, []); kids.get(k).push(p); });
+  const line = new Set();
+  for (let q = by.get(act), n = 0; q && n < 8; q = by.get(parentOf(q)), n++) line.add(q.encoded);
+  const out = [], seen = new Set();
+  const walk = (k, depth) => {
+    const sibs = (kids.get(k) || []).slice().sort((x, y) => line.has(y.encoded) - line.has(x.encoded));
+    sibs.forEach(p => {
+      if (seen.has(p.encoded)) return;
+      seen.add(p.encoded);
+      out.push([p, Math.min(depth, 2)]);
+      walk(p.encoded, depth + 1);
+    });
+  };
+  walk('', 0);
+  // A project whose parents loop back on themselves is never reached from
+  // the top: list it at the top level rather than lose it.
+  list.forEach(p => { if (!seen.has(p.encoded)) { seen.add(p.encoded); out.push([p, 0]); walk(p.encoded, 1); } });
+  return out;
+}
+
 function _hpSideHtml() {
   const act = _hpActiveEnc();
   const sel = _hpSel || act;
@@ -504,13 +533,13 @@ function _hpSideHtml() {
   const label = (typeof _PS_LABEL !== 'undefined') ? _PS_LABEL : { needs: 'Needs you', standby: 'Standby', working: 'Working' };
   const head = '<div class="ps-head hd-ps-head" aria-hidden="true"><span></span>'
     + groups.map(g => `<span title="${label[g]}">${typeof _psIcon === 'function' ? _psIcon(g) : ''}</span>`).join('') + '</div>';
-  const list = _hpProjects().slice().sort((x, y) => (y.encoded === act) - (x.encoded === act));
-  const rows = list.map(p => {
+  const rows = _hpTreeOrder(_hpProjects(), act).map(([p, depth]) => {
     const name = _projectShortName(p);
     const d = _hpDetail[p.encoded];
     const last = p.encoded === act ? _hpProjectView(act).last : (d && d.last_ts);
-    return `<button type="button" class="hd-proj${p.encoded === sel ? ' on' : ''}" data-enc="${escHtml(p.encoded)}" onclick="_hpChoose(this.dataset.enc)" ondblclick="_hpOpenProject(this.dataset.enc)">`
-      + _hpMono(name, 28)
+    const kid = depth ? ` hd-kid" style="--hd-d:${depth}` : '';
+    return `<button type="button" class="hd-proj${p.encoded === sel ? ' on' : ''}${kid}" data-enc="${escHtml(p.encoded)}" data-depth="${depth}" onclick="_hpChoose(this.dataset.enc)" ondblclick="_hpOpenProject(this.dataset.enc)" oncontextmenu="_hpProjectMenu(event, this.dataset.enc)">`
+      + _hpMono(name, depth ? 24 : 28)
       + `<span class="hd-pt"><span class="nm">${escHtml(name)}</span><span class="s">${p.session_count || 0} session${p.session_count === 1 ? '' : 's'}${last ? ' · ' + _hpAgo(last) : ''}</span></span>`
       + _hpCountCells(counts[p.encoded])
       + `</button>`;
@@ -582,6 +611,26 @@ async function _hpOpenOther(enc, sid) {
   _hpSel = null;
   if (typeof selectProjectFromOverlay === 'function') await selectProjectFromOverlay(enc);
   if (typeof openInGUI === 'function') openInGUI(sid);
+}
+/** Right-click a project row: the project menu of the Projects window, led by Open and New session. */
+function _hpProjectMenu(e, enc) {
+  if (typeof _projectContextMenu !== 'function') return;
+  e.preventDefault();
+  e.stopPropagation();
+  const p = _hpProjects().find(x => x.encoded === enc);
+  if (!p) return;
+  const at = { clientX: e.clientX, clientY: e.clientY, preventDefault() {}, stopPropagation() {} };
+  // Moving projects is offered once the server is known to keep the tree.
+  const ready = typeof _probeSubProjects === 'function' ? _probeSubProjects() : null;
+  Promise.resolve(ready).catch(() => {}).then(() => _projectContextMenu(at, enc, _projectShortName(p), 'home'));
+}
+/** Start a new session in a project, switching to it first when it is another one. */
+async function _hpNewSessionIn(enc) {
+  if (enc && enc !== _hpActiveEnc()) {
+    _hpSel = null;
+    if (typeof selectProjectFromOverlay === 'function') await selectProjectFromOverlay(enc);
+  }
+  if (typeof addNewAgent === 'function') addNewAgent();
 }
 function _hpAddProject() {
   if (typeof openProjectOverlay === 'function') openProjectOverlay();

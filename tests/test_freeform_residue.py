@@ -47,6 +47,16 @@ def snapshot() -> dict:
     return out
 
 
+def contents() -> dict:
+    """Every Freeform-named file under the real data folder, with its text."""
+    out = {}
+    if DATA.is_dir():
+        for p in DATA.rglob("*"):
+            if p.is_file() and _NAMES.search(p.name):
+                out[str(p.relative_to(DATA))] = p.read_text(encoding="utf-8", errors="replace")
+    return out
+
+
 def test_the_freeform_files_are_sandboxed_for_every_test():
     from shared import freeform as sw
     for path in (sw.STORE_PATH, sw.OBSERVATION_PATH, sw.TAB_USE_PATH):
@@ -73,10 +83,22 @@ def test_the_isolation_corpus_runner_writes_nothing_to_the_real_data_folder(tmp_
     corpus = tmp_path / "corpus.json"
     corpus.write_text(json.dumps([card(freeform="A stray text. It is deferred and untested."),
                                   done(freeform="Known limitation: untested."), card()]), encoding="utf-8")
-    before = snapshot()
+    before = contents()
     _run(SRC_ROOT / "src", corpus, tmp_path)
-    assert snapshot() == before, "the corpus child wrote Freeform files into the real data folder"
-    assert any((tmp_path / "freeform-data").iterdir()), "the child wrote nothing at all, so this proved nothing"
+    after = contents()
+    scratch = tmp_path / "freeform-data"
+    assert any(scratch.iterdir()), "the child wrote nothing at all, so this proved nothing"
+    # The child runs for seconds, and the machine's own sessions keep writing these files meanwhile
+    # (a summary passing the stop appends a metrics line), so "unchanged" would race them.  What the
+    # child writes is marked by the digests of the corpus cards: none may appear in the real folder
+    # more often than before.
+    marks = set(re.findall(r'"card":\s*"([0-9a-f]{8,})"', "".join(p.read_text(encoding="utf-8")
+                                                                 for p in scratch.iterdir())))
+    assert marks, "the child's writes carry no card digest, so this proved nothing"
+    for name, text in after.items():
+        for mark in marks:
+            assert text.count(mark) <= before.get(name, "").count(mark), (
+                f"the corpus child wrote Freeform files into the real data folder ({name})")
 
 
 def test_only_reviewed_freeform_tests_start_a_child_process():

@@ -99,9 +99,18 @@ _SID_OK = frozenset("0123456789abcdefABCDEF-")
 
 
 def session_own_cwd(session_id: str) -> str:
-    """The folder a saved session runs in: the ``cwd`` its transcript records.
-    Looks in every project folder (a session id is unique).  '' when there is
-    no transcript or it records no folder."""
+    """The folder a saved session runs in: the folder of the project its
+    transcript is filed under.  Looks in every project folder (a session id
+    is unique).
+
+    The project folder decides, not the first ``cwd`` the transcript
+    records: a session moved to another project (a sub-project made for it)
+    keeps its old folder on every earlier line, and waking it there filed it
+    back under the project it left.  In order: the project folder's name
+    decoded to an existing directory (read from the disk, so its spelling is
+    real), else a recorded ``cwd`` among the first lines whose encoding is
+    that name, else the first recorded ``cwd`` (a name that decodes to no
+    folder).  '' when there is no transcript."""
     if not session_id or len(session_id) > 64 or not set(session_id) <= _SID_OK:
         return ""
     import json
@@ -115,6 +124,14 @@ def session_own_cwd(session_id: str) -> str:
         f = d / f"{session_id}.jsonl"
         if not f.is_file():
             continue
+        home = d.name.lower()
+        try:
+            decoded = _cfg._decode_project(d.name)
+        except Exception:
+            decoded = ""
+        if decoded and _cfg._encode_cwd(decoded).lower() == home and Path(decoded).is_dir():
+            return decoded
+        first = ""
         try:
             with open(f, encoding="utf-8", errors="replace") as fh:
                 for i, line in enumerate(fh):
@@ -126,10 +143,15 @@ def session_own_cwd(session_id: str) -> str:
                         cwd = json.loads(line).get("cwd")
                     except ValueError:
                         continue
-                    if isinstance(cwd, str) and cwd and Path(cwd).is_dir():
+                    if not isinstance(cwd, str) or not cwd:
+                        continue
+                    if _cfg._encode_cwd(cwd).lower() == home and Path(cwd).is_dir():
                         return cwd
+                    if not first and Path(cwd).is_dir():
+                        first = cwd
         except OSError:
             return ""
+        return first
     return ""
 
 

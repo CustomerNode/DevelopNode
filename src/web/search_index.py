@@ -44,6 +44,8 @@ import threading
 import time
 from pathlib import Path
 
+from shared.paths import is_sync_conflict_copy
+
 from . import config
 from .session_store import _get_deleted_ids, _get_remapped_ids, _get_utility_ids
 
@@ -279,7 +281,7 @@ def _ensure_index_locked(project: str) -> None:
         for f in proj_dir.glob("*.jsonl"):
             # Underscore-prefixed stems are metadata files (_session_names
             # etc.), never transcripts — same exclusion as all_sessions().
-            if f.stem.startswith("_"):
+            if f.stem.startswith("_") or is_sync_conflict_copy(f.name):
                 continue
             try:
                 st = f.stat()

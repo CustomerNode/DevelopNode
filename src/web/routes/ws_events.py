@@ -268,6 +268,18 @@ def _with_card_template(text: str, session_id: str = "", cwd: str = "") -> str:
         return text
 
 
+def _is_slash_command(text: str) -> bool:
+    """True for a bare CLI command such as ``/compact`` or ``/clear``.
+
+    The CLI runs a message as a command only when the whole message is the
+    command.  Anything wrapped around it (the mobile preamble, a tone note, a
+    summary template) turns it into ordinary text the model has to answer.
+    Same test the engine uses for command turns (session_manager.send_message).
+    """
+    s = (text or "").strip()
+    return s.startswith("/") and " " not in s and "\n" not in s
+
+
 def _with_mobile_preamble(text: str) -> str:
     """Prepend the headless-mobile preamble to an outgoing user message."""
     if not text:
@@ -537,9 +549,8 @@ def register_ws_events(socketio, app):
 
     def _filter_sessions_for_project(sessions: list, project: str = "") -> list:
         """Return only sessions whose cwd matches the active project."""
-        from ..config import cwd_matches_active_project
-        return [s for s in sessions
-                if not s.get("cwd") or cwd_matches_active_project(s["cwd"], project=project)]
+        from ..config import state_in_project
+        return [s for s in sessions if state_in_project(s, project)]
 
     @socketio.on('connect')
     def handle_connect():
@@ -932,10 +943,11 @@ def register_ws_events(socketio, app):
         # inject the headless-mobile preamble into the message text on every
         # Tailscale turn. Client strips the ⟦VN-MOBILE⟧ block from display.
         _typed = text
-        text = _with_tone_note(text)
-        if _is_tailnet_turn(data):
-            text = _with_mobile_preamble(text)
-        text += _with_card_template(_typed, session_id)[len(_typed):]
+        if not _is_slash_command(_typed):
+            text = _with_tone_note(text)
+            if _is_tailnet_turn(data):
+                text = _with_mobile_preamble(text)
+            text += _with_card_template(_typed, session_id)[len(_typed):]
 
         if _pace_refusal(session_id):
             return

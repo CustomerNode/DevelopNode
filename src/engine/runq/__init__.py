@@ -55,4 +55,25 @@ def session_env(env: dict) -> dict:
     entries = [p for p in out.get(path_key, "").split(os.pathsep) if p]
     if str(SHIMS_DIR) not in entries:
         out[path_key] = os.pathsep.join([str(SHIMS_DIR), *entries])
+    _make_shims_runnable()
     return out
+
+
+def _make_shims_runnable() -> None:
+    """Give the POSIX stand-ins their execute bit back if a copy dropped it.
+
+    A PATH lookup skips a file without it, so ``go test`` ran unqueued. A
+    folder synced from a Windows machine (which keeps no execute bits) or a
+    checkout with ``core.fileMode`` off loses the bit whenever the file is
+    rewritten there.
+    """
+    if os.name == "nt":
+        return
+    try:
+        for shim in SHIMS_DIR.iterdir():
+            if shim.suffix == "" and shim.is_file():
+                mode = shim.stat().st_mode
+                if mode & 0o111 != 0o111:
+                    shim.chmod(mode | 0o111)
+    except OSError:
+        pass

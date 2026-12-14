@@ -20,6 +20,7 @@ scans before publishing.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -118,6 +119,7 @@ def ensure_installed(repo: Path = ROOT) -> str:
                              capture_output=True, text=True, timeout=10, creationflags=_NO_WINDOW)
         now = cur.stdout.strip()
         if now == HOOKS_DIR:
+            _make_runnable(repo / HOOKS_DIR)
             return "installed"
         if now:
             return f"left alone: core.hooksPath is {now}"
@@ -128,9 +130,30 @@ def ensure_installed(repo: Path = ROOT) -> str:
             return "no hooks folder"
         subprocess.run(["git", "-C", str(repo), "config", "core.hooksPath", HOOKS_DIR],
                        capture_output=True, timeout=10, creationflags=_NO_WINDOW, check=True)
+        _make_runnable(repo / HOOKS_DIR)
         return "installed now"
     except Exception as e:
         return f"not installed: {e}"
+
+
+def _make_runnable(folder: Path) -> None:
+    """Give the hooks their execute bit back if a copy dropped it.
+
+    Git skips a hook without it, with only a hint, so the scan never ran. A
+    folder synced from a Windows machine (which keeps no execute bits) or a
+    checkout with ``core.fileMode`` off loses the bit whenever the file is
+    rewritten there.
+    """
+    if os.name == "nt":
+        return
+    try:
+        for hook in folder.iterdir():
+            if hook.is_file() and "." not in hook.name:
+                mode = hook.stat().st_mode
+                if mode & 0o111 != 0o111:
+                    hook.chmod(mode | 0o111)
+    except OSError:
+        pass
 
 
 def _load_scanner_package() -> None:

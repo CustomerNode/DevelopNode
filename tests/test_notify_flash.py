@@ -58,6 +58,9 @@ SOCKET_JS = STATIC / "js" / "socket.js"
 WARN = "⚠ Approval needed"
 STALLED = "⚠ Session stalled"
 PAGE = "DevelopNode"
+# The real page names the computer it runs on in its title (app.js).
+DEVICE = "VibeNode"
+REAL_PAGE = f"{PAGE} \u00b7 {DEVICE}"
 
 # A browser small enough to run notify.js in Node: a document with a title and
 # a visibility state, timers on a fake clock, a <link rel=icon>, Image and
@@ -1292,7 +1295,7 @@ def page():
     from jinja2 import Environment, FileSystemLoader
 
     index = Environment(loader=FileSystemLoader(str(TEMPLATES))).get_template("index.html").render(
-        versioned_static=lambda f: f"/static/{f}", a2hs_title="VibeNode")
+        versioned_static=lambda f: f"/static/{f}", a2hs_title=DEVICE)
 
     def route(route, request):
         url = request.url
@@ -1355,7 +1358,7 @@ CARD = {"id": "c1", "title": "Release 4.2", "source": "pipeline", "since": 1,
 def _reset(page):
     page.evaluate("""() => { window.__push('approvals_open', {open: [], ttl_ms: 10000});
                              window.__setHidden(false); window.__titles.length = 0; }""")
-    assert page.title() == PAGE
+    assert page.title() == REAL_PAGE
 
 
 @pytest.mark.slow
@@ -1366,14 +1369,14 @@ def test_real_page_the_title_flashes_while_open_and_stops_on_the_answer(page):
     page.evaluate("d => window.__push('external_notice', d)", dict(CARD, id="c1"))
     page.evaluate("d => window.__push('approvals_open', d)", {"open": [CARD], "ttl_ms": 10000})
     _tick_until(page, f"document.title === {json.dumps(WARN)}")
-    _tick_until(page, f"document.title === {json.dumps(PAGE)}")
+    _tick_until(page, f"document.title === {json.dumps(REAL_PAGE)}")
     _tick_until(page, f"document.title === {json.dumps(WARN)}")
     # The dot is drawn once the logo image has loaded (real I/O, not the clock).
     page.wait_for_function("window.__icon().startsWith('data:image/png')", timeout=5000)
     assert page.evaluate("VNNotify.state().flashing") is True
 
     page.evaluate("window.__push('approvals_open', {open: [], ttl_ms: 10000})")   # answered
-    assert page.title() == PAGE, "the title goes back in the same turn as the snapshot"
+    assert page.title() == REAL_PAGE, "the title goes back in the same turn as the snapshot"
     assert page.evaluate("window.__icon()") == icon
     page.evaluate("window.__titles.length = 0")
     _run_for(page, 3500)
@@ -1392,7 +1395,7 @@ def test_real_page_a_release_finished_ping_and_a_stale_approval_never_flash(page
     page.evaluate("""window.__push('external_notice', {title: '4.2: live',
         message: 'Released in 9m 12s', source: 'pipeline', id: ''})""")
     _run_for(page, 3500)
-    assert page.evaluate("window.__titles") == [] and page.title() == PAGE
+    assert page.evaluate("window.__titles") == [] and page.title() == REAL_PAGE
     assert page.evaluate("VNNotify.state().flashing") is False
 
 
@@ -1404,7 +1407,7 @@ def test_real_page_the_flash_dies_with_its_lease(page):
     page.evaluate("d => window.__push('approvals_open', d)", {"open": [dict(CARD, id="c9")], "ttl_ms": 2500})
     _tick_until(page, f"document.title === {json.dumps(WARN)}")
     _tick_until(page, "VNNotify.state().flashing === false", ticks=6)
-    assert page.title() == PAGE
+    assert page.title() == REAL_PAGE
     page.evaluate("window.__titles.length = 0")
     _run_for(page, 2500)
     assert page.evaluate("window.__titles") == []

@@ -731,7 +731,7 @@ class ClaudeJsonlStore(ChatStore):
                     "Healed session %s: removed %d unreplayable-thinking "
                     "entries", jsonl_path.name, removed,
                 )
-                with open(jsonl_path, "w", encoding="utf-8") as f:
+                with open(jsonl_path, "w", encoding="utf-8", newline="") as f:
                     f.writelines(new_lines)
             return changed
         except Exception as e:
@@ -1091,7 +1091,9 @@ class ClaudeJsonlStore(ChatStore):
             )
             # Atomic-ish: temp + os.replace so a partial write is never persisted.
             tmp = jsonl_path.with_name(jsonl_path.name + ".prepare.tmp")
-            with open(tmp, "w", encoding="utf-8") as f:
+            # newline="": lines keep "\n"; text mode on Windows wrote "\r\n"
+            # on every line, so the whole file changed on each resume there.
+            with open(tmp, "w", encoding="utf-8", newline="") as f:
                 f.writelines(new_lines)
             os.replace(tmp, jsonl_path)
             return True

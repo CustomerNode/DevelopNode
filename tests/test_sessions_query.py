@@ -345,3 +345,26 @@ class TestCachedDaemonStates:
         c.get(f"/api/sessions?project={project}")
         c.get(f"/api/sessions?project={project}")
         assert sm.get_all_states.call_count == 2
+
+
+class TestMovedLiveSession:
+    """A running session keeps the folder it started in; once its
+    conversation moves to another project (a sub-project made for it), the
+    project it left lists it no more, and the project it went to does."""
+
+    def test_listed_where_its_transcript_is(self, app, projects_root, project, seeded):
+        sub = project + "-subprojects-garden"
+        (projects_root / sub).mkdir()
+        _write(projects_root / sub, "moved", [
+            _line("user", "Water the tomatoes", _iso(0), "moved"),
+            _line("assistant", "ok", _iso(0), "moved")])
+        app.session_manager.get_all_states.return_value = [
+            # Started in the parent project, still running there.
+            {"session_id": "moved", "state": "idle", "cwd": "C:/Users/test/Documents/q"},
+            # A new session with no transcript anywhere yet stays listed.
+            {"session_id": "brand-new", "state": "starting", "cwd": "C:/Users/test/Documents/q"},
+        ]
+        here = set(_ids(_get(app, project)))
+        assert "moved" not in here
+        assert "brand-new" in here
+        assert "moved" in set(_ids(_get(app, sub)))

@@ -9,7 +9,7 @@
 <script>
 // Apply saved theme immediately to avoid flash (same bootstrap as index.html)
 (function(){
-  var t = localStorage.getItem('theme') || 'dark';
+  var t = localStorage.getItem('theme') || 'auto';
   if (t === 'auto') {
     var sr = localStorage.getItem('_sunriseMin'), ss = localStorage.getItem('_sunsetMin');
     var mins = new Date().getHours() * 60 + new Date().getMinutes();

@@ -251,7 +251,7 @@ function _themeFlash(next, swap) {
 }
 
 function cycleTheme() {
-  var cur = localStorage.getItem('theme') || 'dark';
+  var cur = localStorage.getItem('theme') || 'auto';
   var next = _themeOrder[(_themeOrder.indexOf(cur) + 1) % _themeOrder.length];
   localStorage.setItem('theme', next);   // saved at once, so rapid clicks keep cycling
   // The splash names the new theme itself; the toast is only for reduced motion.
@@ -262,7 +262,7 @@ function cycleTheme() {
   }
 }
 
-applyTheme(localStorage.getItem('theme') || 'dark');
+applyTheme(localStorage.getItem('theme') || 'auto');
 
 // If auto theme, re-check every minute and refetch sun times at midnight
 setInterval(function() {

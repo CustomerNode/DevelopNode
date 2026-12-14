@@ -25,6 +25,7 @@ from ..config import (
     _decode_project,
     get_active_project,
     cwd_matches_active_project,
+    state_in_project,
     _summary_cache,
     _mark_deleted,
     _mark_deleted_bulk,
@@ -408,8 +409,10 @@ def api_sessions():
         if sid.startswith("_"):
             continue
         # ── Project isolation: skip sessions belonging to other projects ──
-        state_cwd = state.get("cwd", "")
-        if state_cwd and not cwd_matches_active_project(state_cwd, project=project):
+        # A running session keeps the folder it started in, but its
+        # conversation may have been moved to another project since (a
+        # sub-project made for it): it is listed where its transcript is.
+        if not state_in_project(state, project):
             continue
         _state_by_sid[sid] = state
         if sid and sid not in existing_ids and state.get("state") != "stopped":
@@ -541,8 +544,7 @@ def feed_items(project: str) -> list:
         sid = state.get("session_id", "")
         if not sid or sid.startswith("_") or state.get("session_type") in ("planner", "title"):
             continue
-        state_cwd = state.get("cwd", "")
-        if state_cwd and not cwd_matches_active_project(state_cwd, project=project):
+        if not state_in_project(state, project):
             continue
         states[sid] = state
     # A row is listed under the id it was renamed to; its transcript may

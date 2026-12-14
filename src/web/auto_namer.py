@@ -39,6 +39,8 @@ import threading
 import time
 from pathlib import Path
 
+from shared.paths import is_sync_conflict_copy
+
 from . import config as _cfg
 from .config import _encode_cwd, _SYSTEM_UTILITY_CWD, _VIBENODE_DIR, _sessions_dir
 from .session_store import (
@@ -283,7 +285,7 @@ class AutoNamer:
                     n = de.name
                     if not n.endswith(".jsonl") or n.startswith("_"):
                         continue
-                    if n[:-6] in hidden:
+                    if n[:-6] in hidden or is_sync_conflict_copy(n):
                         continue
                     try:
                         if not de.is_file():

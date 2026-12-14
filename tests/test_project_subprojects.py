@@ -553,3 +553,72 @@ def test_on_an_ipad_a_hold_opens_the_menu_and_a_hold_then_move_nests(browser):
         assert not app.errors, app.errors
     finally:
         app.close()
+
+
+@pytest.mark.slow
+def test_on_an_ipad_the_fold_arrow_takes_a_finger(browser):
+    """The arrow is drawn at 18px; a finger landing beside it (here 16px off
+    its middle) still folds and unfolds the project, and opens nothing."""
+    app, state = _app(browser, viewport={"width": 1024, "height": 1366}, context={"has_touch": True, "is_mobile": True})
+    try:
+        _open(app)
+        app.page.wait_for_timeout(300)
+        go = _touch(app)
+        assert app.eval("() => matchMedia('(pointer: coarse)').matches")
+        shown = lambda: ["Atlas", "proj-alpha"] in _tree(app)
+        assert shown()
+        for want in (False, True):
+            a = _box(app, _row(app, "Alpha").locator(".project-fold"), "fold arrow")
+            assert a["width"] <= 20   # still drawn small
+            x, y = a["x"] + a["width"] / 2 + 16, a["y"] + a["height"] / 2 + 12
+            # Chromium snaps a near-miss tap onto a nearby button; iPad Safari
+            # does not, so the spot itself must belong to the arrow.
+            hit = app.eval("([x, y]) => { const e = document.elementFromPoint(x, y); return e && e.closest('.project-fold') ? 'arrow' : (e ? String(e.className.baseVal ?? e.className) : null); }", [x, y])
+            assert hit == "arrow", hit
+            go("touchStart", x, y)
+            go("touchEnd")
+            assert _wait(app, lambda: shown() == want), (hit, _tree(app))
+        assert app.eval("() => window.__picked") is None
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+def _home_menu(app, name):
+    """Right-click project ``name`` in the Home screen's list; the menu's labels."""
+    app.page.locator(".hd-proj[data-enc]", has_text=name).first.click(button="right")
+    app.page.wait_for_selector(".project-ctx-menu")
+    return [r[0] for r in _menu_rows(app)]
+
+
+def test_the_home_screen_list_has_the_project_menu(browser):
+    """Right-clicking a project on the Home screen opens the same project menu,
+    led by Open and New session, and a move redraws Home, not the Projects window."""
+    app, state = _app(browser)
+    try:
+        app.page.evaluate("""() => {
+          window.__picked = []; window.__new = 0;
+          window.selectProjectFromOverlay = async e => { window.__picked.push(e); };
+          window.addNewAgent = () => { window.__new++; };
+          setViewMode('homepage');
+        }""")
+        app.page.wait_for_selector(".hd-proj[data-enc='proj-atlas']")
+        assert _home_menu(app, "Atlas") == ["Open", "New session", "Move to top level", "New sub-project…",
+                                            "Move into…", "Rename", "Delete"]
+        app.page.click(".project-ctx-menu [data-action='open']")
+        assert _wait(app, lambda: app.eval("() => window.__picked") == ["proj-atlas"])
+
+        _home_menu(app, "Beta")
+        app.page.click(".project-ctx-menu [data-action='new-session']")
+        assert _wait(app, lambda: app.eval("() => window.__new") == 1)
+        assert app.eval("() => window.__picked") == ["proj-atlas", "proj-beta"]
+
+        _home_menu(app, "Atlas")
+        app.page.click(".project-ctx-menu [data-action='into']")
+        app.page.click(".project-ctx-menu [data-action='into:proj-beta']")
+        assert _wait(app, lambda: state["moves"] == [{"encoded": "proj-atlas", "parent": "proj-beta"}]), state["moves"]
+        assert not app.eval("() => document.getElementById('project-overlay').classList.contains('show')")
+        assert app.eval("() => !!document.querySelector('.hd-proj[data-enc=\"proj-atlas\"]')")
+        assert not app.errors, app.errors
+    finally:
+        app.close()

@@ -19,6 +19,7 @@ from ..config import (
     _SYSTEM_UTILITY_CWD,
     _decode_project,
     _encode_cwd,
+    transcript_elsewhere,
     _save_name,
     _sessions_dir,
     get_active_project,
@@ -43,12 +44,65 @@ def api_repo_project():
     from ..config import _VIBENODE_DIR
     root = str(_VIBENODE_DIR)
     encoded = _encode_cwd(root)
+    own = _CLAUDE_PROJECTS / encoded
+    home = None if encoded in _load_project_names() else _clone_project(root, encoded)
+    if home:
+        # Another copy of this repository is the person's project: the session
+        # is listed there (it starts in that folder) and works on ``root``.
+        project, cwd = home
+        return jsonify({"ok": True, "root": root, "project": project, "cwd": cwd,
+                        "registered": True})
     return jsonify({
         "ok": True,
         "root": root,
         "project": encoded,
-        "registered": (_CLAUDE_PROJECTS / encoded).is_dir(),
+        "cwd": root,
+        "registered": own.is_dir(),
     })
+
+
+def _origin_url(folder: str) -> str:
+    """The ``origin`` remote of the git repository at ``folder``, or ''.
+    Read from ``.git/config`` directly: no git process per project."""
+    try:
+        text = (Path(folder) / ".git" / "config").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    m = re.search(r'\[remote "origin"\][^\[]*?\burl\s*=\s*(\S+)', text)
+    return m.group(1).strip() if m else ""
+
+
+def _clone_project(root: str, own: str):
+    """``(encoded, folder)`` of a listed project that is another copy of the
+    repository at ``root``, or None.
+
+    The CLI files a session under the folder it starts in, so a session
+    started in a folder with no project adds a project to the list.  When the
+    running copy has no project of its own but another copy of the same
+    repository does (or the same folder under another name, through a link),
+    that project is where the app's own sessions go.  A named project wins over
+    an unnamed one, then the same folder, then the one with most sessions."""
+    origin = _origin_url(root)
+    if not _CLAUDE_PROJECTS.is_dir():
+        return None
+    names = _load_project_names()
+    best = None
+    for d in _CLAUDE_PROJECTS.iterdir():
+        if d.name == own or not d.is_dir():
+            continue
+        folder = _decode_project(d.name)
+        if not folder or not Path(folder).is_dir():
+            continue
+        same = Path(folder).resolve() == Path(root).resolve()   # one folder, two names
+        if not same and (not origin or _origin_url(folder) != origin):
+            continue
+        count = sum(1 for _ in d.glob("*.jsonl"))
+        if not count and d.name not in names:
+            continue
+        rank = (d.name in names, same, count)
+        if best is None or rank > best[0]:
+            best = (rank, d.name, folder)
+    return (best[1], best[2]) if best else None
 
 
 def _temp_dir():
@@ -91,7 +145,8 @@ def api_projects():
         # Only show projects that live under the platform-appropriate base
         if not display.replace("\\", "/").lower().startswith(filter_base + "/"):
             continue
-        count = sum(1 for _ in d.glob("*.jsonl"))
+        from shared.paths import is_sync_conflict_copy
+        count = sum(1 for f in d.glob("*.jsonl") if not is_sync_conflict_copy(f.name))
         # A project with no session whose folder does not exist is a stub the
         # CLI or this app left behind (e.g. "<project>.<hash>", holding only
         # a connector-downloads folder and bookkeeping files): never shown.
@@ -214,7 +269,8 @@ def api_project_status():
         d = _CLAUDE_PROJECTS / enc
         if "/" in enc or "\\" in enc or enc in (".", "..") or not d.is_dir():
             continue
-        mine = [s for s in states if s.get("cwd") and _encode_cwd(s["cwd"]).lower() == enc.lower()]
+        mine = [s for s in states if s.get("cwd") and _encode_cwd(s["cwd"]).lower() == enc.lower()
+                and not transcript_elsewhere(s.get("session_id", ""), enc)]
         try:
             out[enc] = project_counts(enc, mine, d, detail=detail)
         except Exception:

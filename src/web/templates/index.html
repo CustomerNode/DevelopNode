@@ -57,7 +57,7 @@
 <script>
 // Apply saved theme immediately to avoid flash
 (function(){
-  var t = localStorage.getItem('theme') || 'dark';
+  var t = localStorage.getItem('theme') || 'auto';
   if (t === 'auto') {
     var sr = localStorage.getItem('_sunriseMin'), ss = localStorage.getItem('_sunsetMin');
     var mins = new Date().getHours() * 60 + new Date().getMinutes();
@@ -253,6 +253,11 @@ html[data-theme="light"] .vn-splash .vns-tile.old b { background: rgba(0,0,0,.08
   </button>
   <!-- Sidebar -->
   <div class="sidebar">
+    <!-- The tool's name first, the computer it runs on as a quiet tag (css/hairline.css).
+         Two computers that share sessions look alike; this says which one this is. -->
+    <div class="dn-brand" id="dn-brand" onclick="setViewMode('homepage')" title="DevelopNode on {{ a2hs_title }}">
+      <span class="dn-brand-name">DevelopNode</span><span class="dn-brand-host">{{ a2hs_title }}</span>
+    </div>
     <div class="sidebar-header">
       <button class="sidebar-collapse-btn" id="btn-sidebar-toggle" onclick="toggleSidebar()" title="Collapse sidebar">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="11 17 6 12 11 7"/><line x1="18" y1="12" x2="6" y2="12"/></svg>
@@ -264,7 +269,7 @@ html[data-theme="light"] .vn-splash .vns-tile.old b { background: rgba(0,0,0,.08
       </button>
       <!-- Back to Sessions: the only view switch left in the sidebar. Shown
            only outside the Sessions view (_updateViewModeButton in app.js);
-           the other views are under the ••• menu's "Other views". -->
+           every other view is in the rail's Views menu (view-rail.js). -->
       <button class="sidebar-action-btn" id="sidebar-nav" onclick="setViewMode('sessions')" title="Back to Sessions" hidden>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
         <span>Sessions</span>
@@ -335,14 +340,6 @@ html[data-theme="light"] .vn-splash .vns-tile.old b { background: rgba(0,0,0,.08
                 <button class="sidebar-sort-opt" data-display="control" onclick="closeSidebarMenu();setSessionDisplayMode('control')">Mission Control</button>
               </div>
             </div>
-            <div class="vn-ctx-has-sub sidebar-menu-sub" tabindex="0">Other views<span class="vn-ctx-arrow" aria-hidden="true">›</span>
-              <div class="ws-ctx-menu vn-ctx-flyout">
-                <button class="sidebar-sort-opt" onclick="closeSidebarMenu();setViewMode('homepage')">Home</button>
-                <button class="sidebar-sort-opt" onclick="closeSidebarMenu();setViewMode('kanban')">Workflow</button>
-                <button class="sidebar-sort-opt" onclick="closeSidebarMenu();setViewMode('workplace')">Workforce</button>
-                <button class="sidebar-sort-opt" onclick="closeSidebarMenu();setViewMode('compose')">Subsessions</button>
-              </div>
-            </div>
             <div class="sort-divider"></div>
             <div class="vn-ctx-has-sub sidebar-menu-sub" tabindex="0">Clean up<span class="vn-ctx-arrow" aria-hidden="true">›</span>
               <div class="ws-ctx-menu vn-ctx-flyout">
@@ -363,11 +360,12 @@ html[data-theme="light"] .vn-splash .vns-tile.old b { background: rgba(0,0,0,.08
     </div>
     <script>
     (function(){
-      // VibeNode always opens on Sessions; only a #kanban / #compose link
+      // VibeNode always opens on Sessions; only a #kanban / #compose / #home link
       // opens another view (the same rule as viewMode in app.js).
       var mode = 'sessions';
       if (location.hash.indexOf('#kanban') === 0) mode = 'kanban';
       if (location.hash.indexOf('#compose') === 0) mode = 'compose';
+      if (location.hash.indexOf('#home') === 0) mode = 'homepage';
       var nb = document.getElementById('sidebar-nav'); if (nb) nb.hidden = (mode === 'sessions');
       if (mode === 'homepage') {
         // Hide sidebar entirely on homepage
@@ -915,7 +913,7 @@ html[data-theme="light"] .vn-splash .vns-tile.old b { background: rgba(0,0,0,.08
 <script src="{{ versioned_static('js/agents-map.js') }}"></script>   <!-- Workflow mode's agent map -->
 <script src="{{ versioned_static('js/agent-fleet.js') }}"></script>   <!-- "Where agents are": the 3D file tree (loads its 3D library on first open) -->
 <link rel="stylesheet" href="{{ versioned_static('css/agent-fleet.css') }}">
-<script src="{{ versioned_static('js/view-rail.js') }}"></script>   <!-- the view selector on the rail: Sessions, Tasks, Where agents are -->
+<script src="{{ versioned_static('js/view-rail.js') }}"></script>   <!-- the view selector on the rail: Projects and every view -->
 <link rel="stylesheet" href="{{ versioned_static('css/view-rail.css') }}">
 <link rel="stylesheet" href="{{ versioned_static('css/workflow-views.css') }}">
 <script type="module" src="{{ versioned_static('js/kanban-report.js') }}"></script>

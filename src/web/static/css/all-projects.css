@@ -53,6 +53,15 @@
    (all-projects.js shown()).  The counts line up with the columns above. */
 #project-overlay .ap-fold { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-left: 2px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--text-muted); cursor: pointer; transition: transform .15s; }
 #project-overlay .ap-fold.open { transform: rotate(90deg); }
+/* A finger needs about 44px to land on something; the arrow is drawn at 18.
+   On a touch screen it keeps its look and gets an invisible 44px target. */
+@media (pointer: coarse) {
+  #project-overlay .ap-fold { position: relative; z-index: 2; }
+  /* The name line clips what sticks out of it, which cut the target back to
+     the arrow; the name inside keeps its own ellipsis. */
+  html #project-overlay .project-item-name:has(> .ap-fold) { overflow: visible !important; }
+  #project-overlay .ap-fold::before { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); border-radius: 50%; }
+}
 #project-overlay .ap-fold:hover { color: var(--text-heading); background: rgba(var(--bt), .07); }
 #project-overlay .ap-sub { display: flex; flex-direction: column; gap: 1px; margin: 0 0 6px; }
 #project-overlay .ap-sub label { display: grid; grid-template-columns: 15px minmax(0, 1fr) auto; align-items: center; gap: 10px; font: 13px var(--font-sans); color: var(--text-primary); padding: 4px 12px 4px 52px; border-radius: 7px; cursor: pointer; }

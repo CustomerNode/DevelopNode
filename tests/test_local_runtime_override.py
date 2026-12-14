@@ -432,10 +432,32 @@ class TestGitignoreCoversLocal:
 # ---------------------------------------------------------------------------
 
 
+def _pin_is_for_another_os() -> bool:
+    """A Windows path (``C:\\...``) pinned in a folder synced to a POSIX
+    machine is the other machine's choice, not this one's: the reviver
+    ignores it here (it names no file), and the Windows machine still
+    reads it."""
+    try:
+        text = (_REPO / ".local" / "python.txt").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    from pathlib import PureWindowsPath
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line and not line.startswith("#"):
+            return os.name != "nt" and bool(PureWindowsPath(line).drive)
+    return False
+
+
 @pytest.mark.skipif(
     not (_REPO / ".local" / "python.txt").is_file(),
     reason="No local runtime pin present -- this test is for machines "
            "that have chosen a specific interpreter.",
+)
+@pytest.mark.skipif(
+    _pin_is_for_another_os(),
+    reason="The local pin names a Windows interpreter and this is not "
+           "Windows: the folder is shared with the machine that chose it.",
 )
 class TestThisMachineResolvesArm64:
     """These tests run ONLY on machines that have a local pin. On a

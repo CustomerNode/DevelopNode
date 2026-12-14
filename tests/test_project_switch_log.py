@@ -146,3 +146,35 @@ def test_another_windows_switch_does_not_move_this_windows_new_sessions():
             assert a.evaluate("() => VNWindowProject.get()") == "C--x-Garden"                 # survives a reload
         finally:
             ctx.close()
+
+
+def test_a_moved_session_wakes_in_the_project_it_was_moved_to(plog, tmp_path, monkeypatch):
+    """A session started in Garden and then moved to a Ledger sub-project
+    records Garden as its folder; waking it there would file it back under
+    Garden.  The project its transcript is filed in decides the folder."""
+    from web import config
+    garden = tmp_path / "Garden"
+    ledger = garden / "subprojects" / "Ledger"
+    ledger.mkdir(parents=True)
+    projects = tmp_path / "projects"
+    pdir = projects / config._encode_cwd(str(ledger))
+    pdir.mkdir(parents=True)
+    (pdir / f"{SID}.jsonl").write_text(
+        '{"type":"user","cwd":' + __import__("json").dumps(str(garden)) + '}\n', encoding="utf-8")
+    monkeypatch.setattr(config, "_CLAUDE_PROJECTS", projects)
+    monkeypatch.setattr(config, "_decode_project", lambda enc: str(ledger) if enc == pdir.name else "")
+    assert plog.session_own_cwd(SID) == str(ledger)
+
+
+def test_a_session_filed_where_it_started_keeps_that_folder(plog, tmp_path, monkeypatch):
+    from web import config
+    garden = tmp_path / "Garden"
+    garden.mkdir()
+    projects = tmp_path / "projects"
+    pdir = projects / config._encode_cwd(str(garden))
+    pdir.mkdir(parents=True)
+    (pdir / f"{SID}.jsonl").write_text(
+        '{"type":"user","cwd":' + __import__("json").dumps(str(garden)) + '}\n', encoding="utf-8")
+    monkeypatch.setattr(config, "_CLAUDE_PROJECTS", projects)
+    monkeypatch.setattr(config, "_decode_project", lambda enc: "")
+    assert plog.session_own_cwd(SID) == str(garden)

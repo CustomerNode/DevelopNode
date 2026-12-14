@@ -100,6 +100,26 @@ def test_install_leaves_a_developers_own_hooks_alone(tmp_path):
     assert ensure_installed(other).startswith("left alone")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps no execute bit")
+def test_install_gives_the_hooks_their_execute_bit_back(tmp_path):
+    """A copy synced from Windows drops the bit, and git then skips the scan with only a hint."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from web.git_hook import ensure_installed, HOOKS_DIR
+    r = tmp_path / "r"
+    r.mkdir()
+    _git(r, "init", "-q")
+    hooks = r / HOOKS_DIR
+    hooks.mkdir(parents=True)
+    for name in ("pre-commit", "commit-msg", "pre-push"):
+        (hooks / name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (hooks / name).chmod(0o644)
+    assert ensure_installed(r) == "installed now"
+    assert all(os.access(hooks / n, os.X_OK) for n in ("pre-commit", "commit-msg", "pre-push"))
+    (hooks / "pre-commit").chmod(0o644)                 # lost again after install
+    assert ensure_installed(r) == "installed"
+    assert os.access(hooks / "pre-commit", os.X_OK)
+
+
 def test_a_push_never_scans_the_scanners_own_examples(repo, tmp_path):
     w, env = repo
     _git(tmp_path, "init", "-q", "--bare", "remote2.git")

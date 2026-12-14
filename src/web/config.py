@@ -276,6 +276,38 @@ def cwd_matches_active_project(cwd: str, project: str = "") -> bool:
     return _encode_cwd(cwd).lower() == active.lower()
 
 
+def transcript_elsewhere(sid: str, project: str) -> bool:
+    """True when *sid*'s transcript is filed in another project and not in
+    *project*.  A running session keeps the folder it started in, but its
+    conversation can be moved to another project (a sub-project made for it);
+    it then belongs where the transcript is, not where its folder points.
+    Costs one stat for a session filed here; only a live session with no
+    transcript here walks the project folders."""
+    if not sid or not project or "/" in sid or "\\" in sid:
+        return False
+    try:
+        if (_CLAUDE_PROJECTS / project / f"{sid}.jsonl").is_file():
+            return False
+        for d in _CLAUDE_PROJECTS.iterdir():
+            if d.name.lower() != project.lower() and (d / f"{sid}.jsonl").is_file():
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def state_in_project(state: dict, project: str = "") -> bool:
+    """Whether a live session's engine state belongs to *project*: its folder
+    encodes to the project AND its transcript is not filed in another one.
+    Every place that files live sessions by project goes through this, so a
+    moved session is never listed or counted in the project it left."""
+    project = project or get_active_project()
+    cwd = (state or {}).get("cwd", "")
+    if cwd and not cwd_matches_active_project(cwd, project=project):
+        return False
+    return not transcript_elsewhere((state or {}).get("session_id", ""), project)
+
+
 def _resolve_encoded_segments(root, parts):
     """Find the real directory under ``root`` whose encoding is ``parts``.
 

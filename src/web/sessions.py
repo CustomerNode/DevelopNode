@@ -755,6 +755,7 @@ def load_session_timeline(path: Path) -> dict:
 # The timeline's "starts like injected context" test, shared via src/shared/ (the
 # engine's live-stream test is a different question; see src/shared/transcripts.py).
 from shared.transcripts import is_timeline_system_content as _is_system_content  # noqa: E402
+from shared.paths import is_sync_conflict_copy  # noqa: E402
 import time  # noqa: E402
 
 # An empty transcript older than this is a launch placeholder whose first
@@ -804,7 +805,7 @@ def all_sessions(summary_only: bool = False, project: str = "") -> list:
                 if not name.endswith(".jsonl") or name.startswith("_"):
                     continue
                 stem = name[:-6]
-                if stem in hidden:
+                if stem in hidden or is_sync_conflict_copy(name):
                     continue
                 try:
                     if not de.is_file():

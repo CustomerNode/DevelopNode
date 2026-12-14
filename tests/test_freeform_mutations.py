@@ -81,10 +81,21 @@ def _child(node_ids, mutation="", js=None, timeout=240, extra_env=None):
         env["VN_FREEFORM_MUTATE"] = mutation
     if js:
         env["VN_LASTCARD_JS"] = str(js)
-    cmd = [sys.executable, "-m", "pytest", "-p", "tests._freeform_mutate", "-rfE", "--no-header", "-q", *node_ids]
+    cmd = [sys.executable, "-m", "pytest", "-p", "tests._freeform_mutate", "-rfEs", "--no-header", "-q", *node_ids]
     r = subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, encoding="utf-8",
                        errors="replace", timeout=timeout)
     return r.stdout + r.stderr
+
+
+def _all_skipped(out: str, count: int) -> str:
+    """The first skip reason when the child run skipped all ``count`` tests it was given, else ''.
+    The child prints no totals line, so count its ``SKIPPED [n]`` report lines (-rs)."""
+    lines = out.splitlines()
+    if any(line.startswith(("FAILED ", "ERROR ", "PASSED ")) for line in lines):
+        return ""
+    reasons = [line for line in lines if line.startswith("SKIPPED [")]
+    n = sum(int(m.group(1)) for m in (re.match(r"SKIPPED \[(\d+)\]", line) for line in reasons) if m)
+    return reasons[0] if reasons and n >= count else ""
 
 
 def _failed(out: str, node_id: str) -> bool:
@@ -128,6 +139,9 @@ def test_the_tab_use_tests_fail_when_the_card_script_is_broken(mutation, tmp_pat
     for node in nodes:
         assert not _failed(unmutated, node), node
     out = _child(nodes, js=broken)
+    skipped = _all_skipped(out, len(nodes))
+    if skipped:  # no browser on this machine: the tab use tests could not run, so they prove nothing either way
+        pytest.skip(f"the tab use tests were skipped here: {skipped[:120]}")
     for node in nodes:
         assert _failed(out, node), f"{node} still passes with the script broken ({mutation}):\n{out[-1500:]}"
 

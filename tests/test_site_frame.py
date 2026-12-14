@@ -11,7 +11,9 @@ import re
 
 import pytest
 
-pw = pytest.importorskip("playwright.sync_api")
+pytest.importorskip("playwright.sync_api")
+
+from tests._browser import shared_browser_scope  # noqa: E402  (a module-level import keeps the shared browser warm across this file)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 APP_JS = (ROOT / "src" / "web" / "static" / "js" / "app.js").read_text(encoding="utf-8")
@@ -35,12 +37,11 @@ def test_the_block_is_the_last_thing_in_the_script():
     assert "window.top.location.href = 'https://developnode.com/'" in BLOCK
 
 
-@pytest.fixture()
+@pytest.fixture(scope="module")
 def browser():
-    with pw.sync_playwright() as p:
-        b = p.chromium.launch()
+    """The worker's shared Chromium (skips when no browser is installed)."""
+    with shared_browser_scope() as b:
         yield b
-        b.close()
 
 
 def _framed(browser):

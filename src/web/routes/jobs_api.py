@@ -19,6 +19,7 @@ from flask import Blueprint, jsonify, request
 
 from engine import durable_jobs as dj
 from .live_api import _hook_caller_is_local
+from shared.job_sessions import find_session
 
 bp = Blueprint("jobs_api", __name__)
 
@@ -84,6 +85,31 @@ def api_job_log(job_id):
         limit = 8000
     path = dj.resolve_log(rec, rec.get("done_test"))
     return jsonify(ok=True, path=path, tail=dj.read_tail(path, limit) if path else "")
+
+
+@bp.route("/api/jobs/<job_id>/session")
+def api_job_session(job_id):
+    """The session that launched the job: its id, project and name, so the
+    card can say where the job came from and open it.  A session found from
+    the transcripts is saved on the record, so the search runs once."""
+    try:
+        rec = dj.get_job(job_id)
+    except dj.RegistryError as exc:
+        return _registry_error(exc)
+    if rec is None:
+        return jsonify(ok=False, error="no such job"), 404
+    found = find_session(rec)
+    if found is None:
+        return jsonify(ok=True, session=None, project_name=rec.get("project", ""))
+    if not rec.get("session_id"):
+        try:
+            with dj.edit_registry() as reg:
+                cur = reg["jobs"].get(job_id)
+                if cur is not None and not cur.get("session_id"):
+                    cur["session_id"] = found["session_id"]
+        except Exception:
+            pass   # the answer stands; it is searched again next time
+    return jsonify(ok=True, session=found, project_name=rec.get("project", ""))
 
 
 @bp.route("/api/jobs/<job_id>/relaunch", methods=["POST"])

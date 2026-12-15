@@ -45,7 +45,9 @@ def _job_run(a) -> int:
             irreversible_after=({"pattern": a.irreversible, "file": a.irreversible_file or "",
                                  "last_line": a.irreversible_last_line} if a.irreversible else None),
             progress=({"pattern": a.progress, "file": a.progress_file or ""} if a.progress else None),
-            running_match=a.running_match or "", session_id=a.session or "",
+            # A session launching a job is named on it, so its card can open it.
+            running_match=a.running_match or "",
+            session_id=a.session or os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
             project=a.project or "", env_file=a.env_file or "", log_path=a.log or "",
             resumable=not a.not_resumable, job_id=a.id or "",
         )
@@ -207,7 +209,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--progress-file", metavar="GLOB")
     run.add_argument("--running-match", metavar="PATTERN",
                      help="substring (with * wildcards) that identifies the live process's command line; default: the command")
-    run.add_argument("--session", help="session id that launched it")
+    run.add_argument("--session", help="session id that launched it (default: the launching Claude session)")
     run.add_argument("--project", help="project name")
     run.add_argument("--env-file", help="KEY=VALUE file loaded into the job's environment (never in the command line)")
     run.add_argument("--log", help="log path; {ts} is replaced per launch (default: data/jobs/<id>-{ts}.log)")

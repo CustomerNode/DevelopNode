@@ -93,7 +93,10 @@ class World:
 
 
 @pytest.fixture
-def w(tmp_path):
+def w(tmp_path, monkeypatch):
+    # Never read this machine's transcripts; a test that needs a traced
+    # session sets its own finder.
+    monkeypatch.setattr(js, "find_session", lambda rec: None)
     return World(tmp_path)
 
 
@@ -305,3 +308,38 @@ def test_the_daemon_starts_the_supervisor_beside_the_health_monitor():
     assert "from engine.job_supervisor import JobSupervisor" in src
     assert "self._job_supervisor.start()" in src
     assert "self._job_supervisor.stop()" in src
+
+
+def test_a_failure_notice_names_the_session_that_launched_the_job(w, monkeypatch):
+    seen = []
+
+    def fake_find(rec):
+        seen.append(rec["id"])
+        return {"session_id": "sess-9", "project": "-home-dev-Acme", "title": "Nightly import"}
+
+    monkeypatch.setattr(js, "find_session", fake_find)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    w.register(resumable=False, progress=None, session_id="")
+    w.procs = []
+    w.supervisor().tick()
+    data = w.sm.pushes[0][1]
+    assert data["session"] == {"session_id": "sess-9", "project": "-home-dev-Acme", "title": "Nightly import"}
+    assert data["session_id"] == "sess-9"
+    assert w.job()["session_id"] == "sess-9", "the traced session is kept on the record"
+
+
+def test_a_notice_still_goes_out_when_its_session_cannot_be_traced(w, monkeypatch):
+    def broken(rec):
+        raise OSError("transcripts unreadable")
+
+    monkeypatch.setattr(js, "find_session", broken)
+    w.register(resumable=False, progress=None)
+    w.procs = []
+    w.supervisor().tick()
+    assert w.sm.pushes[0][1]["session"] is None
+
+
+def test_a_job_launched_from_a_session_names_it_without_being_told(w, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-from-env")
+    rec = w.register(session_id="")
+    assert rec["session_id"] == "sess-from-env"

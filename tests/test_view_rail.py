@@ -2,8 +2,8 @@
 
 ``src/web/static/js/view-rail.js`` adds one button among the rail's bottom
 icons, under the cloud and above Settings.  It always shows the same icon; a press opens a menu in the look of the
-Settings menu: Projects, then under a line every view (Home, Sessions, Tasks,
-Workflow, Workforce, Subsessions, Where agents are) and, under a line, Needs you.
+Settings menu in four groups, each under a line: Home and Projects; Sessions,
+Subsessions and Needs you; Tasks and Workflow; Workforce and Where agents are.
 The view on screen has a tick; it is the way back to Sessions from the agents
 view, which is drawn over the app.
 
@@ -80,8 +80,10 @@ def test_a_press_opens_the_menu_with_needs_you_under_a_line(browser):
         icon = app.eval("() => document.querySelector('#vn-views .vv-trg').innerHTML")
         page.locator("#vn-views .vv-trg").click()
         assert app.eval(OPEN)
-        assert app.eval("() => [...document.querySelectorAll('#vn-views .vv-menu > *')].map(e => e.dataset.view || 'line')") == ["projects", "line", "home", "sessions", "tasks", "workflow", "workforce", "subsessions", "fleet", "line", "doom"]
-        assert app.eval("() => [...document.querySelectorAll('#vn-views [data-view] span')].map(s => s.textContent)") == ["Projects", "Home", "Sessions", "Tasks", "Workflow", "Workforce", "Subsessions", "Where agents are", "Needs you"]
+        assert app.eval("() => [...document.querySelectorAll('#vn-views .vv-menu > *')].map(e => e.dataset.view || 'line')") == ["home", "projects", "line", "sessions", "subsessions", "doom", "line", "tasks", "workflow", "line", "workforce", "fleet"]
+        assert app.eval("() => [...document.querySelectorAll('#vn-views [data-view] span')].map(s => s.textContent)") == ["Home", "Projects", "Sessions", "Subsessions", "Needs you", "Tasks", "Workflow", "Workforce", "Where agents are"]
+        # A line above each group: where you start, sessions, planned work, agents.
+        assert app.eval("() => [...document.querySelectorAll('#vn-views .vv-menu > *')].map(e => e.classList.contains('vv-sep') ? '|' : e.dataset.view).join(' ')") == "home projects | sessions subsessions doom | tasks workflow | workforce fleet"
         assert app.eval(ON) == ["sessions"]
         menu, btn = page.locator("#vn-views .vv-menu").bounding_box(), page.locator("#vn-views .vv-trg").bounding_box()
         assert menu["x"] > btn["x"] + btn["width"] and menu["y"] + menu["height"] <= btn["y"] + btn["height"] + 1   # beside it, growing upward

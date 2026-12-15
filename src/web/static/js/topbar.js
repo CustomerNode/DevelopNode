@@ -128,13 +128,13 @@
     ['filter', 'Filter sessions', function () { if (typeof toggleFilterMenu === 'function') toggleFilterMenu(); }],
     ['sort', 'Sort and display', function () { if (typeof toggleSidebarMenu === 'function') toggleSidebarMenu(); }],
     ['sync', 'Sync', function () { if (typeof openGitSyncBoth === 'function') openGitSyncBoth(); }],
-    ['projects', 'Projects', function () { if (typeof openProjectOverlay === 'function') openProjectOverlay(); }],
     ['home', 'Home', function () { if (typeof setViewMode === 'function') setViewMode('homepage'); }],
+    ['projects', 'Projects', function () { if (typeof openProjectOverlay === 'function') openProjectOverlay(); }],
+    ['subsessions', 'Subsessions', function () { if (typeof setViewMode === 'function') setViewMode('compose'); }],
+    ['doom', 'Needs you', function () { if (window.VNDoom) VNDoom.open(); }],
     ['workflow', 'Workflow', function () { if (window.VNViews) VNViews.go('workflow'); }],
     ['workforce', 'Workforce', function () { if (typeof setViewMode === 'function') setViewMode('workplace'); }],
-    ['subsessions', 'Subsessions', function () { if (typeof setViewMode === 'function') setViewMode('compose'); }],
     ['fleet', 'Where agents are', function () { if (typeof openAgentFleet === 'function') openAgentFleet(); }],
-    ['doom', 'Needs you', function () { if (window.VNDoom) VNDoom.open(); }],
     ['settings', 'Settings', function () { if (typeof toggleHdrSys === 'function') toggleHdrSys(); }],
     ['theme', 'Appearance', function () { if (typeof cycleTheme === 'function') cycleTheme(); }]
   ];

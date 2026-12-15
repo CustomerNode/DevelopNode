@@ -250,7 +250,10 @@ def new_record(*, name: str, command: str, cwd: str, done_test, job_id: str = ""
         "id": job_id,
         "name": str(name or job_id),
         "project": str(project or ""),
-        "session_id": str(session_id or ""),
+        # A job launched from inside a Claude session names that session, so
+        # its notice can say where it came from and open it; any caller that
+        # passes nothing gets the launching CLI's own id.
+        "session_id": str(session_id or os.environ.get("CLAUDE_CODE_SESSION_ID", "") or ""),
         "command": command,
         "cwd": cwd,
         "env_file": env_file,

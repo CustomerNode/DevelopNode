@@ -24,6 +24,9 @@ def worker_count() -> int:
 
 
 def fork_worker_count() -> int:
-    """Forked workers (Linux): measured on 16 usable CPUs, 8 / 12 / 16
-    workers took 26 / 22 / 22 seconds, so past 12 only the load goes up."""
-    return max(2, min(12, _usable_cpus() - 2))
+    """Forked workers (Linux): measured on 32 usable CPUs on an idle machine,
+    three runs each, 12 / 16 / 24 workers averaged 33.5 / 31.0 / 30.3
+    seconds.  12 to 16 is above the run-to-run spread; 16 to 24 is inside it,
+    with the CPUs half idle at every count (the slowest files set the floor),
+    so past 16 only the load goes up."""
+    return max(2, min(16, _usable_cpus() - 2))

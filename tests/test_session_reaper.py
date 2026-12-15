@@ -76,9 +76,14 @@ def _spawn_dead_session(n: int = 2, ledger: Path | None = None) -> list[int]:
         import tempfile
         fd, pidfile = tempfile.mkstemp(prefix="reaper_test_", suffix=".pids")
         os.close(fd)
+    # The burners run the interpreter by its real path, not the venv's: the
+    # venv sits in the checkout, and a checkout whose path names VibeNode
+    # matches the shared allowlist's "vibenode" entry, which would hide every
+    # burner and fail the test by where the repo lives, not by the rule.
+    burner_exe = os.path.realpath(sys.executable)
     script = (
         f"import subprocess,sys\n"
-        f"ps=[subprocess.Popen([sys.executable,'-c','''{BURNER}'''],"
+        f"ps=[subprocess.Popen([{burner_exe!r},'-c','''{BURNER}'''],"
         f" stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range({n})]\n"
         f"open({pidfile!r},'w').write(' '.join(str(p.pid) for p in ps))\n"
     )

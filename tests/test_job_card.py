@@ -61,9 +61,18 @@ def _page_html() -> str:
 <div id="pm-overlay"></div>
 <script>
   window.__posts = [];
+  window.__gets = [];
+  window.__session = {{ ok: true, project_name: 'AcmeBoard',
+                        session: {{ session_id: 'sess-1', project: '-home-dev-AcmeBoard', title: 'Board import' }} }};
+  window.__opened = [];
+  function setProject(p) {{ window.__opened.push(['project', p]); window.__active = p; return Promise.resolve(); }}
+  function setViewMode(v) {{ window.__opened.push(['view', v]); }}
+  function openInGUI(id) {{ window.__opened.push(['open', id]); }}
   window.fetch = function (url, opts) {{
-    window.__posts.push([url, (opts && opts.method) || 'GET']);
-    var body = {{ ok: true, job: {{ id: 'x' }}, jobs: window.__jobs || [], tail: 'line one\\nline two', path: 'C:/log' }};
+    var method = (opts && opts.method) || 'GET';
+    (method === 'GET' ? window.__gets : window.__posts).push([url, method]);
+    var body = url.slice(-8) === '/session' ? window.__session
+      : {{ ok: true, job: window.__job || {{ id: 'x' }}, jobs: window.__jobs || [], tail: 'line one\\nline two', path: 'C:/log' }};
     return Promise.resolve({{ status: 200, ok: true, json: function () {{ return Promise.resolve(body); }} }});
   }};
   var handlers = {{}};
@@ -101,8 +110,11 @@ def test_the_push_shows_a_card_with_reason_progress_and_two_buttons(page):
     assert "final rebuild waiter" in card.locator(".vn-job-toast-title").text_content()
     assert "rebuild launched on builder" in card.locator(".vn-job-toast-reason").text_content()
     assert card.locator(".vn-job-toast-pct").text_content() == "63%"
+    # Where it came from: the project and the session that launched it.
+    page.wait_for_selector(".vn-job-open:not([hidden])")
+    assert card.locator(".vn-job-toast-where").text_content() == "AcmeBoard · Board import"
     buttons = [b.strip() for b in card.locator("button").all_text_contents()]
-    assert buttons == ["Relaunch", "Leave it"]
+    assert buttons == ["Open session", "Relaunch", "Leave it"]
     # It asks for attention the way a stalled session does (chime + flash).
     assert "attention:job:final-rebuild-waiter" in page.evaluate("() => VNNotify.state().attention")
     # It sits in the float stack above the composer, not over it.
@@ -129,6 +141,70 @@ def test_relaunch_posts_relaunch_and_leave_posts_leave(page):
     page.click(".vn-job-leave")
     page.wait_for_function("() => !document.querySelector('.vn-job-toast')")
     assert page.evaluate("() => window.__posts") == [["/api/jobs/auth/leave", "POST"]]
+
+
+def test_open_session_switches_to_its_project_and_opens_it(page):
+    page.evaluate("(d) => handlers['job_needs_person'](d)", PAYLOAD)
+    page.wait_for_selector(".vn-job-open:not([hidden])")
+    page.click(".vn-job-open")
+    page.wait_for_function("() => window.__opened.length === 3")
+    assert page.evaluate("() => window.__opened") == [
+        ["project", "-home-dev-AcmeBoard"], ["view", "sessions"], ["open", "sess-1"]]
+    assert ["/api/jobs/final-rebuild-waiter/session", "GET"] in page.evaluate("() => window.__gets")
+    # Opening it does not answer the job: Relaunch and Leave it stay.
+    assert page.locator(".vn-job-toast").count() == 1
+
+
+def test_a_notice_that_carries_its_session_needs_no_lookup(page):
+    page.evaluate("(d) => handlers['job_needs_person'](d)", dict(PAYLOAD, session={
+        "session_id": "sess-7", "project": "-home-dev-AcmeBoard", "title": "Pushed import"}))
+    page.wait_for_selector(".vn-job-open:not([hidden])")
+    assert page.locator(".vn-job-toast-where").text_content() == "AcmeBoard · Pushed import"
+    assert page.evaluate("() => window.__gets") == []
+
+
+def test_a_job_whose_session_is_unknown_shows_no_open_button(page):
+    page.evaluate("() => { window.__session = { ok: true, session: null, project_name: 'AcmeBoard' }; }")
+    page.evaluate("(d) => handlers['job_needs_person'](d)", PAYLOAD)
+    page.wait_for_selector(".vn-job-toast.show")
+    page.wait_for_function("() => window.__gets.length >= 1")
+    page.wait_for_timeout(50)
+    assert page.locator(".vn-job-open").is_hidden()
+    assert page.locator(".vn-job-toast-where").text_content() == "AcmeBoard"
+
+
+def test_a_notice_an_older_copy_drew_is_drawn_again_with_project_and_session(page):
+    # A tab open across an update: the notice on screen came from the old
+    # file, with no project or session line.  Loading the new file redraws it.
+    page.evaluate("""() => {
+      window.__job = { id: 'final-rebuild-waiter', name: 'final rebuild waiter', state: 'failed',
+                       reason: 'stopped and marked non-resumable', project: 'AcmeBoard', acknowledged: false };
+      var old = document.createElement('div');
+      old.className = 'vn-job-toast show';
+      old.setAttribute('data-job-id', 'final-rebuild-waiter');
+      old.textContent = 'Job failed: final rebuild waiter';
+      document.body.appendChild(old);
+      VNJobs.upgradeCards();
+    }""")
+    page.wait_for_selector(".vn-job-open:not([hidden])")
+    assert page.locator(".vn-job-toast").count() == 1
+    assert page.locator(".vn-job-toast-where").text_content() == "AcmeBoard · Board import"
+
+
+def test_an_answered_job_s_old_notice_just_goes(page):
+    page.evaluate("""() => {
+      window.__job = { id: 'gone', name: 'gone', state: 'failed', acknowledged: true };
+      var old = document.createElement('div');
+      old.className = 'vn-job-toast show'; old.setAttribute('data-job-id', 'gone');
+      document.body.appendChild(old);
+      VNJobs.upgradeCards();
+    }""")
+    page.wait_for_function("() => !document.querySelector('.vn-job-toast')")
+
+
+def test_open_tabs_pick_up_a_new_notice_file():
+    src = (STATIC / "js" / "live-assets.js").read_text(encoding="utf-8")
+    assert "watch('js/jobs.js', 'js', null)" in src
 
 
 def test_two_cards_stack_and_a_repeat_push_replaces_its_card(page):
@@ -168,7 +244,7 @@ def test_the_system_list_shows_progress_as_a_percentage(page):
     assert rows.nth(1).locator(".vn-job-relaunch-btn").count() == 0, "a finished job offers no relaunch"
     first.locator(".vn-job-log-btn").click()
     page.wait_for_function("() => document.querySelector('.vn-job-log').textContent.includes('line two')")
-    assert ["/api/jobs", "/api/jobs/auth/log"] == [u for u, m in page.evaluate("() => window.__posts")]
+    assert ["/api/jobs", "/api/jobs/auth/log"] == [u for u, m in page.evaluate("() => window.__gets")]
 
 
 def test_the_system_menu_and_page_wire_it_in():

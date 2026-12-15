@@ -741,7 +741,7 @@ function _renderProjectOverlay(fromStatus) {
     const fold = (kids.length && !_projEditing)
       ? `<button type="button" class="ap-fold project-fold${shut ? '' : ' open'}" aria-expanded="${!shut}" title="${shut ? 'Show' : 'Hide'} its sub-projects"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>` : '';
     return `
-    <div class="project-item${isActive ? ' active' : ''}" data-encoded="${escHtml(p.encoded)}" data-name="${escHtml(shortName)}"${_kidsOf.has(p.encoded) ? ` data-kids="${_kidsOf.get(p.encoded).length}"` : ''} title="${escHtml(p.display)}">
+    <div class="project-item${isActive ? ' active' : ''}" data-encoded="${escHtml(p.encoded)}" data-name="${escHtml(shortName)}"${_kidsOf.has(p.encoded) ? ` data-kids="${_kidsOf.get(p.encoded).length}"` : ''} title="${escHtml(_projectHoverText(p))}">
       <span class="project-item-mark${p.phoned ? ' project-item-phoned' : ''}" style="--h:${_projectHue(shortName)}" aria-hidden="true">${p.phoned ? _PHONED_PROJECT_SVG : escHtml((shortName || '?').trim().charAt(0).toUpperCase())}</span>
       <div class="project-item-info">
         <div class="project-item-name"><span>${escHtml(shortName)}</span>${fold}${isActive ? _check : ''}</div>
@@ -1360,8 +1360,9 @@ function _projectContextMenu(e, encoded, name, from) {
     else if (hasKids && others.length) items.push({ label: 'Move into…', icon: icons.folder, action: 'into', disabled: true, value: 'has sub-projects' });
     items.push({ divider: true });
   }
-  items.push({ label: 'Rename', icon: icons.rename, action: 'rename' },
-    { divider: true },
+  items.push({ label: 'Rename', icon: icons.rename, action: 'rename' });
+  if (me.encoded && !me.phoned) items.push({ label: 'Edit description\u2026', icon: icons.rename, action: 'describe' });
+  items.push({ divider: true },
     { label: 'Delete', icon: icons.trash, action: 'delete', danger: true });
   const shut = () => {
     const m = document.querySelector('.session-ctx-menu');
@@ -1373,6 +1374,7 @@ function _projectContextMenu(e, encoded, name, from) {
     if (action === 'open') _hpOpenProject(encoded);
     else if (action === 'new-session') _hpNewSessionIn(encoded);
     else if (action === 'rename') renameProjectOverlay(encoded, name);
+    else if (action === 'describe') describeProjectOverlay(encoded, name);
     else if (action === 'delete') deleteProjectOverlay(encoded, name, fromHome);
     else if (action === 'new-sub') newSubProjectOverlay(encoded, name, fromHome);
     else if (action === 'top') _setProjectParent(encoded, '');
@@ -1602,6 +1604,251 @@ function _projectSwitchSettled(maxMs) {
       setTimeout(check, 50);
     })();
   });
+}
+
+/** What the hover over a project says: the line saying what the person
+ *  works on there (src/web/project_descriptions.py), then its folder.  A
+ *  project with no line yet shows its folder alone. */
+function _projectHoverText(p) {
+  if (!p) return '';
+  const d = (p.description || '').trim();
+  return d ? d + '\n' + (p.display || '') : (p.display || '');
+}
+
+/** Write the project's description by hand, or with "Help me write it":
+ *  a short chat where each answer offers three takes; Choose this saves one.
+ *  Nothing is saved until Save.  Left empty, the description goes back to
+ *  the one written from its sessions.  The work in progress (the line, the
+ *  chat, a half-typed request) is kept per project on this device until
+ *  Save or Start over, and closing with work in it asks first. */
+const _PD_DRAFT = 'vnDescDraft:';
+function _pdDraft(encoded) {
+  try { return JSON.parse(localStorage.getItem(_PD_DRAFT + encoded) || 'null'); } catch (e) { return null; }
+}
+function describeProjectOverlay(encoded, name) {
+  closeProjectOverlay();
+  if (typeof _pmCloseTimer !== 'undefined' && _pmCloseTimer) { clearTimeout(_pmCloseTimer); _pmCloseTimer = null; }
+  const me = (_allProjects || []).find(p => p.encoded === encoded) || {};
+  const current = me.description || '';
+  const draft = _pdDraft(encoded);
+  const overlay = document.getElementById('pm-overlay');
+  const spark = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>';
+  overlay.innerHTML = `
+    <div class="pm-card pm-enter pd-card">
+      <h2 class="pm-title">Project description</h2>
+      <div class="pm-body"><p>One line shown when you hover over <strong>${escHtml(name || '')}</strong>. Yours is kept as written. Leave it empty to have it written from the project's sessions again.</p></div>
+      <input class="pm-input" id="pd-input" type="text" placeholder="What you work on in this project" value="${escHtml(current)}" autocomplete="off">
+      <div class="pd-tools"><button type="button" class="pd-help-btn" id="pd-help">${spark}<span>Help me write it</span></button><button type="button" class="pd-restart" id="pd-restart" hidden>Start over</button></div>
+      <div class="pd-help" id="pd-panel" hidden>
+        <div class="pd-thread" id="pd-thread" aria-live="polite">
+          <div class="pd-msg pd-ai pd-hello">Tell me what it should say, or push back on what I offer. I read the project's README and search its sessions, and give three takes each time.</div>
+        </div>
+        <textarea class="live-textarea pd-ask" id="pd-ask" rows="2" aria-label="Your request" placeholder="e.g. focus on the billing work, keep it short"></textarea>
+        <div class="live-bar-row pd-bar" data-no-more><span class="pd-status" id="pd-status"></span><button type="button" class="live-send-btn" id="pd-voice"></button></div>
+      </div>
+      <div class="pm-actions" id="pd-actions">
+        <button class="pm-btn pm-btn-secondary" id="pd-cancel">Cancel</button>
+        <button class="pm-btn pm-btn-primary" id="pd-save">Save</button>
+      </div>
+      <div class="pd-confirm" id="pd-confirm" hidden role="alertdialog" aria-labelledby="pd-confirm-q">
+        <span id="pd-confirm-q">Close it? Your work stays here for when you come back.</span>
+        <button class="pm-btn pm-btn-secondary" id="pd-keep">Keep editing</button>
+        <button class="pm-btn pm-btn-primary" id="pd-close">Close</button>
+      </div>
+    </div>`;
+  overlay.classList.add('show');
+  requestAnimationFrame(() => { const c = overlay.querySelector('.pm-card'); if (c) c.classList.remove('pm-enter'); });
+  const $ = id => document.getElementById(id);
+  const input = $('pd-input'), ask = $('pd-ask'), thread = $('pd-thread'), panel = $('pd-panel');
+  let turns = [];      // the conversation so far: [{ask, suggestions: [..], used: index}]
+  let busy = false;
+
+  // ── The work in progress, kept until Save or Start over ──
+  const dirty = () => turns.length > 0 || ask.value.trim() !== '' || input.value.trim() !== current.trim();
+  const keep = () => {
+    try {
+      if (!dirty()) { localStorage.removeItem(_PD_DRAFT + encoded); $('pd-restart').hidden = true; return; }
+      localStorage.setItem(_PD_DRAFT + encoded, JSON.stringify({
+        input: input.value, ask: ask.value, turns, open: !panel.hidden, at: Date.now()}));
+      $('pd-restart').hidden = false;
+    } catch (e) { /* storage full or off: the dialog still works */ }
+  };
+  const forget = () => { try { localStorage.removeItem(_PD_DRAFT + encoded); } catch (e) {} };
+
+  const reallyClose = () => {
+    overlay.onclick = null;
+    document.removeEventListener('keydown', onKey, true);
+    if (typeof _stopActiveVoice === 'function') _stopActiveVoice();
+    _closePm();
+  };
+  // Closing with work in it asks first; the work is kept either way.
+  const close = () => {
+    if (!dirty() || !$('pd-confirm')) { reallyClose(); return; }
+    if (typeof _stopActiveVoice === 'function') _stopActiveVoice();   // a question on screen: stop listening
+    keep();
+    $('pd-actions').hidden = true;
+    $('pd-confirm').hidden = false;
+    $('pd-keep').focus();
+  };
+  const unask = () => { $('pd-confirm').hidden = true; $('pd-actions').hidden = false; ask.focus(); };
+  const onKey = e => {
+    if (!$('pd-confirm')) { document.removeEventListener('keydown', onKey, true); return; }   // another dialog took its place
+    if (e.key !== 'Escape' || !overlay.classList.contains('show')) return;
+    e.preventDefault(); e.stopPropagation();
+    if (!$('pd-confirm').hidden) unask(); else close();
+  };
+  document.addEventListener('keydown', onKey, true);
+
+  const save = async () => {
+    const text = input.value.trim();
+    forget();
+    reallyClose();
+    if (text === current) return;
+    try {
+      const resp = await fetch('/api/project-description', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({encoded, text})
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) { showToast(data.error || 'Could not save the description', true); return; }
+      showToast(text ? 'Description saved' : 'A new description will be written from its sessions');
+      const res = await fetch('/api/projects');
+      if (res.ok) _allProjects = await res.json();
+      _redrawHomeProjects();
+    } catch (e) {
+      showToast('Could not save the description', true);
+    }
+  };
+
+  // ── The chat ──
+  const toBottom = () => { thread.scrollTop = thread.scrollHeight; };
+  const bubble = (cls, text) => {
+    const el = document.createElement('div');
+    el.className = 'pd-msg ' + cls;
+    if (text) el.textContent = text;
+    thread.appendChild(el);
+    toBottom();
+    return el;
+  };
+  // One answer: its takes, each with its own Choose this, so any of them, now or
+  // later, can be taken.  Choosing one saves it as the description and closes.
+  const answerBubble = (ti) => {
+    const el = bubble('pd-ai pd-takes', '');
+    turns[ti].suggestions.forEach((line, i) => {
+      const row = document.createElement('div');
+      row.className = 'pd-line';
+      const t = document.createElement('div');
+      t.className = 'pd-line-text';
+      t.textContent = line;
+      const use = document.createElement('button');
+      use.type = 'button';
+      use.className = 'pm-btn pm-btn-primary pd-use';
+      use.textContent = 'Choose this';
+      use.onclick = () => { input.value = line; save(); };
+      row.append(t, use);
+      el.appendChild(row);
+    });
+    toBottom();
+  };
+  const drawTurn = (ti) => {
+    const t = turns[ti];
+    if (t.ask) bubble('pd-me', t.ask);
+    if (t.suggestions && t.suggestions.length) answerBubble(ti);
+    else bubble('pd-ai pd-err', t.error || 'No suggestion came back. Try again.');
+  };
+  const suggest = async () => {
+    const text = ask.value.trim();
+    if (busy || !text) return;
+    busy = true;
+    bubble('pd-me', text);
+    ask.value = '';
+    ask.dispatchEvent(new Event('input'));
+    const wait = bubble('pd-ai pd-wait', '');
+    wait.innerHTML = '<span></span><span></span><span></span>';
+    $('pd-status').textContent = '';
+    const sent = turns.map(t => ({ask: t.ask, suggestions: t.suggestions}));
+    turns.push({ask: text, suggestions: [], pending: true});
+    keep();
+    const ti = turns.length - 1;
+    try {
+      const resp = await fetch('/api/project-description/suggest', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({encoded, name: name || '', ask: text, current: input.value.trim(), turns: sent})
+      });
+      const data = await resp.json().catch(() => ({}));
+      wait.remove();
+      delete turns[ti].pending;
+      const lines = Array.isArray(data.suggestions) ? data.suggestions : (data.suggestion ? [data.suggestion] : []);
+      if (!resp.ok || !data.ok || !lines.length) {
+        turns[ti].error = data.error || 'No suggestion came back. Try again.';
+        bubble('pd-ai pd-err', turns[ti].error);
+      } else {
+        turns[ti].suggestions = lines;
+        answerBubble(ti);
+        ask.placeholder = 'Push back, or say what to change';
+      }
+    } catch (e) {
+      wait.remove();
+      delete turns[ti].pending;
+      turns[ti].error = 'No suggestion came back. Try again.';
+      bubble('pd-ai pd-err', turns[ti].error);
+    } finally {
+      busy = false;
+      keep();
+      ask.focus();
+    }
+  };
+  const openPanel = (show) => {
+    panel.hidden = !show;
+    $('pd-help').classList.toggle('on', show);
+  };
+  $('pd-help').onclick = () => {
+    openPanel(panel.hidden);
+    if (!panel.hidden) ask.focus();
+    keep();
+  };
+  $('pd-restart').onclick = () => {
+    forget();
+    turns = [];
+    thread.querySelectorAll('.pd-msg:not(.pd-hello)').forEach(el => el.remove());
+    input.value = current;
+    ask.value = '';
+    ask.dispatchEvent(new Event('input'));
+    ask.placeholder = 'e.g. focus on the billing work, keep it short';
+    $('pd-restart').hidden = true;
+    (panel.hidden ? input : ask).focus();
+  };
+  // The request box is the chat box in small: the same text area and button
+  // row (voice.js setupVoiceButton), so the mic leads while it is empty, the
+  // send arrow takes over once there is text, and stopping the mic sends.
+  // Sending asks for the suggestion.
+  if (typeof setupVoiceButton === 'function') setupVoiceButton(ask, $('pd-voice'), suggest);
+  $('pd-cancel').onclick = close;
+  $('pd-save').onclick = save;
+  $('pd-keep').onclick = unask;
+  $('pd-close').onclick = reallyClose;
+  overlay.onclick = e => { if (e.target === overlay) close(); };
+  input.oninput = keep;
+  ask.addEventListener('input', keep);
+  input.onkeydown = e => { if (e.key === 'Enter') save(); };
+  ask.onkeydown = e => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); suggest(); }
+  };
+
+  // Coming back: the line, the chat and a half-typed request as they were.
+  if (draft && (draft.turns || []).length + (draft.ask || '').length + (draft.input !== undefined && draft.input !== current ? 1 : 0)) {
+    if (typeof draft.input === 'string') input.value = draft.input;
+    turns = (draft.turns || []).filter(t => t && !t.pending);
+    turns.forEach((_, i) => drawTurn(i));
+    if (draft.ask) { ask.value = draft.ask; ask.dispatchEvent(new Event('input')); }
+    if (turns.length) ask.placeholder = 'Push back, or say what to change';
+    openPanel(!!draft.open || turns.length > 0);
+    $('pd-restart').hidden = false;
+    requestAnimationFrame(toBottom);
+    if (!panel.hidden) { ask.focus(); return; }
+  }
+  input.focus();
+  input.select();
 }
 
 async function renameProjectOverlay(encoded, currentName) {

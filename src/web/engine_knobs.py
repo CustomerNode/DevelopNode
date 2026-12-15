@@ -216,6 +216,8 @@ KNOBS = [
     # Session naming
     ("VIBENODE_AUTO_NAMER", "Session naming", "1",
      "Set to 0 to stop the web server naming new untitled sessions in the background (3 per minute)."),
+    ("VIBENODE_PROJECT_DESCRIPTIONS", "Session naming", "1",
+     "Set to 0 to stop the web server writing the one-line project descriptions shown on hover (one project a minute). Saved lines still show."),
     # Watchdog API
     ("VIBENODE_CUSTOMERNODE_MATCH", "Watchdog API", "customernode",
      "Substring that picks the project a \"Draft fix in VibeNode\" error-email link opens."),

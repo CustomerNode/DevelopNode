@@ -216,14 +216,14 @@ def test_the_menu_moves_a_project_in_and_out(browser):
         # A project that has sub-projects cannot be moved into another.
         # A project with a sub-project can still go into another: two levels fit.
         assert _menu(app, "Alpha") == [["New sub-project…", False, ""], ["Move into…", False, ""],
-                                       ["Rename", False, ""], ["Delete", False, ""]]
+                                       ["Rename", False, ""], ["Edit description…", False, ""], ["Delete", False, ""]]
         app.page.click('#project-card .project-header h2')
-        assert [r[0] for r in _menu(app, "Beta")] == ["New sub-project…", "Move into…", "Rename", "Delete"]
+        assert [r[0] for r in _menu(app, "Beta")] == ["New sub-project…", "Move into…", "Rename", "Edit description…", "Delete"]
         app.page.click('#project-card .project-header h2')
 
         # A sub-project: out to the top level, or into another project.  The
         # second page lists the top-level projects other than its own parent.
-        assert [r[0] for r in _menu(app, "Atlas")] == ["Move to top level", "New sub-project…", "Move into…", "Rename", "Delete"]
+        assert [r[0] for r in _menu(app, "Atlas")] == ["Move to top level", "New sub-project…", "Move into…", "Rename", "Edit description…", "Delete"]
         app.page.click(".project-ctx-menu [data-action='into']")
         assert [r[0] for r in _menu_rows(app)] == ["Move into", "Beta", "Gamma"]
         app.page.click(".project-ctx-menu .project-ctx-back")
@@ -420,7 +420,7 @@ def test_on_a_phone_the_same_choices_are_a_sheet(browser):
           new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 60, clientY: 200}))"""
         labels = lambda: app.eval("() => [...document.querySelectorAll('#mobile-sheet.show .sheet-item')].map(e => e.textContent.trim())")
         app.eval(fire, "Atlas")
-        assert _wait(app, lambda: len(labels()) == 5), labels()
+        assert _wait(app, lambda: len(labels()) == 6), labels()
         assert labels()[0] == "Move to top level" and labels()[2].startswith("Move into…")
         app.page.locator("#mobile-sheet .sheet-item", has_text="Move into…").click()
         assert _wait(app, lambda: labels()[1:] == ["Beta", "Gamma"] and "Back" in labels()[0]), labels()
@@ -449,7 +449,7 @@ def test_a_server_without_the_routes_is_offered_none_of_it(browser):
         assert _wait(app, lambda: any("/api/project-parent" in r for r in app.requests))
         app.page.wait_for_timeout(150)
         assert app.eval("() => !document.querySelector('#project-list.sub-projects-on')")
-        assert [r[0] for r in _menu(app, "Alpha")] == ["Rename", "Delete"]
+        assert [r[0] for r in _menu(app, "Alpha")] == ["Rename", "Edit description…", "Delete"]
         app.page.click('#project-card .project-header h2')
         assert _drag(app, "Alpha", "Gamma") is None, "no drag starts"
         assert not app.errors, app.errors
@@ -515,7 +515,7 @@ def test_a_second_level_nests_folds_and_has_its_own_menu(browser):
         _row(app, "Alpha").locator(".project-fold").click()
 
         # The third level takes no sub-project of its own; it moves up or across.
-        assert [r[0] for r in _menu(app, "Gamma")] == ["Move to top level", "Move into…", "Rename", "Delete"]
+        assert [r[0] for r in _menu(app, "Gamma")] == ["Move to top level", "Move into…", "Rename", "Edit description…", "Delete"]
         app.page.click(".project-ctx-menu [data-action='into']")
         # Every project that can take it, at any level, indented by level.
         assert [r[0] for r in _menu_rows(app)] == ["Move into", "Alpha", "Beta"]
@@ -665,7 +665,7 @@ def test_the_home_screen_list_has_the_project_menu(browser):
         app.page.click(".hd-proj[data-enc='proj-alpha'] .hd-fold")
         app.page.wait_for_selector(".hd-proj[data-enc='proj-atlas']")
         assert _home_menu(app, "Atlas") == ["Open", "New session", "Move to top level", "New sub-project…",
-                                            "Move into…", "Rename", "Delete"]
+                                            "Move into…", "Rename", "Edit description…", "Delete"]
         app.page.click(".project-ctx-menu [data-action='open']")
         assert _wait(app, lambda: app.eval("() => window.__picked") == ["proj-atlas"])
 
@@ -732,9 +732,10 @@ def test_the_home_screen_list_is_a_tree_led_by_the_open_projects_line(browser):
 
 
 def test_home_screen_folds_open_only_down_to_the_open_project(browser):
-    """A family on top because its sub-project is open unfolds down to it;
-    one on top because the top project itself is open stays folded, with the
-    family's counts on its row.  A tap overrides until the open project changes."""
+    """A family on top because its sub-project is open, or because a
+    sub-project's activity is its newest, unfolds down to it; one there
+    because of the top project's own sessions stays folded, with the family's
+    counts on its row.  A tap overrides until the open project changes."""
     app, state = _app(browser)
     try:
         app.page.evaluate("() => setViewMode('homepage')")
@@ -756,7 +757,9 @@ def test_home_screen_folds_open_only_down_to_the_open_project(browser):
         want = app.eval("""() => { const c = _hpCounts(), a = c['proj-alpha'] || {}, t = c['proj-atlas'] || {};
           return ['needs', 'standby', 'working'].map(g => (a[g] || 0) + (t[g] || 0)); }""")
         assert cells == want and sum(want) > 0, (cells, want)
-        assert "1 sub-project inside" in app.eval("""() => document.querySelector(".hd-proj[data-enc='proj-alpha'] .s").textContent""")
+        # The count has a line of its own, so the session line is never cut short.
+        assert app.eval("""() => document.querySelector(".hd-proj[data-enc='proj-alpha'] .s.in").textContent""") == "1 sub-project inside"
+        assert "inside" not in app.eval("""() => document.querySelector(".hd-proj[data-enc='proj-alpha'] .s:not(.in)").textContent""")
 
         # A tap opens it, and the tap does not pick or open the project.
         app.page.evaluate("() => { window.__opened = 0; window._hpOpenProject = () => { window.__opened++; }; }")
@@ -769,6 +772,18 @@ def test_home_screen_folds_open_only_down_to_the_open_project(browser):
         app.page.evaluate(show, "proj-beta")
         app.page.evaluate(show, "proj-alpha")
         assert rows() == ["Alpha >", "Beta", "Gamma"], rows()
+
+        # Another project is open and Alpha sits where it does because Atlas
+        # was active after Alpha's own sessions: Alpha unfolds to show Atlas.
+        # When Alpha's own sessions are the newest, it stays folded.
+        app.page.evaluate("""() => { _hpDetail['proj-alpha'] = Object.assign({}, _hpDetail['proj-alpha'], { last_ts: Date.now() / 1000 - 3600 });
+          _hpDetail['proj-atlas'] = Object.assign({}, _hpDetail['proj-atlas'], { last_ts: Date.now() / 1000 - 60 }); }""")
+        app.page.evaluate(show, "proj-beta")
+        assert rows()[:3] == ["Beta", "Alpha v", "Atlas"], rows()   # the open project leads
+        app.page.evaluate("""() => { _hpDetail['proj-alpha'].last_ts = Date.now() / 1000 - 30;
+          _hpDetail['proj-atlas'].last_ts = Date.now() / 1000 - 3600;
+          _hpFoldFor = null; document.getElementById('hd-side').innerHTML = _hpSideHtml(); }""")
+        assert "Atlas" not in rows() and "Alpha >" in rows(), rows()
         assert not app.errors, app.errors
     finally:
         app.page.evaluate("(enc) => localStorage.setItem('activeProject', enc)", PROJECT)

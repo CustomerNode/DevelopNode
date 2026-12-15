@@ -64,7 +64,7 @@ function _sessionBelongsToActiveProject(cwd) {
     if (window.VNAllProjects && VNAllProjects.on()) return VNAllProjects.includesCwd ? VNAllProjects.includesCwd(cwd) : true;
     const active = localStorage.getItem('activeProject');
     if (!active) return true;  // no active project → don't filter
-    const encoded = cwd.replace(/\\/g, '-').replace(/\//g, '-').replace(/:/g, '-').replace(/_/g, '-').replace(/\./g, '-');
+    const encoded = cwd.replace(/[^A-Za-z0-9]/g, '-');
     return encoded.toLowerCase() === active.toLowerCase();
 }
 

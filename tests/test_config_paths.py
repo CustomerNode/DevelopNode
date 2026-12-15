@@ -32,6 +32,13 @@ class TestEncodeCwd:
         from web.config import _encode_cwd
         assert _encode_cwd("/home/user/my_project") == "-home-user-my-project"
 
+    def test_spaces_and_punctuation_replaced(self):
+        # Claude Code turns every non-alphanumeric character into a dash;
+        # keeping spaces made a project folder that never held its sessions.
+        from web.config import _encode_cwd
+        assert _encode_cwd("/home/user/My Test App") == "-home-user-My-Test-App"
+        assert _encode_cwd("/home/user/app's (copy)") == "-home-user-app-s--copy-"
+
     def test_mixed_separators(self):
         from web.config import _encode_cwd
         # Edge case: mixed slashes (shouldn't happen in practice)

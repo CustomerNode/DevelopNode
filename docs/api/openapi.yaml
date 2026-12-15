@@ -2341,6 +2341,118 @@ paths:
                   error:
                     type: string
 
+  /api/project-description:
+    post:
+      tags: [Projects]
+      summary: Save the person's own one-line description of a project
+      operationId: setProjectDescription
+      description: |
+        Saves the person's own description of a project. It is never
+        replaced by the written one. An empty `text` hands the project back
+        to the writer, which writes a fresh line within a minute.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [encoded, text]
+              properties:
+                encoded:
+                  type: string
+                  description: Encoded project directory name
+                text:
+                  type: string
+                  description: The description, or empty to hand it back
+            example:
+              encoded: "C-Users-dev-Documents-my-project"
+              text: "Invoicing app for small shops"
+      responses:
+        "200":
+          description: The description as saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  description:
+                    type: string
+                  by:
+                    type: string
+                    description: Who wrote the line now in place
+        "400":
+          description: "`encoded` is missing or `text` is not a string"
+        "404":
+          description: No such project
+
+  /api/project-description/suggest:
+    post:
+      tags: [Projects]
+      summary: Suggest a project description worded to the person's request
+      operationId: suggestProjectDescription
+      description: |
+        Returns up to three takes on a one-line project description, worded
+        to the person's request. Nothing is saved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [encoded]
+              properties:
+                encoded:
+                  type: string
+                  description: Encoded project directory name
+                ask:
+                  type: string
+                  description: What the person wants the line to say
+                current:
+                  type: string
+                  description: The description shown now
+                name:
+                  type: string
+                  description: The project's shown name
+                turns:
+                  type: array
+                  description: The conversation so far
+                  items:
+                    type: object
+                    properties:
+                      ask:
+                        type: string
+                      suggestions:
+                        type: array
+                        items:
+                          type: string
+                previous:
+                  type: string
+                  description: Sent by older pages instead of `turns`
+      responses:
+        "200":
+          description: The suggestions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  suggestion:
+                    type: string
+                  suggestions:
+                    type: array
+                    items:
+                      type: string
+        "400":
+          description: "`encoded` is missing"
+        "404":
+          description: No such project
+        "502":
+          description: No suggestion came back
+
   /api/project-parent:
     post:
       tags: [Projects]
@@ -7700,6 +7812,25 @@ paths:
                   ok:
                     type: boolean
 
+  /api/static-versions:
+    get:
+      tags: [App]
+      summary: Modification time of every script and stylesheet the page loads
+      operationId: staticVersions
+      description: |
+        One answer mapping each file under js/ and css/, and style.css, to its
+        modification time, so an open tab learns of any changed file with one
+        request instead of one per file.
+      responses:
+        "200":
+          description: File path to modification time (seconds)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: integer
+
   /api/invoke/discover:
     get:
       tags: [Invoke]
@@ -9500,6 +9631,40 @@ paths:
                   path:
                     type: string
                   tail:
+                    type: string
+        "404":
+          description: No such job
+        "500":
+          description: The jobs registry could not be read
+  /api/jobs/{job_id}/session:
+    get:
+      tags: [Jobs]
+      summary: The session that launched the job
+      operationId: jobsSession
+      description: |
+        Its id, project and name, so the job card can say where the job came
+        from and open it. A session found from the transcripts is saved on
+        the job's record, so the search runs once.
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The launching session, or null when none is found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  session:
+                    type: object
+                    nullable: true
+                  project_name:
                     type: string
         "404":
           description: No such job

@@ -75,6 +75,8 @@
 .hd-pt { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .hd-pt .nm { font: 600 14px var(--font-sans); color: var(--text-heading); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hd-pt .s { font-size: 11.5px; color: var(--text-faint); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* A folded project's sub-project count gets its own line, so the session line is never cut. */
+.hd-pt .s.in { color: var(--text-muted); }
 /* Needs you / Standby / Working per project: the project picker's columns,
    icons and colours (app.js _renderProjectOverlay, #project-overlay in style.css). */
 .hd-ps-head { display: grid; grid-template-columns: 1fr repeat(3, 30px); align-items: center; height: 20px; padding: 0 13px 2px 0; border-bottom: 1px solid rgba(var(--bt), .08); }

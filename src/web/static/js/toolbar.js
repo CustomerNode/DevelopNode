@@ -538,18 +538,48 @@ function _hpTreeOrder(list, act, lastOf) {
   return out;
 }
 
-/** Folds on the Home list.  A project with sub-projects starts folded; the
- *  projects above the open project start unfolded, so the list opens only as
- *  far as the reason that family is on top (the open project's own
- *  sub-projects stay folded).  A tap overrides that until the open project
- *  changes, then the rule sets the list again. */
+/** Folds on the Home list.  A project with sub-projects starts folded and
+ *  opens only as far as the reason it sits where it does: the projects above
+ *  the open project, and any project whose newest activity is in one of its
+ *  sub-projects rather than its own sessions (so that sub-project, which put
+ *  the family there, is on screen).  A project whose own sessions are its
+ *  newest stays folded, as do the open project's own sub-projects.  A tap
+ *  overrides that until the open project changes, then the rule sets the list
+ *  again.  ``lastOf(encoded)``: a project's own last activity, as for
+ *  _hpTreeOrder. */
 let _hpFoldFor = null;
 let _hpFoldTaps = new Map();       // encoded -> true (open) / false (shut)
-function _hpOpenByRule(list, act) {
+function _hpOpenByRule(list, act, lastOf) {
   const by = new Map(list.map(p => [p.encoded, p]));
   const open = new Set();
   for (let q = by.get(act), n = 0; q && q.parent && by.has(q.parent) && n < 8; q = by.get(q.parent), n++) open.add(q.parent);
+  if (lastOf) {
+    const kids = new Map();
+    list.forEach(p => { if (p.parent && p.parent !== p.encoded && by.has(p.parent)) { if (!kids.has(p.parent)) kids.set(p.parent, []); kids.get(p.parent).push(p.encoded); } });
+    const own = enc => Number(lastOf(enc)) || 0;
+    const newest = new Map();
+    const fam = (enc, guard = new Set()) => {
+      if (newest.has(enc)) return newest.get(enc);
+      if (guard.has(enc)) return 0;
+      guard.add(enc);
+      const t = (kids.get(enc) || []).reduce((m, k) => Math.max(m, fam(k, guard)), own(enc));
+      newest.set(enc, t);
+      return t;
+    };
+    kids.forEach((ks, enc) => {
+      if (enc === act) return;   // the open project's own sub-projects stay folded
+      if (ks.reduce((m, k) => Math.max(m, fam(k)), 0) > own(enc)) open.add(enc);
+    });
+  }
   return open;
+}
+/** A project's own last activity on the Home list. */
+function _hpLastOf(act) {
+  return enc => {
+    if (enc === act) return _hpProjectView(act).last;
+    const d = _hpDetail[enc];
+    return d && d.last_ts;
+  };
 }
 function _hpIsOpen(enc, ruleOpen) {
   return _hpFoldTaps.has(enc) ? _hpFoldTaps.get(enc) : ruleOpen.has(enc);
@@ -558,7 +588,7 @@ function _hpToggleFold(e, enc) {
   e.preventDefault();
   e.stopPropagation();
   const act = _hpActiveEnc();
-  const open = _hpIsOpen(enc, _hpOpenByRule(_hpProjects(), act));
+  const open = _hpIsOpen(enc, _hpOpenByRule(_hpProjects(), act, _hpLastOf(act)));
   _hpFoldTaps.set(enc, !open);
   const side = document.getElementById('hd-side');
   if (side) side.innerHTML = _hpSideHtml();
@@ -581,18 +611,14 @@ function _hpSideHtml() {
     seen.add(enc);
     return kidsOf(enc).reduce((a, k) => a.concat([k.encoded], family(k.encoded, seen)), []);
   };
-  const ruleOpen = _hpOpenByRule(all, act);
+  const lastOf = _hpLastOf(act);
+  const ruleOpen = _hpOpenByRule(all, act, lastOf);
   // A row shows only while every project above it is unfolded.
   const shown = p => {
     for (let q = p, n = 0; q && q.parent && by.has(q.parent) && n < 8; q = by.get(q.parent), n++) {
       if (!_hpIsOpen(q.parent, ruleOpen)) return false;
     }
     return true;
-  };
-  const lastOf = enc => {
-    if (enc === act) return _hpProjectView(act).last;
-    const d = _hpDetail[enc];
-    return d && d.last_ts;
   };
   const rows = _hpTreeOrder(all, act, lastOf).filter(([p]) => shown(p)).map(([p, depth]) => {
     const name = _projectShortName(p);
@@ -615,9 +641,9 @@ function _hpSideHtml() {
     const d = _hpDetail[p.encoded];
     const last = p.encoded === act ? _hpProjectView(act).last : (d && d.last_ts);
     const kid = depth ? ` hd-kid" style="--hd-d:${depth}` : '';
-    return `<button type="button" class="hd-proj${p.encoded === sel ? ' on' : ''}${kid}" data-enc="${escHtml(p.encoded)}" data-depth="${depth}" onclick="_hpChoose(this.dataset.enc)" ondblclick="_hpOpenProject(this.dataset.enc)" oncontextmenu="_hpProjectMenu(event, this.dataset.enc)">`
+    return `<button type="button" class="hd-proj${p.encoded === sel ? ' on' : ''}${kid}" data-enc="${escHtml(p.encoded)}" data-depth="${depth}" onclick="_hpChoose(this.dataset.enc)" ondblclick="_hpOpenProject(this.dataset.enc)" oncontextmenu="_hpProjectMenu(event, this.dataset.enc)"${typeof _projectHoverText === 'function' ? ` title="${escHtml(_projectHoverText(p))}"` : ''}>`
       + _hpMono(name, depth ? 24 : 28)
-      + `<span class="hd-pt"><span class="nm-line"><span class="nm">${escHtml(name)}</span>${fold}</span><span class="s">${p.session_count || 0} session${p.session_count === 1 ? '' : 's'}${last ? ' · ' + _hpAgo(last) : ''}${fam.length && !open ? ' · ' + fam.length + ' sub-project' + (fam.length === 1 ? '' : 's') + ' inside' : ''}</span></span>`
+      + `<span class="hd-pt"><span class="nm-line"><span class="nm">${escHtml(name)}</span>${fold}</span><span class="s">${p.session_count || 0} session${p.session_count === 1 ? '' : 's'}${last ? ' · ' + _hpAgo(last) : ''}</span>${fam.length && !open ? '<span class="s in">' + fam.length + ' sub-project' + (fam.length === 1 ? '' : 's') + ' inside</span>' : ''}</span>`
       + _hpCountCells(c)
       + `</button>`;
   }).join('');

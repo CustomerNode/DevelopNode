@@ -68,7 +68,7 @@
     if (p && typeof _projectShortName === 'function') return _projectShortName(p);
     return enc ? String(enc).split('-').filter(Boolean).pop() : '';
   }
-  function encodeCwd(cwd) { return String(cwd || '').replace(/[\\/:_.]/g, '-'); }
+  function encodeCwd(cwd) { return String(cwd || '').replace(/[^A-Za-z0-9]/g, '-'); }
   function projectOf(sid) {
     if (!sid || typeof SessionStore === 'undefined') return '';
     const s = SessionStore.get(sid);

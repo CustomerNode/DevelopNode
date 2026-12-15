@@ -624,7 +624,9 @@
   }
 
   function injectInto(row) {
-    if (!row || row.querySelector('#live-image-btn')) return;
+    // A row borrowed for another box (the project description's request box,
+    // describeProjectOverlay in app.js) says data-no-more: nothing to attach there.
+    if (!row || row.hasAttribute('data-no-more') || row.querySelector('#live-image-btn')) return;
     var voice = row.querySelector('#live-voice-btn');
     var btn = makeButton();
     // While recording, the Listening cue, cancel (X) and pause sit immediately

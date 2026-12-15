@@ -5,6 +5,7 @@ import: the test suite points ``Path.home()`` at a sandbox per test, and a
 module constant baked at import would escape it.
 """
 
+import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -22,6 +23,13 @@ def claude_projects_dir() -> Path:
     """``~/.claude/projects``: one directory per project, named by
     :func:`encode_cwd`."""
     return claude_home() / "projects"
+
+
+# Claude Code turns every character that is not an ASCII letter or digit into
+# a dash (spaces, parentheses, apostrophes too), so "My Test App" is saved
+# under "-My-Test-App". Encoding only separators, colons, underscores and dots
+# left spaces in, and such a project showed no sessions.
+_NON_ALNUM = re.compile(r"[^A-Za-z0-9]")
 
 
 def encode_cwd(cwd: str) -> str:
@@ -45,13 +53,7 @@ def encode_cwd(cwd: str) -> str:
     the system utility project leaked into the user-facing project list AND
     its old JSONLs never got pruned.  Do NOT remove the ``.replace('.', '-')``.
     """
-    return (
-        cwd.replace("\\", "-")
-        .replace("/", "-")
-        .replace(":", "-")
-        .replace("_", "-")
-        .replace(".", "-")
-    )
+    return _NON_ALNUM.sub("-", cwd)
 
 
 def resolve_sessions_dir(project: str, active_project: str,

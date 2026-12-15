@@ -4283,3 +4283,25 @@
     else bring();
   } catch (e) { /* not a full page (tests) */ }
 })();
+
+/* A tab whose live-assets.js only reloads stale code while hidden never
+   reloads if its window stays on screen all day.  Such a tab picks up this
+   file through live-assets.js; bring the newer live-assets.js along, which
+   also reloads a stale tab after a minute with no input and nothing to lose.
+   Does nothing on a page that already runs it. */
+(function () {
+  function bring() {
+    try {
+      if (!document.head || !window.VNLiveAssets || window.VNLiveAssets.idleReload) return;
+      if (document.querySelector('script[data-vn-live-assets-upgrade]')) return;
+      const s = document.createElement('script');
+      s.src = '/static/js/live-assets.js?v=' + Date.now();
+      s.setAttribute('data-vn-live-assets-upgrade', '');
+      document.head.appendChild(s);
+    } catch (e) { /* not a full page (tests): nothing to bring */ }
+  }
+  try {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bring, { once: true });
+    else bring();
+  } catch (e) { /* not a full page (tests) */ }
+})();

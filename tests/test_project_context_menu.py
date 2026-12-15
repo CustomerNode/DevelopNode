@@ -59,8 +59,8 @@ def test_right_click_on_a_project_offers_rename_and_delete(browser):
         got = app.page.evaluate(RIGHT_CLICK)
         assert got["prevented"], "the browser's own menu must not open"
         # The only project in the list: nothing to move it into.
-        assert got["labels"] == ["New sub-project\u2026", "Rename", "Delete"]
-        assert got["sessionLook"] and got["aboveOverlay"] and got["icons"] == 3
+        assert got["labels"] == ["New sub-project\u2026", "Rename", "Edit description\u2026", "Delete"]
+        assert got["sessionLook"] and got["aboveOverlay"] and got["icons"] == 4
 
         # Rename opens the Rename Project prompt and saves the new name.
         app.page.click(".project-ctx-menu .ws-ctx-item[data-action='rename']")

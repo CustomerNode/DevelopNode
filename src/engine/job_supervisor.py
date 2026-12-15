@@ -60,6 +60,12 @@ FIRST_TICK_SECONDS = 15.0
 # traceback, a usage line) is not progress.
 YOUNG_DEATH_SECONDS = 120.0
 PUSH_EVENT = "job_needs_person"
+
+
+def find_session(rec: dict):
+    """``{session_id, project, title}`` of the session that launched ``rec``."""
+    from shared.job_sessions import find_session as _find
+    return _find(rec)
 REGISTRY_EVENT = "job_registry_error"
 
 
@@ -221,11 +227,22 @@ class JobSupervisor:
         push = getattr(self._sm, "_push_callback", None)
         if not push:
             return
+        # Where it came from, so the notice names the project and session and
+        # can open it.  An older record names no session: it is traced from
+        # the transcripts once and kept on the record.
+        session = None
+        try:
+            session = find_session(rec)
+            if session and not rec.get("session_id"):
+                rec["session_id"] = session["session_id"]
+        except Exception:
+            logger.exception("job %s: could not tell which session launched it", rec["id"])
         try:
             push(PUSH_EVENT, {
                 "job_id": rec["id"], "name": rec.get("name", ""), "state": rec["state"],
                 "reason": rec.get("reason", ""), "progress": rec.get("progress_value"),
                 "session_id": rec.get("session_id", ""), "project": rec.get("project", ""),
+                "session": session,
             })
             rec["notified_at"] = self._now()
         except Exception:

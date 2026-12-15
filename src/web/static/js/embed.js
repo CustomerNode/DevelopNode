@@ -49,9 +49,9 @@
    * Encode a filesystem path the way Claude Code names project folders:
    * "C:/Users/me/code/Thing" -> "C--Users-me-code-Thing".
    *
-   * Mirrors _encode_cwd() in src/web/config.py — separators, colons, underscores
-   * and dots all become dashes. The underscore and dot rules are easy to miss
-   * and fail silently: the pinned project simply never matches a directory and
+   * Mirrors encode_cwd() in src/shared/paths.py: every character that is not
+   * an ASCII letter or digit (separators, colons, underscores, dots, spaces)
+   * becomes a dash. A missed character fails silently: the pinned project simply never matches a directory and
    * the panel looks empty for no visible reason. Keep the two in agreement.
    *
    * A value with no path separators is assumed to be already encoded and is
@@ -63,12 +63,7 @@
         value.indexOf(':') === -1) {
       return value;                          // already encoded
     }
-    return value
-      .replace(/\\/g, '-')
-      .replace(/\//g, '-')
-      .replace(/:/g, '-')
-      .replace(/_/g, '-')
-      .replace(/\./g, '-');
+    return value.replace(/[^A-Za-z0-9]/g, '-');
   }
 
   var project = encodeProject(raw);

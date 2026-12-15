@@ -200,9 +200,16 @@ def api_projects():
     pre = mirror.project_prefix()
     # A phoned project with no session left is never shown.
     results = [r for r in results if not (r["encoded"].startswith(pre) and r["session_count"] == 0)]
+    from ..project_descriptions import load as _descriptions
+    described = _descriptions()
     for r in results:
         if r["encoded"].startswith(pre):
             r["phoned"] = True
+        # What the person works on there, for the hover (src/web/project_descriptions.py).
+        d = described.get(r["encoded"])
+        if d and d.get("text"):
+            r["description"] = d["text"]
+            r["description_by"] = d.get("by", "auto")
     # By name, or in the order the person dragged them (src/web/project_order.py);
     # each sub-project right after its parent (src/web/project_tree.py).
     from ..project_tree import apply as with_sub_projects
@@ -331,6 +338,51 @@ def api_rename_project():
         names.pop(encoded, None)
     _save_project_names(names)
     return jsonify({"ok": True})
+
+
+@bp.route("/api/project-description", methods=["POST"])
+def api_project_description():
+    """The person's own one-line description of a project:
+    ``{"encoded": <project>, "text": <line>}``.  It is never replaced by the
+    written one; an empty ``text`` hands the project back to the writer,
+    which writes a fresh line within a minute (src/web/project_descriptions.py)."""
+    from .. import project_descriptions
+    data = request.get_json(silent=True) or {}
+    encoded, text = data.get("encoded"), data.get("text", "")
+    if not isinstance(encoded, str) or not encoded.strip() or not isinstance(text, str):
+        return jsonify({"ok": False, "error": "Missing project"}), 400
+    encoded = encoded.strip()
+    if "/" in encoded or "\\" in encoded or encoded in (".", "..") or not (_CLAUDE_PROJECTS / encoded).is_dir():
+        return jsonify({"ok": False, "error": "Project not found"}), 404
+    rec = project_descriptions.set_by_person(encoded, text)
+    return jsonify({"ok": True, "description": rec.get("text", ""), "by": rec.get("by", "")})
+
+
+@bp.route("/api/project-description/suggest", methods=["POST"])
+def api_project_description_suggest():
+    """Help me write it: ``{"encoded", "ask", "current", "name", "turns"}``
+    (``turns``: the conversation so far, ``[{"ask", "suggestions"}]``; an
+    older page sends ``previous`` instead) gives a line worded to the
+    person's request: up to three takes in ``suggestions``, the first also
+    as ``suggestion``; nothing is saved."""
+    from .. import project_descriptions
+    data = request.get_json(silent=True) or {}
+    encoded = data.get("encoded")
+    if not isinstance(encoded, str) or not encoded.strip():
+        return jsonify({"ok": False, "error": "Missing project"}), 400
+    encoded = encoded.strip()
+    if "/" in encoded or "\\" in encoded or encoded in (".", "..") or not (_CLAUDE_PROJECTS / encoded).is_dir():
+        return jsonify({"ok": False, "error": "Project not found"}), 404
+    text = lambda k: data.get(k) if isinstance(data.get(k), str) else ""
+    try:
+        turns = data.get("turns") if isinstance(data.get("turns"), list) else None
+        lines = project_descriptions.suggest_lines(encoded, text("ask"), current=text("current"),
+                                                   previous=text("previous"), shown_name=text("name")[:80], turns=turns)
+    except Exception:
+        lines = []
+    if not lines:
+        return jsonify({"ok": False, "error": "No suggestion came back. Try again or word it differently."}), 502
+    return jsonify({"ok": True, "suggestion": lines[0], "suggestions": lines})
 
 
 @bp.route("/api/rebrand")

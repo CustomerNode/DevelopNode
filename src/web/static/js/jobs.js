@@ -50,7 +50,30 @@
     }, 250);
   }
 
-  // The needs-person card: reason, progress, Relaunch, Leave it.
+  // The session that launched a job: {session: {session_id, project, title},
+  // project_name}, or null when it cannot be told (or the server predates
+  // the lookup).
+  function lookupSession(jobId) {
+    return fetch('/api/jobs/' + encodeURIComponent(jobId) + '/session')
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { return j && j.ok ? j : null; })
+      .catch(function () { return null; });
+  }
+
+  // Open a session in its own project, switching to that project first.
+  async function openSession(project, sid) {
+    if (!sid) return;
+    try {
+      var current = null;
+      try { current = localStorage.getItem('activeProject'); } catch (e) { /* no storage */ }
+      if (project && typeof setProject === 'function' && current !== project) await setProject(project);
+    } catch (e) { /* open it in the project on screen */ }
+    if (typeof setViewMode === 'function') setViewMode('sessions');
+    if (typeof openInGUI === 'function') openInGUI(sid);
+  }
+
+  // The needs-person card: where it came from, reason, progress,
+  // Open session, Relaunch, Leave it.
   function showCard(data) {
     data = data || {};
     var jobId = data.job_id || '';
@@ -60,6 +83,7 @@
     var el = document.createElement('div');
     el.className = 'vn-job-toast';
     el.setAttribute('data-job-id', jobId);
+    el.setAttribute('data-vn-where', '1');   // drawn by a copy that names where it came from
 
     var head = document.createElement('div');
     head.className = 'vn-job-toast-head';
@@ -76,6 +100,17 @@
     }
     el.appendChild(head);
 
+    // Where it came from: the project and the session that launched it.
+    // The push names the project; the session is looked up (older records
+    // carry none, so the server finds it in the transcripts).
+    var where = document.createElement('div');
+    where.className = 'vn-job-toast-where';
+    // Styled here too: a tab that loaded this file live keeps its old stylesheet.
+    where.style.cssText = 'font-size:var(--fs-sm);opacity:.9;margin-bottom:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    where.textContent = data.project ? data.project : '';
+    if (!data.project) where.hidden = true;
+    el.appendChild(where);
+
     var reason = document.createElement('div');
     reason.className = 'vn-job-toast-reason';
     reason.textContent = data.reason || '';
@@ -91,9 +126,37 @@
     leave.type = 'button';
     leave.className = 'vn-job-toast-btn vn-job-leave';
     leave.textContent = 'Leave it';
+    var open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'vn-job-toast-btn vn-job-open';
+    open.textContent = 'Open session';
+    open.hidden = true;
+    row.appendChild(open);
     row.appendChild(relaunch);
     row.appendChild(leave);
     el.appendChild(row);
+
+    var _session = null;
+    // The failure notice carries its session; an older server's does not,
+    // so it is looked up.
+    var known = data.session && data.session.session_id
+      ? Promise.resolve({ ok: true, session: data.session, project_name: data.project || '' })
+      : lookupSession(jobId);
+    known.then(function (s) {
+      if (!s || !s.session) return;
+      _session = s.session;
+      var parts = [];
+      if (data.project || s.project_name) parts.push(data.project || s.project_name);
+      parts.push(s.session.title || 'Untitled session');
+      where.textContent = parts.join(' · ');
+      where.hidden = false;
+      open.hidden = false;
+      _layout();
+    });
+    open.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      if (_session) openSession(_session.project, _session.session_id);
+    });
 
     relaunch.addEventListener('click', function (ev) {
       ev.stopPropagation();
@@ -197,6 +260,7 @@
       bar + '<div class="vn-job-meta">' + meta.join(' · ') + '</div>' +
       '<div class="vn-job-cmd">' + _esc(j.command) + '</div>' +
       '<div class="vn-job-actions"><button type="button" class="vn-job-log-btn">Log</button>' +
+      '<button type="button" class="vn-job-open-btn">Open session</button>' +
       (j.state !== 'finished' ? '<button type="button" class="vn-job-relaunch-btn">Relaunch</button>' : '') +
       '</div><pre class="vn-job-log" hidden></pre></div>';
   }
@@ -236,6 +300,18 @@
         fetch('/api/jobs/' + encodeURIComponent(id) + '/log').then(function (r) { return r.json(); })
           .then(function (j) { pre.textContent = (j.path ? j.path + '\n\n' : '') + (j.tail || '(empty)'); })
           .catch(function (err) { pre.textContent = 'Could not read the log: ' + err.message; });
+      } else if (e.target.classList.contains('vn-job-open-btn')) {
+        var btn = e.target;
+        btn.disabled = true;
+        lookupSession(id).then(function (s) {
+          btn.disabled = false;
+          if (!s || !s.session) {
+            if (typeof showToast === 'function') showToast('Could not tell which session launched this job', true);
+            return;
+          }
+          if (typeof _closePm === 'function') _closePm();
+          openSession(s.session.project, s.session.session_id);
+        });
       } else if (e.target.classList.contains('vn-job-relaunch-btn')) {
         e.target.disabled = true;
         _post('/api/jobs/' + encodeURIComponent(id) + '/relaunch').then(function (j) {
@@ -257,8 +333,28 @@
     await refresh();
   }
 
+  // A notice drawn by an older copy of this file (a tab open across an
+  // update) has no project or session line: draw it again with this copy.
+  function upgradeCards() {
+    document.querySelectorAll('.vn-job-toast:not([data-vn-where])').forEach(function (old) {
+      var id = old.getAttribute('data-job-id');
+      if (!id) return;
+      fetch('/api/jobs/' + encodeURIComponent(id)).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+        var rec = j && j.ok && j.job;
+        if (!old.isConnected) return;
+        try { old.remove(); } catch (e) {}
+        if (!rec || rec.acknowledged || (rec.state !== 'failed' && rec.state !== 'needs_person')) { _layout(); return; }
+        var card = showCard({ job_id: rec.id, name: rec.name, state: rec.state, reason: rec.reason,
+                              progress: rec.progress_value, project: rec.project, session_id: rec.session_id });
+        if (card) card.classList.add('show');
+      }).catch(function () { /* the old notice stays */ });
+    });
+  }
+
   window.VNJobs = { showCard: showCard, onNeedsPerson: onNeedsPerson, onRegistryError: onRegistryError,
                     renderList: renderList, jobRowHtml: jobRowHtml, dismiss: _dismiss,
-                    needsPersonCount: needsPersonCount, refreshNeedsCount: _loadNeedsCount };
+                    needsPersonCount: needsPersonCount, refreshNeedsCount: _loadNeedsCount,
+                    lookupSession: lookupSession, openSession: openSession, upgradeCards: upgradeCards };
+  upgradeCards();
   window.openDurableJobs = openDurableJobs;
 })();

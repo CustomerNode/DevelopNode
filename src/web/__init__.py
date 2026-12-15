@@ -233,6 +233,8 @@ def create_app(testing=False) -> Flask:
         from .compose.watcher import start_compose_watcher
         start_compose_watcher(socketio, app)
         from .auto_namer import start_auto_namer; start_auto_namer(app)  # names untitled sessions (src/web/auto_namer.py); never in a test app
+        # One-line project descriptions for the project hover (src/web/project_descriptions.py); never in a test app.
+        from .project_descriptions import start_describer; start_describer(app)
         # A full test run by itself once editing is quiet, so Publish can
         # reuse it (src/web/test_prewarm.py, src/web/gate_reuse.py); never in a test app.
         from .test_prewarm import start_test_prewarm; start_test_prewarm(app)

@@ -117,11 +117,14 @@ def test_a_card_reply_in_the_panel_answers_that_session(browser):
         app.close()
 
 
-def test_phone_menu_has_needs_you_above_settings(browser):
+def test_phone_menu_has_needs_you_with_the_sessions(browser):
+    # The phone menu follows the views menu's groups: Needs you sits right
+    # after Sessions' neighbour Subsessions, before the planned-work views.
     app = _app(browser, viewport={"width": 390, "height": 844}, context={"is_mobile": True, "has_touch": True})
     try:
         items = app.eval("() => [...document.querySelectorAll('.vn-more-pop [data-item]')].map(b => b.dataset.item)")
-        assert items.index("doom") == items.index("settings") - 1
+        assert items.index("doom") == items.index("subsessions") + 1
+        assert items.index("doom") < items.index("workflow") < items.index("settings")
         app.eval("() => VNDoom.open()")
         app.page.wait_for_function("document.querySelectorAll('#vn-doom .vd-slide').length === 3")
         app.animations_done()

@@ -2727,11 +2727,12 @@
       status: (q, st) => { const o = q.options.find(x => x.key === st.pick[q.id]); return _otherStatus(q, st) || (o ? '<span class="rp ok">' + I.check + inl(o.label) + '</span>' : '<span class="rp">Not answered</span>'); },
       other: true,
       pane: (q, i, k) => (q.context ? '<p class="ctx">' + inl(q.context) + '</p>' : '') +
-        '<div class="lm-fm-cards">' + q.options.map(o => '<button type="button" class="lm-fm-cd' + (o.image ? ' pic' : '') + '" data-pick="' + esc(o.key) + '">' +
-          (o.image ? '<img class="oi" alt="" loading="lazy" src="' + esc(o.image) + '">' : '') +
+        '<div class="lm-fm-cards">' + q.options.map((o, j) => (o.image ? '<div class="lm-fm-op">' : '') + '<button type="button" class="lm-fm-cd' + (o.image ? ' pic' : '') + '" data-pick="' + esc(o.key) + '">' +
+          (o.image ? '<img class="oi" alt="" loading="lazy" title="See it full screen" data-full="' + j + '" src="' + esc(o.image) + '">' : '') +
           '<span class="ol">' + inl(o.label) + (o.recommended ? '<span class="rec">Recommended</span>' : '') + '</span>' +
           (o.gain ? '<span class="li"><b>Gets you</b> ' + inl(o.gain) + '</span>' : '') +
-          (o.verdict ? '<span class="li"><b>' + (o.recommended ? 'Why it wins' : 'Why not') + '</b> ' + inl(o.verdict) + '</span>' : '') + '</button>').join('') + '</div>' +
+          (o.verdict ? '<span class="li"><b>' + (o.recommended ? 'Why it wins' : 'Why not') + '</b> ' + inl(o.verdict) + '</span>' : '') + '</button>' +
+          (o.image ? '<button type="button" class="lm-fm-full" data-full="' + j + '" aria-label="' + esc('See ' + o.label + ' full screen') + '">' + I.expand + 'Full screen</button></div>' : '')).join('') + '</div>' +
         _otherHTML() + '<textarea data-note placeholder="Add a note (optional)"></textarea>' +
         (i < k - 1 ? '<button type="button" class="lm-fm-next" data-next>Next question' + I.chev + '</button>' : ''),
       advance: () => false,
@@ -2803,19 +2804,78 @@
     let f = stage.querySelector('iframe');
     if (!f) {
       stage.innerHTML = '<div class="lm-mx-bar"><span class="lm-mx-combo"></span>' +
-        '<span class="lm-mx-dev" role="group" aria-label="Screen size"><button type="button" data-dev="web" class="on">Web</button><button type="button" data-dev="phone">Phone</button></span></div>' +
+        '<span class="lm-mx-dev" role="group" aria-label="Screen size"><button type="button" data-dev="web" class="on">Web</button><button type="button" data-dev="phone">Phone</button></span>' +
+        '<button type="button" class="lm-mx-full" data-stage-full aria-pressed="false">' + I.expand + '<span>Full screen</span></button></div>' +
         '<div class="lm-mx-view"><iframe title="The page with every pick applied"></iframe></div>';
       f = stage.querySelector('iframe');
       _matchTheme(f);
     }
-    stage.querySelector('.lm-mx-combo').innerHTML = items.map(a => {
+    // Each part is a button: full screen hides the left panel, and this is the way between parts there.
+    stage.querySelector('.lm-mx-combo').innerHTML = items.map((a, i) => {
       const o = a.options.find(x => x.key === st.pick[a.id]) || a.options[0];
-      if (st.pick[a.id] === _OTHER) return '<span class="c">' + inl(a.question) + ': <b>None of these</b> <span class="d">(showing ' + inl(a.options[0].label) + ')</span></span>';
-      return '<span class="c' + (st.pick[a.id] ? '' : ' d') + '">' + inl(a.question) + ': <b>' + inl(o ? o.label : '') + '</b></span>';
+      const head = '<button type="button" data-part="' + i + '" aria-pressed="' + (i === cur) + '" class="c' + (i === cur ? ' on' : '');
+      if (st.pick[a.id] === _OTHER) return head + '">' + inl(a.question) + ': <b>None of these</b> <span class="d">(showing ' + inl(a.options[0].label) + ')</span></button>';
+      return head + (st.pick[a.id] ? '' : ' d') + '">' + inl(a.question) + ': <b>' + inl(o ? o.label : '') + '</b></button>';
     }).join('');
     const src = _reviewSrc(_matrixUrl(items, st, cur));
     const next = src ? _themedSrc(src) : 'about:blank';
     if (f.dataset.at !== next) { f.dataset.at = next; f.src = next; }
+  }
+  // ── A question's pictures, full screen ───────────────────────────────
+  // The option cards show each picture small.  This fills the popup with one
+  // of them, flips through the question's other options (tabs, arrow keys)
+  // and can pick the one on screen.  It is a layer INSIDE the popup, not the
+  // chat's viewer: that one closes the popup, and every answer given so far
+  // with it.  A click on the picture enlarges it around that point.
+  function _optionViewer(host, q, start, picked, onPick, onClose) {
+    const opts = q.options.filter(o => o.image);
+    let at = Math.max(0, opts.indexOf(q.options[start]));
+    const back = document.activeElement;
+    const el = document.createElement('div');
+    el.className = 'lm-fz';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-label', q.question);
+    el.innerHTML = '<div class="lm-fz-top"><div class="lm-fz-tabs" role="tablist">' +
+        opts.map((o, i) => '<button type="button" role="tab" data-at="' + i + '">' + inl(o.label) + '</button>').join('') + '</div>' +
+      '<button type="button" class="lm-fz-pick"></button>' +
+      '<button type="button" class="xf lm-fz-x" aria-label="Back to the question">' + I.close + '</button></div>' +
+      '<div class="lm-fz-view" tabindex="-1"><img alt=""></div>';
+    const view = el.querySelector('.lm-fz-view'), img = view.querySelector('img'), pick = el.querySelector('.lm-fz-pick');
+    const zoom = ev => {
+      const was = img.getBoundingClientRect();
+      if (!was.width) return;
+      if (view.classList.contains('big')) { view.classList.remove('big'); img.style.width = ''; return; }
+      const fx = (ev.clientX - was.left) / was.width, fy = (ev.clientY - was.top) / was.height;
+      img.style.width = Math.round(Math.min(Math.max(img.naturalWidth, was.width * 2), was.width * 3)) + 'px';
+      view.classList.add('big');
+      view.scrollLeft = fx * img.offsetWidth - view.clientWidth / 2;
+      view.scrollTop = fy * img.offsetHeight - view.clientHeight / 2;
+    };
+    const show = i => {
+      at = (i + opts.length) % opts.length;
+      const o = opts[at], on = o.key === picked;
+      view.classList.remove('big');
+      img.style.width = '';
+      img.alt = o.label;
+      img.src = o.image;
+      el.querySelectorAll('[data-at]').forEach((b, j) => { b.classList.toggle('on', j === at); b.setAttribute('aria-selected', String(j === at)); });
+      const tab = el.querySelector('[data-at].on');
+      if (tab && tab.scrollIntoView) tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      pick.innerHTML = I.check + (on ? 'Picked' : 'Pick this one');
+    };
+    const close = () => { el.remove(); onClose(); if (back && back.isConnected && back.focus) back.focus({ preventScroll: true }); };
+    el.addEventListener('click', ev => {
+      ev.stopPropagation();   // the popup under it reads .xf as its own Close
+      const tab = ev.target.closest('[data-at]');
+      if (tab) show(Number(tab.dataset.at));
+      else if (ev.target === img) zoom(ev);
+      else if (ev.target.closest('.lm-fz-pick')) { const k = opts[at].key; close(); onPick(k); }
+      else if (ev.target.closest('.lm-fz-x')) close();
+    });
+    host.appendChild(el);
+    show(at);
+    view.focus({ preventScroll: true });
+    return { close, step: n => show(at + n) };
   }
   /** The split-view template a card uses and its items, or null. */
   function _splitOf(n) {
@@ -2857,6 +2917,14 @@
       col.append(pane, stage);
     }
     const drawStage = () => { if (stage) t.stage(stage, items, st, cur); };
+    let full = null;   // the full-screen picture of an option, when one is open
+    // The live page full screen is the same frame given the whole window, so it never reloads.
+    const stageFull = on => {
+      el.classList.toggle('lm-mx-isfull', on);
+      const b = stage.querySelector('[data-stage-full]');
+      b.setAttribute('aria-pressed', String(on));
+      b.querySelector('span').textContent = on ? 'Exit full screen' : 'Full screen';
+    };
     const done = () => items.filter(x => st.pick[x.id]).length;
     const drawRail = () => {
       rail.innerHTML = items.map((x, i) => '<button type="button" role="tab" class="lm-fm-ri' + (i === cur ? ' on' : '') + '" data-q="' + i + '" aria-selected="' + (i === cur) + '">' +
@@ -2916,6 +2984,16 @@
         stage.classList.toggle('phone', dv.dataset.dev === 'phone');
         return;
       }
+      if (stage && ev.target.closest('[data-stage-full]')) { stageFull(!el.classList.contains('lm-mx-isfull')); return; }
+      const part = ev.target.closest('[data-part]');
+      if (part) { goTo(Number(part.dataset.part)); return; }
+      const fl = ev.target.closest('[data-full]');
+      if (fl) {
+        const x = items[cur];
+        full = _optionViewer(el, x, Number(fl.dataset.full), st.pick[x.id],
+          k => { st.pick[x.id] = k; drawRail(); syncPane(false); }, () => { full = null; });
+        return;
+      }
       const pk = ev.target.closest('[data-pick]');
       if (pk) {
         const x = items[cur], v = pk.dataset.pick;
@@ -2943,7 +3021,16 @@
       }
     });
     const onKey = ev => {
-      if (ev.key === 'Escape') { ev.stopPropagation(); _closeDecide(true); return; }
+      // Escape steps out one level: full screen first, then the popup.
+      if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        if (full) full.close(); else if (el.classList.contains('lm-mx-isfull')) stageFull(false); else _closeDecide(true);
+        return;
+      }
+      if (full) {
+        if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') { ev.preventDefault(); full.step(ev.key === 'ArrowRight' ? 1 : -1); }
+        return;
+      }
       if (ev.target && ev.target.tagName === 'TEXTAREA') return;
       if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); goTo(cur + (ev.key === 'ArrowDown' ? 1 : -1)); }
     };

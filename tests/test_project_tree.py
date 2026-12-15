@@ -189,11 +189,12 @@ def test_a_sub_project_name_is_one_folder_never_a_path(typed, kept):
 # ── The routes, against real folders ──
 
 @pytest.fixture
-def site(tmp_path, monkeypatch, links):
+def site(short_tmp, monkeypatch, links):
     from web import create_app
     from web import project_order
     from web.routes import project_api
 
+    tmp_path = short_tmp   # the folder path is written twice: once encoded
     # Never this machine's own saved order.
     monkeypatch.setattr(project_order, "_ORDER_FILE", tmp_path / "_project_order.json")
     home = tmp_path / "home"

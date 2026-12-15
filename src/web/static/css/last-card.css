@@ -1579,7 +1579,34 @@ html[data-finish="hairline"] body #live-log .lm.lm-answered > .hl-edge .hl-do.hl
 .lm-fm-cd .ol { font-weight: 650; color: var(--text-heading); line-height: 1.35; }
 /* An option's picture: the choice shown, above its words. */
 .lm-fm-cd .oi { display: block; width: 100%; height: auto; max-height: 260px; object-fit: contain; border-radius: 8px; margin-bottom: 4px;
-  background: rgba(var(--bt), .04); box-shadow: inset 0 0 0 1px rgba(var(--bt), .08); }
+  background: rgba(var(--bt), .04); box-shadow: inset 0 0 0 1px rgba(var(--bt), .08); cursor: zoom-in; }
+/* The way to full screen sits on the picture, outside the card's own button
+   (a button inside a button is not one). */
+.lm-fm-op { position: relative; display: flex; min-width: 0; }
+.lm-fm-op > .lm-fm-cd { flex: 1; min-width: 0; }
+.lm-fm-full { all: unset; box-sizing: border-box; cursor: pointer; position: absolute; top: 22px; right: 22px; display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; color: #fff; background: rgba(18, 20, 24, .82); }
+.lm-fm-full:hover { background: rgb(18, 20, 24); }
+.lm-fm-full:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* One option's picture over the whole popup (_optionViewer, last-card.js). */
+.lm-fz { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--bg-body); }
+.lm-fz-top { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 14px; padding-top: max(10px, env(safe-area-inset-top)); border-bottom: 1px solid rgba(var(--bt), .12); }
+.lm-fz-tabs { flex: 1; min-width: 0; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.lm-fz-tabs::-webkit-scrollbar { display: none; }
+.lm-fz-tabs button { all: unset; box-sizing: border-box; cursor: pointer; flex: none; padding: 8px 13px; border-radius: 8px; font-size: 13.5px; font-weight: 600; color: var(--text-muted); }
+.lm-fz-tabs button:hover { color: var(--text-heading); }
+.lm-fz-tabs button.on { color: var(--text-heading); background: rgba(var(--bt), .1); }
+.lm-fz-pick { all: unset; box-sizing: border-box; cursor: pointer; flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 8px 15px; border-radius: 9px;
+  font-size: 13.5px; font-weight: 600; color: var(--bg-body); background: var(--text-heading); }
+.lm-fz :is(.lm-fz-tabs button, .lm-fz-pick):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.lm-fz-view { flex: 1; min-height: 0; overflow: auto; display: flex; outline: none; -webkit-overflow-scrolling: touch; }
+.lm-fz-view img { display: block; width: 100%; height: 100%; object-fit: contain; cursor: zoom-in; }
+.lm-fz-view.big img { flex: none; height: auto; margin: auto; cursor: zoom-out; }
+@media (max-width: 700px) {
+  .lm-fz-top { flex-wrap: wrap; }
+  .lm-fz-tabs { order: 3; flex: 1 0 100%; }
+  .lm-fz-pick { margin-left: auto; }
+}
 .lm-fm-cd .ol .rec { margin-left: 8px; }
 .lm-fm-cd .li { font-size: 12.5px; line-height: 1.45; color: var(--text-secondary); }
 .lm-fm-cd .li b { font-weight: 500; color: var(--text-muted); }
@@ -1626,8 +1653,30 @@ html[data-finish="hairline"] body #live-log .lm.lm-answered > .hl-edge .hl-do.hl
 .lm-mx-view iframe { border: 0; width: 100%; height: 100%; display: block; }
 .lm-mx-stage.phone .lm-mx-view { padding: 12px 0; }
 .lm-mx-stage.phone iframe { width: 390px; max-width: 100%; border-radius: 14px; box-shadow: 0 0 0 1px rgba(var(--bt), .16); }
+.lm-mx-combo button { all: unset; cursor: pointer; border-radius: 5px; }
+.lm-mx-combo button:hover b { text-decoration: underline; text-underline-offset: 3px; }
+.lm-mx-combo button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.lm-mx-full { all: unset; box-sizing: border-box; cursor: pointer; flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 8px;
+  font-size: 12px; font-weight: 600; color: var(--text-heading); box-shadow: inset 0 0 0 1px rgba(var(--bt), .22); }
+.lm-mx-full:hover { background: rgba(var(--bt), .07); }
+.lm-mx-full:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 700px) {
   .lm-mx-stage { margin: 0 12px 12px; }
+  .lm-mx-bar { flex-wrap: wrap; }
+  .lm-mx-combo { flex: 1 0 100%; }
+}
+/* Full screen: the live page takes the window.  Its own bar switches parts,
+   the open part's options stay as one row above it. */
+.lm-mx-isfull :is(.top, .lm-fm-rail, .lm-fm-pane > :not(.lm-mx-opts):not(.lm-sp-why)) { display: none !important; }
+.lm-mx-isfull .lm-fm-pane { padding: 10px 12px; }
+.lm-mx-isfull .lm-mx-opts { margin: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.lm-mx-isfull .lm-mx-op { flex: none; }
+.lm-mx-isfull .lm-mx-stage { margin: 0; border-radius: 0; }
+.lm-mx-isfull .lm-mx-combo button { padding: 3px 8px; }
+.lm-mx-isfull .lm-mx-combo button.on { background: rgba(var(--bt), .1); }
+@media (max-width: 700px) {
+  .lm-mx-isfull .lm-mx-combo { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .lm-mx-isfull .lm-mx-combo button { flex: none; }
 }
 .lm-fm-ri .rp.no { color: #e5534b; }
 .lm-pr .lm-fm-pane { display: flex; flex-direction: column; }

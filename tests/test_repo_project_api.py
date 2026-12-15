@@ -7,6 +7,7 @@ different project entirely).
 """
 
 import web.routes.project_api as project_api
+from tests._links import link_folder
 from web.config import _VIBENODE_DIR, _encode_cwd
 
 
@@ -98,7 +99,7 @@ def test_the_same_folder_under_another_name_uses_its_named_project(kanban_client
     """A link gives the repository a second name; its project under the real name is used."""
     projects, running, names, decoded = _setup(tmp_path, monkeypatch, origin="")
     link = tmp_path / "linked"
-    link.symlink_to(running)
+    link_folder(link, running)
     enc = _project(projects, decoded, link, sessions=2)
     names[enc] = "Widget"
     d = kanban_client.get("/api/repo-project").get_json()

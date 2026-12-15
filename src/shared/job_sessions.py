@@ -14,6 +14,7 @@ The answer is the session id, the project folder name the app uses for it
 from __future__ import annotations
 
 import json
+import stat
 from datetime import datetime
 from pathlib import Path
 
@@ -35,10 +36,20 @@ def _ts(line: dict) -> float | None:
         return None
 
 
+def _is_link(d: Path) -> bool:
+    """A second name for another folder: a symbolic link, or on Windows a
+    junction, which ``is_symlink`` does not report and which is the only
+    folder link an account without extra privileges can make there."""
+    if d.is_symlink():
+        return True
+    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    return junction is not None and getattr(d.lstat(), "st_reparse_tag", 0) == junction
+
+
 def _project_dirs(root: Path) -> list[Path]:
-    """Real project folders only: a symlinked name points at one of them."""
+    """Real project folders only: a linked name points at one of them."""
     try:
-        return [d for d in root.iterdir() if d.is_dir() and not d.is_symlink()]
+        return [d for d in root.iterdir() if d.is_dir() and not _is_link(d)]
     except OSError:
         return []
 
@@ -51,7 +62,7 @@ def _encoded_for(root: Path, folder: Path, cwd: str) -> str:
     names = [folder.name]
     try:
         real = folder.resolve()
-        names += [d.name for d in root.iterdir() if d.is_symlink() and d.resolve() == real]
+        names += [d.name for d in root.iterdir() if _is_link(d) and d.resolve() == real]
     except OSError:
         pass
     home = encode_cwd(str(Path.home())) + "-"

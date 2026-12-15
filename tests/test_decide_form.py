@@ -238,3 +238,110 @@ def test_the_person_can_refuse_the_options_or_the_whole_set(browser, tmp_path):
         assert not errors, errors
     finally:
         page.close()
+
+
+# ── Full screen ──────────────────────────────────────────────────────────
+
+def _open_card(browser, tmp_path, needs, width=1200):
+    """The popup of a card over http-looking addresses, every picture answered here."""
+    page = browser.new_page(viewport={"width": width, "height": 800})
+    errors, loads = [], []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+
+    def answer(route):
+        url = route.request.url
+        if url.endswith("last-card.js"):
+            return route.fulfill(body=LAST_CARD.read_text(encoding="utf-8"), content_type="text/javascript")
+        if url.endswith("last-card.css"):
+            return route.fulfill(body=CSS.read_text(encoding="utf-8"), content_type="text/css")
+        if "/pic/" in url:
+            return route.fulfill(body="<svg xmlns='http://www.w3.org/2000/svg' width='1600' height='900'><rect width='1600' height='900' fill='teal'/></svg>",
+                                 content_type="image/svg+xml")
+        if "/sample-page" in url:
+            loads.append(url)
+            return route.fulfill(body="<!doctype html><p>sample</p>", content_type="text/html")
+        if url.endswith("/card"):
+            c = html.escape(json.dumps(dict(_card(), needs=needs)), quote=True)
+            return route.fulfill(content_type="text/html", body=f"""<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/last-card.css"></head>
+<body><div id="live-log"><div class="msg asst"><div class="msg-body"><div class="vn-card-ph" data-card="{c}"></div></div></div></div>
+<script>var liveSessionId='s1', sessionKinds={{s1:'idle'}}; window.__sent=[]; window._liveSubmitDirect=(sid,text)=>window.__sent.push(text);</script>
+<script src="/last-card.js"></script><script>VNLastCard.renderIn(document.getElementById('live-log'));</script></body></html>""")
+        return route.fulfill(status=404, body="")
+    page.route("**/*", answer)
+    page.goto("http://sample.test/card", wait_until="load")
+    page.locator(".lm-decide").click()
+    page.wait_for_selector(".lm-dz.lm-fm")
+    page.wait_for_timeout(650)   # the open animation
+    return page, errors, loads
+
+
+def _pictured():
+    form = copy.deepcopy(FORM[:2])
+    for q in form:
+        for o in q["options"]:
+            o["image"] = f"/pic/{q['id']}-{o['key']}.svg"
+    return {"kind": "decision", "ask": "Answer the sample questions", "why": "They block it", "form": form}
+
+
+@pytest.mark.parametrize("width", [1200, 390])
+def test_an_options_picture_opens_full_screen_flips_and_picks(browser, tmp_path, width):
+    page, errors, _ = _open_card(browser, tmp_path, _pictured(), width)
+    try:
+        z = page.locator(".lm-dz.lm-fm")
+        z.locator(".lm-fm-full").nth(1).click()
+        fz = z.locator(".lm-fz")
+        box = fz.bounding_box()
+        assert (box["width"], box["height"]) == (width, 800)
+        assert fz.locator("img").get_attribute("src") == "/pic/store-B.svg"
+        # opening it answers nothing
+        assert z.locator(".cnt").inner_text() == "0 of 2"
+        page.keyboard.press("ArrowRight")
+        assert fz.locator("img").get_attribute("src") == "/pic/store-C.svg"
+        fz.locator("[data-at='0']").click()
+        assert fz.locator("img").get_attribute("src") == "/pic/store-A.svg"
+        # a click enlarges the picture past the window, a second puts it back
+        before = fz.locator("img").bounding_box()["width"]
+        fz.locator("img").click()
+        assert fz.locator("img").bounding_box()["width"] >= before * 1.3
+        fz.locator("img").click()
+        assert fz.locator("img").bounding_box()["width"] == before
+        # Escape leaves full screen only, the popup stays
+        page.keyboard.press("Escape")
+        assert fz.count() == 0 and z.count() == 1
+        # the picture itself opens it too, and picking there answers the question
+        z.locator("img.oi").nth(2).click()
+        z.locator(".lm-fz-pick").click()
+        assert z.locator(".lm-fz").count() == 0
+        assert z.locator(".lm-fm-cd.on").get_attribute("data-pick") == "C"
+        assert z.locator(".cnt").inner_text() == "1 of 2"
+        assert not errors, errors
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [1200, 390])
+def test_the_matrix_page_goes_full_screen_without_reloading(browser, tmp_path, width):
+    axis = lambda i: {"id": f"a{i}", "question": f"Sample part {i}", "param": f"look{i}",
+                      "options": [{"key": "A", "label": "As today", "value": "a"}, {"key": "B", "label": "Another look", "value": "b"}]}
+    page, errors, loads = _open_card(browser, tmp_path, {
+        "kind": "decision", "ask": "Pick the sample looks", "why": "x", "matrix_page": "/sample-page", "matrix": [axis(1), axis(2)]}, width)
+    try:
+        z = page.locator(".lm-dz.lm-mx")
+        page.wait_for_timeout(100)
+        n, small = len(loads), z.locator("iframe").bounding_box()["height"]
+        z.locator("[data-stage-full]").click()
+        big = z.locator("iframe").bounding_box()
+        assert big["width"] == width and big["height"] > small and big["height"] > 640
+        assert not z.locator(".lm-fm-rail").is_visible() and len(loads) == n
+        # options and the other part stay reachable there
+        z.locator(".lm-mx-op[data-pick=B]").click()
+        z.locator("[data-part='1']").click()
+        z.locator(".lm-mx-op[data-pick=B]").click()
+        page.wait_for_timeout(100)
+        assert "look1=b" in loads[-1] and "look2=b" in loads[-1]
+        page.keyboard.press("Escape")
+        assert z.count() == 1 and z.locator(".lm-fm-rail").is_visible()
+        assert z.locator(".cnt").inner_text() == "2 of 2"
+        assert not errors, errors
+    finally:
+        page.close()

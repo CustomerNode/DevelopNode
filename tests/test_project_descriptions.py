@@ -22,8 +22,8 @@ from web import project_descriptions as pd  # noqa: E402
 
 
 @pytest.fixture
-def store(tmp_path, monkeypatch):
-    root = tmp_path / "projects"
+def store(short_tmp, monkeypatch):
+    root = short_tmp / "projects"
     root.mkdir()
     monkeypatch.setattr(_cfg, "_CLAUDE_PROJECTS", root)
     return root
@@ -263,9 +263,10 @@ def test_the_session_search_ranks_what_says_what_it_is_first(project, tmp_path):
 # ── Routes ──
 
 @pytest.fixture
-def client(store, tmp_path, monkeypatch):
+def client(store, short_tmp, monkeypatch):
     from web import create_app, project_order
     from web.routes import project_api
+    tmp_path = short_tmp   # the folder path is written twice: once encoded
     home = tmp_path / "home"
     folder = home / "Documents" / "bikes"
     folder.mkdir(parents=True)

@@ -16,6 +16,7 @@ import pytest
 
 from shared import job_sessions
 from shared.job_sessions import find_session
+from tests._links import link_folder
 
 REG = 1_700_000_000.0
 
@@ -62,9 +63,18 @@ def test_a_named_session_is_found_directly(home):
 def test_a_shared_folder_is_named_the_way_this_machine_lists_it(home):
     real = home / "C--Users-dev-Acme"
     _transcript(real, "launcher", [(REG + 1, "run-1|log|running")], "C:\\Users\\dev\\Acme")
-    (home / "-home-dev-Acme").symlink_to(real.name)
+    link_folder(home / "-home-dev-Acme", real)
     found = find_session({"id": "run-1", "registered_at": REG}, home)
     assert found["project"] == "-home-dev-Acme"
+
+
+def test_a_shared_folder_is_one_project_whichever_name_is_listed_first(home):
+    real = home / "-Data-dev-Acme"     # listed before the link to it
+    _transcript(real, "launcher", [(REG + 1, "run-1|log|running")], "/Data/dev/Acme")
+    link_folder(home / "-home-dev-Acme", real)
+    assert job_sessions._project_dirs(home) == [real]
+    for rec in ({"id": "run-1", "registered_at": REG}, {"id": "x", "session_id": "launcher"}):
+        assert find_session(rec, home)["project"] == "-home-dev-Acme"
 
 
 def test_nothing_found_is_none(home):

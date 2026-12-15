@@ -69,6 +69,70 @@ def _default_branch(proj) -> str:
 # Background git fetch
 # ---------------------------------------------------------------------------
 
+def catch_up_synced_files(proj) -> bool:
+    """Move HEAD to upstream when the working tree already holds upstream's files.
+
+    A copy whose files are kept in step by a file-sync tool, with each machine
+    keeping its own .git, receives another machine's commits as plain file
+    edits: git then reports them as local changes and a pull refuses or
+    clashes with itself. When HEAD is strictly behind upstream, nothing is
+    staged, and every path upstream changed already matches upstream byte for
+    byte (after git's own line-ending filters), only HEAD and the index are
+    out of date, so a mixed reset fixes them without touching a file. Any
+    other state (ahead, diverged, staged work, a differing file) is left alone.
+    Returns True when it moved HEAD.
+    """
+    def git(*a, **kw):
+        return subprocess.run(["git", "-C", str(proj), *a], capture_output=True, text=True,
+                              timeout=15, creationflags=_NO_WINDOW, **kw)
+    try:
+        counts = git("rev-list", "--left-right", "--count", "HEAD...@{upstream}")
+        if counts.returncode != 0:
+            return False
+        ahead, behind = (int(x) for x in counts.stdout.split())
+        if ahead or not behind:
+            return False
+        if git("diff", "--cached", "--quiet").returncode != 0:
+            return False
+        upstream = git("rev-parse", "@{upstream}").stdout.strip()
+        changed = git("diff", "--name-only", "-z", "--no-renames", "HEAD", upstream)
+        if changed.returncode != 0:
+            return False
+        paths = [p for p in changed.stdout.split("\0") if p]
+        listing = git("ls-tree", "-r", "-z", upstream, "--", *paths) if paths else None
+        want = {}
+        for entry in (listing.stdout.split("\0") if listing else []):
+            if entry:
+                meta, path = entry.split("\t", 1)
+                want[path] = meta.split()[2]
+        present = [p for p in paths if (Path(proj) / p).is_file()]
+        if set(present) != set(want):
+            return False  # a file upstream added is missing, or one it deleted is still here
+        if present:
+            hashed = git("hash-object", "--stdin-paths", input="\n".join(present) + "\n")
+            if hashed.returncode != 0:
+                return False
+            if dict(zip(present, hashed.stdout.split())) != want:
+                return False
+        if git("reset", "--mixed", "--quiet", upstream).returncode != 0:
+            return False
+        _log.info("git: caught HEAD up to %s; the synced files already matched", upstream[:10])
+        return True
+    except Exception:
+        return False
+
+
+def _catch_up_before_pull(proj) -> None:
+    """Files another machine committed may already be here by file sync;
+    stashing them would make the pop clash with the pull that adds them."""
+    try:
+        subprocess.run(["git", "-C", str(proj), "fetch", "--quiet"],
+                       capture_output=True, timeout=30, creationflags=_NO_WINDOW)
+    except Exception:
+        return
+    catch_up_synced_files(proj)
+
+
 def _bg_git_fetch():
     """Run git fetch + status in background, update cache when done."""
     proj = _VIBENODE_DIR
@@ -80,6 +144,7 @@ def _bg_git_fetch():
                        capture_output=True, timeout=15, creationflags=_NO_WINDOW)
     except Exception:
         pass
+    catch_up_synced_files(proj)
     ahead = behind = 0
     try:
         r = subprocess.run(
@@ -650,6 +715,7 @@ def do_git_sync(action: str, confirm_branch: bool = False,
             adopted = True
         if not adopted:
             reqs_before = _requirements_blob(proj)
+            _catch_up_before_pull(proj)
             stash = subprocess.run(["git", "-C", str(proj), "stash", "--include-untracked"],
                                    capture_output=True, text=True, timeout=15, creationflags=_NO_WINDOW)
             # Only a stash that ran and saved something may be popped later: a

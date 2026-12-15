@@ -61,6 +61,8 @@ def test_pull_stashes_before_pulling_and_pops_after(tmp_path, monkeypatch):
     # The republished-history check is its own set of git calls (covered by its
     # own tests below); this test is about the ordinary stash/pull/pop path.
     monkeypatch.setattr(git_ops, "_remote_history_is_unrelated", lambda *a: False)
+    # Nothing synced from another machine to catch up on (its own tests cover that).
+    monkeypatch.setattr(git_ops, "_catch_up_before_pull", lambda *a: None)
 
     # Model a WORKING TREE WITH LOCAL EDITS: stash reports it did save
     # something. pull runs cleanly. stash pop restores.

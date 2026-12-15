@@ -48,6 +48,8 @@ class TestDoGitSync:
         monkeypatch.setattr("web.scan_pass.fingerprint", lambda *a: None)
         # Ordinary pull, not a republished-history adopt (its own tests cover that).
         monkeypatch.setattr(git_ops, "_remote_history_is_unrelated", lambda *a: False)
+        # Nothing synced from another machine to catch up on (its own tests cover that).
+        monkeypatch.setattr(git_ops, "_catch_up_before_pull", lambda *a: None)
 
         mock_run = MagicMock()
         # stash returns "No local changes"

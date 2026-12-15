@@ -55,3 +55,12 @@ html.vn-embed-bare[data-finish] body .layout .sidebar {
 body.vn-embed-host-theme #btn-theme {
   display: none !important;
 }
+
+/* ?close=1: the host's close, last in the embed's own top bar, styled like the bar's other icon buttons. */
+.vn-embed-close {
+  flex: none; width: 30px; height: 30px; margin-left: 4px; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: transparent; border: 0; border-radius: 8px;
+  color: var(--text-secondary); cursor: pointer;
+}
+.vn-embed-close:hover { background: var(--bg-hover); color: var(--text-primary); }

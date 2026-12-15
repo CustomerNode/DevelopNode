@@ -39,6 +39,10 @@
  *                           main window keeps its own.
  *   bare=1                  optional; no page background of its own, so the host's
  *                           surface shows through and the panel reads as part of it.
+ *   close=1                 optional; a close button at the end of the embed's own top bar
+ *                           (the session list's and an open session's), so the host needs no
+ *                           header row of its own. A click posts {type: 'vn-embed-close'} to the
+ *                           host window, which closes its panel.
  */
 (function () {
   'use strict';
@@ -51,6 +55,7 @@
   var keepChrome = params.get('chrome') === '1';
   var hostTheme = /^(light|dark)$/.test(params.get('theme') || '') ? params.get('theme') : '';
   var bare = params.get('bare') === '1';
+  var hostClose = params.get('close') === '1';
 
   /**
    * Encode a filesystem path the way Claude Code names project folders:
@@ -122,7 +127,7 @@
   }
 
   // Published so other scripts (and the host app) can detect the mode.
-  window.VN_EMBED = { enabled: true, project: project, view: view, theme: hostTheme, bare: bare };
+  window.VN_EMBED = { enabled: true, project: project, view: view, theme: hostTheme, bare: bare, close: hostClose };
 
   function applyEmbedChrome() {
     document.body.classList.add('vn-embed');
@@ -167,8 +172,46 @@
     return true;
   }
 
+  // The host's close, at the end of whichever top bar is showing. The bars are built and moved by other
+  // scripts (topbar.js), so the button is re-added whenever a bar appears without it.
+  var CLOSE_BARS = ['.vn-mast-top', '#main-toolbar'];
+  function closeButton() {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'vn-embed-close';
+    b.title = 'Close';
+    b.setAttribute('aria-label', 'Close');
+    b.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    b.addEventListener('click', function () {
+      if (window.parent && window.parent !== window) window.parent.postMessage({ type: 'vn-embed-close' }, '*');
+    });
+    return b;
+  }
+  var closeQueued = false;
+  function ensureClose() {
+    closeQueued = false;
+    CLOSE_BARS.forEach(function (sel) {
+      var bar = document.querySelector(sel);
+      if (bar && bar.lastElementChild && bar.lastElementChild.className === 'vn-embed-close') return;
+      if (!bar) return;
+      var old = bar.querySelector('.vn-embed-close');
+      bar.appendChild(old || closeButton());   // always the last thing in the bar
+    });
+  }
+  function watchClose() {
+    if (!hostClose || typeof MutationObserver === 'undefined') return;
+    ensureClose();
+    new MutationObserver(function () {
+      if (closeQueued) return;
+      closeQueued = true;
+      setTimeout(ensureClose, 0);
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+
   function start() {
     applyEmbedChrome();
+    watchClose();
     if (lockView()) return;
     // app.js sets its own view during boot, so keep trying briefly until the
     // function exists and the lock sticks.

@@ -679,8 +679,8 @@ function _hpPaneHtml() {
   return `<div class="hd-hero${an}">${_hpMono(name, 40)}<div class="hd-ht"><h2 class="hd-name">${escHtml(name)}</h2>`
     + `<div class="hd-sub">${v.last ? 'Last active ' + _hpAgo(v.last) : (p ? (p.session_count || 0) + ' sessions' : '')}</div></div>`
     + `<button type="button" class="hd-open" id="hd-open" onclick="_hpOpenProject('${enc}')">Open <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg></button></div>`
-    + `<div class="hd-stats${an}"><div class="hd-stat${v.needs ? ' n' : ''}"><div class="sm">Needs you</div><b>${v.needs}</b></div>`
-    + `<div class="hd-stat w"><div class="sm">Working</div><b>${v.working}</b></div>`
+    + `<div class="hd-stats${an}"><div class="hd-stat hd-go${v.needs ? ' n' : ''}" role="button" tabindex="0" title="Open the sessions that need you" onclick="_hpOpenFiltered('${enc}','needs')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();_hpOpenFiltered('${enc}','needs')}"><div class="sm">Needs you</div><b>${v.needs}</b></div>`
+    + `<div class="hd-stat hd-go w" role="button" tabindex="0" title="Open the sessions that are working" onclick="_hpOpenFiltered('${enc}','working')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();_hpOpenFiltered('${enc}','working')}"><div class="sm">Working</div><b>${v.working}</b></div>`
     + `<div class="hd-stat"><div class="sm">Active this week</div><b>${week}</b>${_hpSpark(v.daily)}</div></div>`
     + `<div class="hd-lists${an}" id="hp-attention"><div><div class="sm">Needs you</div>${needs}</div><div><div class="sm">Working</div>${run}</div></div>`;
 }
@@ -708,6 +708,22 @@ function _hpOpenProject(enc) {
   if (!enc || enc === _hpActiveEnc()) { if (typeof setViewMode === 'function') setViewMode('sessions'); return; }
   _hpSel = null;
   if (typeof selectProjectFromOverlay === 'function') selectProjectFromOverlay(enc);
+}
+/** A count on the homepage (Needs you, Working): open the project's sessions
+ *  with only that filter on.  The filter is written under the key the session
+ *  list will read once the project is open (another project turns All
+ *  projects off, so its own folder name). */
+function _hpOpenFiltered(enc, chip) {
+  if (!enc) return;
+  const key = enc === _hpActiveEnc() && window.VNAllProjects ? VNAllProjects.settingsKey() : enc;
+  try {
+    const all = JSON.parse(localStorage.getItem('vnSessionFilters') || '{}') || {};
+    all[key] = [chip];
+    localStorage.setItem('vnSessionFilters', JSON.stringify(all));
+  } catch (e) { /* private mode: open unfiltered */ }
+  if (typeof _resetSessionWindow === 'function') _resetSessionWindow();
+  _hpOpenProject(enc);
+  if (typeof filterSessions === 'function') filterSessions();
 }
 /** A session of another project: switch to it, then open the session. */
 async function _hpOpenOther(enc, sid) {

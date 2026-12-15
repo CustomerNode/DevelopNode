@@ -175,3 +175,8 @@
   .hd-ps-head { padding-right: 2px; }
   .hd-proj.hd-kid { padding-left: calc(2px + var(--hd-d, 1) * 22px); }
 }
+
+/* The Needs you and Working counts open the project's sessions with that filter on (_hpOpenFiltered). */
+.hd-stat.hd-go { cursor: pointer; transition: background .15s; }
+.hd-stat.hd-go:hover { background: rgba(var(--bt), .04); }
+.hd-stat.hd-go:focus-visible { outline: 2px solid var(--accent, #6366f1); outline-offset: -2px; }

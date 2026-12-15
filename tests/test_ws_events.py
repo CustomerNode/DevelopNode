@@ -5,6 +5,7 @@ Uses Flask-SocketIO's test client to simulate WebSocket connections
 and verify that events are emitted/received correctly.
 """
 
+import re
 import pytest
 import sys as _tsys
 from unittest.mock import MagicMock, patch
@@ -278,9 +279,14 @@ class TestSendMessage:
 
         # ``_ttft_t0_ns`` is the opt-in TTFT wall-clock timestamp; 0 when the
         # env var is unset (default in tests). See src/engine/session_manager.py.
-        mock_session_manager.send_message.assert_called_with(
-            's1', 'What is the weather?', voice=False, _ttft_t0_ns=0,
-        )
+        # The message carries the "Sent from <device> at <time>" stamp, as a
+        # new session's first message does.
+        args, kwargs = mock_session_manager.send_message.call_args
+        assert args[0] == 's1'
+        assert re.fullmatch(
+            r"What is the weather\?\n\nSent from \S+(?: \S+){0,3} at "
+            r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} [AP]M", args[1])
+        assert kwargs == {'voice': False, '_ttft_t0_ns': 0}
 
     def test_send_message_missing_text(self, app_and_client, mock_session_manager):
         """send_message without text should emit error."""

@@ -52,7 +52,7 @@ _HANDOFF_FENCE = re.compile(r"(?ms)^[ \t]*(`{3,}|~{3,})[ \t]*handoff[^\n]*\n(.*?
 # What the app adds around a message the user sends from the phone, and what
 # a script's post carries (src/web/routes/live_api.py wrap_hook_message).
 _MOBILE_RE = re.compile(r"⟦VN-(?:MOBILE|NOTE)⟧.*?⟦/VN-(?:MOBILE|NOTE)⟧", re.S)
-_SENT_FROM_RE = re.compile(r"\n?\s*Sent from \S+ at [^\n]*$")
+_SENT_FROM_RE = re.compile(r"\n?\s*Sent from \S+(?: \S+){0,3} at [^\n]*$")
 SCRIPT_MARK = "⟦VN-EVENT"
 # Fields the agent MAY add to an issued card without voiding it: the user's
 # own requests (the card rules require them, in the user's words), screenshots and

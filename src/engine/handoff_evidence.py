@@ -87,7 +87,7 @@ class TurnFacts:
 _ACK = re.compile(r"^\W*(?:yes|yeah|yep|yup|ok(?:ay)?|sure|go|go\s+ahead|do\s+it|continue|proceed|"
                   r"thanks?|thank\s+you|cool|great|perfect|nice|y|k|approved?|lgtm|ship\s+it)\W*$", re.I)
 _MOBILE = re.compile(r"⟦VN-(?:MOBILE|NOTE)⟧.*?⟦/VN-(?:MOBILE|NOTE)⟧", re.S)
-_SENT_FROM = re.compile(r"\n?\s*Sent from \S+ at [^\n]*$")
+_SENT_FROM = re.compile(r"\n?\s*Sent from \S+(?: \S+){0,3} at [^\n]*$")
 
 
 _NOT_ASKED = ("<", "⟦VN-EVENT", "[VibeNode", "[Image: original ", "[Image #", "[Request interrupted")

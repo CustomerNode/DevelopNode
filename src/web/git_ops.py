@@ -7,6 +7,7 @@ import re
 import sys
 import threading
 import time
+from pathlib import Path
 
 from .config import _VIBENODE_DIR
 
@@ -288,6 +289,43 @@ def _unmerged_paths(proj) -> list:
     except Exception:
         return []
     return [p for p in r.stdout.splitlines() if p.strip()] if r.returncode == 0 else []
+
+
+def _stash_is_on_disk(proj, ref: str = "stash@{0}") -> bool:
+    """True when every file the stash holds is already on disk, byte for byte.
+
+    A pull that brings in the very files the stash saved as untracked (the same
+    work published from another machine) makes ``git stash pop`` stop with
+    "already exists, no checkout": the edits are all back, but git keeps the
+    stash and exits non-zero.  That is not a clash.  Compared as git blobs
+    (``hash-object`` applies the same filters git does), so line endings never
+    read as a difference."""
+    def run(*a):
+        return subprocess.run(["git", "-C", str(proj), *a], capture_output=True, text=True,
+                              timeout=30, creationflags=_NO_WINDOW)
+    try:
+        # Tracked edits: what the stash changed relative to its own base.
+        parts = [(ref, run("diff", "--name-only", "--no-renames", ref + "^1", ref))]
+        if run("rev-parse", "--verify", "-q", ref + "^3").returncode == 0:
+            parts.append((ref + "^3", run("ls-tree", "-r", "--name-only", ref + "^3")))
+        for tree, listing in parts:
+            if listing.returncode != 0:
+                return False
+            for path in filter(None, listing.stdout.splitlines()):
+                want = run("rev-parse", "-q", "--verify", tree + ":" + path)
+                disk = Path(str(proj)) / path
+                if want.returncode != 0:          # deleted in the stash
+                    if disk.exists():
+                        return False
+                    continue
+                if not disk.is_file():
+                    return False
+                have = run("hash-object", "--", path)
+                if have.returncode != 0 or have.stdout.strip() != want.stdout.strip():
+                    return False
+        return True
+    except Exception:
+        return False
 
 
 def _remote_history_is_unrelated(proj, default: str) -> bool:
@@ -663,7 +701,12 @@ def do_git_sync(action: str, confirm_branch: bool = False,
                 # the working tree and the stash in place. Carrying on would let the
                 # push step `git add -A` and publish the markers. Stop here; nothing is lost, the stash is still there.
                 clashed = _unmerged_paths(proj)
-                if pop.returncode != 0 or clashed:
+                if pop.returncode != 0 and not clashed and _stash_is_on_disk(proj):
+                    # Only new files the update already brought in, identical:
+                    # every edit is back, so the kept stash is a duplicate.
+                    subprocess.run(["git", "-C", str(proj), "stash", "drop"],
+                                   capture_output=True, text=True, creationflags=_NO_WINDOW)
+                elif pop.returncode != 0 or clashed:
                     where = ", ".join(clashed) if clashed else (pop.stderr or pop.stdout or "").strip()
                     return {"ok": False, "messages": messages + [
                         "Pulled the update, but your local changes clashed with it in: " + where + ".",

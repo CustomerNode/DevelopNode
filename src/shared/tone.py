@@ -44,7 +44,7 @@ INJECTED = re.compile(r"⟦VN-(?:MOBILE|NOTE)⟧.*?⟦/VN-(?:MOBILE|NOTE)⟧\s*"
 def upset_question(text: str) -> bool:
     """The message asks something while swearing or exasperated."""
     t = INJECTED.sub("", text or "")
-    t = re.sub(r"\n?\s*Sent from \S+ at [^\n]*$", "", t).strip()
+    t = re.sub(r"\n?\s*Sent from \S+(?: \S+){0,3} at [^\n]*$", "", t).strip()
     if not t:
         return False
     if _EXASPERATED.search(t):

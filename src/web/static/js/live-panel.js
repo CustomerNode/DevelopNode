@@ -610,8 +610,8 @@ function _stripVnMeta(text) {
   // Remove the server-injected headless-mobile preamble (⟦VN-MOBILE⟧…⟦/VN-MOBILE⟧)
   // so it never shows in the user's own bubble — it's context for the agent only.
   text = text.replace(/⟦VN-(?:MOBILE|NOTE)⟧[\s\S]*?⟦\/VN-(?:MOBILE|NOTE)⟧\s*/g, '');
-  // Any device word: "Mobile", "PC", and older stamps such as "Q".
-  const m = text.match(/\n{1,2}Sent from \S+ at (\d{4}-\d{2}-\d{2} \d{1,2}:\d{2} [AP]M)(\s*\(transcribed from voice[^)]*\))?\s*$/);
+  // Any device name, up to four words: "iPhone", "Surface Pro", "Mobile", "PC".
+  const m = text.match(/\n{1,2}Sent from \S+(?: \S+){0,3} at (\d{4}-\d{2}-\d{2} \d{1,2}:\d{2} [AP]M)(\s*\(transcribed from voice[^)]*\))?\s*$/);
   if (!m) return {clean: text, sentAt: null, voice: false, cardTap: cardTap};
   return {clean: text.replace(m[0], ''), sentAt: m[1], voice: !!m[2], cardTap: cardTap};
 }

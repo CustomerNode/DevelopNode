@@ -158,11 +158,21 @@ _MOBILE_UA = re.compile(r"Mobi|Android|iPhone|iPad|iPod", re.I)
 
 
 def _sender_device(data: dict) -> str:
-    """"Mobile" or "PC": the device word in the "Sent from ... at" stamp.
+    """The device word in the "Sent from ... at" stamp: the device's own name
+    ("iPhone", "Surface Pro", this machine's name) when it can be told, else
+    "Mobile" or "PC".
 
     A phone reaches VibeNode over the Tailscale tunnel or, on the home network,
     with a mobile browser; anything else is the PC. Any failure reads as PC."""
-    if _is_tailnet_turn(data):
+    remote = _is_tailnet_turn(data)
+    try:
+        from web.device_names import device_label
+        name = device_label(remote, flask_request.headers.get("X-Forwarded-For"))
+        if name:
+            return name
+    except Exception:
+        pass
+    if remote:
         return "Mobile"
     try:
         if _MOBILE_UA.search(flask_request.headers.get("User-Agent") or ""):
@@ -170,6 +180,16 @@ def _sender_device(data: dict) -> str:
     except Exception:
         pass
     return "PC"
+
+
+def _sent_stamp(data: dict, voice: bool) -> str:
+    """The "Sent from <device> at <time>" line VibeNode adds to a message."""
+    from datetime import datetime as _dt
+    tag = ('\n\nSent from ' + _sender_device(data) + ' at '
+           + _dt.now().strftime('%Y-%m-%d %I:%M %p'))
+    if voice:
+        tag += ' (transcribed from voice \u2014 may contain transcription errors)'
+    return tag
 
 
 _POLICY_CHANGE_LOG = Path(__file__).resolve().parents[3] / "logs" / "permission_policy.log"
@@ -837,12 +857,7 @@ def register_ws_events(socketio, app):
         # Tag initial prompt with metadata (timestamp + voice indicator)
         voice = bool(data.get('voice'))
         if prompt and session_type not in ('planner', 'title'):
-            from datetime import datetime as _dt
-            _ts_tag = ('\n\nSent from ' + _sender_device(data) + ' at '
-                       + _dt.now().strftime('%Y-%m-%d %I:%M %p'))
-            if voice:
-                _ts_tag += ' (transcribed from voice \u2014 may contain transcription errors)'
-            prompt = prompt + _ts_tag
+            prompt = prompt + _sent_stamp(data, voice)
 
         # Mobile visual channel: on a headless-over-Tailscale turn, prepend the
         # loud preamble so the agent shows visual results instead of describing
@@ -942,6 +957,10 @@ def register_ws_events(socketio, app):
         # Mobile visual channel: follow-up turns don't re-set system_prompt, so
         # inject the headless-mobile preamble into the message text on every
         # Tailscale turn. Client strips the ⟦VN-MOBILE⟧ block from display.
+        if not _is_slash_command(text):
+            # The same "Sent from <device> at" line a new session's first
+            # message gets, so every message says which device sent it.
+            text += _sent_stamp(data, voice)
         _typed = text
         if not _is_slash_command(_typed):
             text = _with_tone_note(text)

@@ -354,3 +354,41 @@ def test_a_normal_update_is_not_treated_as_a_rewrite(tmp_path, monkeypatch):
     _commit(work, "NEW.txt", "two\n")
     _git(work, "push", "-q", "origin", "main")
     assert _go._remote_history_is_unrelated(clone, "main") is False
+
+
+def test_publish_goes_on_when_the_update_brought_the_same_new_files(tmp_path, monkeypatch):
+    """The same work published from another machine lands files this copy holds
+    as new, unsaved files.  `git stash pop` then stops with "already exists, no
+    checkout" though every edit is back: that is no clash, so the duplicate stash
+    is dropped and the sync carries on.  A new file that DIFFERS still stops it."""
+    origin = tmp_path / "o.git"
+    _sp.run(["git", "init", "--bare", "-q", "-b", "main", str(origin)], check=True)
+    work = tmp_path / "w"; work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    _commit(work, "README.md", "one\n")
+    _git(work, "remote", "add", "origin", str(origin))
+    _git(work, "push", "-q", "origin", "main")
+    clone = tmp_path / "c"
+    _sp.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
+    # Elsewhere: the new file is published.  Here: the same file, unsaved, plus an edit.
+    _commit(work, "shared.py", "same body\n")
+    _git(work, "push", "-q", "origin", "main")
+    (clone / "shared.py").write_text("same body\n")
+    (clone / "README.md").write_text("one, edited here\n")
+    monkeypatch.setattr(_go, "_VIBENODE_DIR", clone)
+    monkeypatch.setattr(_go, "_run_post_update", lambda proj: True)
+    monkeypatch.setattr(_go, "_default_branch", lambda proj: "main")
+
+    res = _go.do_git_sync("pull", confirm_branch=True)
+    assert res["ok"], res
+    assert _git(clone, "stash", "list").stdout.strip() == ""
+    assert (clone / "README.md").read_text() == "one, edited here\n"
+    assert (clone / "shared.py").read_text() == "same body\n"
+
+    # A different body for a file the update brings is a real clash: kept, and stopped.
+    _commit(work, "other.py", "theirs\n")
+    _git(work, "push", "-q", "origin", "main")
+    (clone / "other.py").write_text("mine\n")
+    res = _go.do_git_sync("pull", confirm_branch=True)
+    assert not res["ok"], res
+    assert _git(clone, "stash", "list").stdout.strip() != ""

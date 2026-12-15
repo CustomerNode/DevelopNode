@@ -86,7 +86,7 @@ _URL_OR_PATH = re.compile(
 # Text VibeNode injects into a user's message (never the user's own words).
 _INJECTED_BLOCK = re.compile(r"\u27e6VN-(?:MOBILE|NOTE)\u27e7.*?(\u27e6/VN-(?:MOBILE|NOTE)\u27e7|\Z)", re.DOTALL)
 _SENT_FROM_LINE = re.compile(
-    r"\n*[ \t]*Sent from \S+ at [^\n]*(\(transcribed from voice[^)]*\))?[ \t]*$"
+    r"\n*[ \t]*Sent from \S+(?: \S+){0,3} at [^\n]*(\(transcribed from voice[^)]*\))?[ \t]*$"
 )
 
 # Leading filler words to strip after prefix removal

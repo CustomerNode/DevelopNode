@@ -42,3 +42,16 @@ def test_add_project_lands_in_the_sandbox(tmp_path):
     created = [d for d in (Path.home() / ".claude" / "projects").iterdir()
                if "some-project" in d.name]
     assert created, "add-project should have registered the folder in the sandbox"
+
+
+def test_created_project_keeps_the_typed_name():
+    # A created project is named what the user typed, not "<home folder>/<name>".
+    from web import create_app
+    from web.config import _load_project_names
+
+    app = create_app(testing=True)
+    resp = app.test_client().post(
+        "/api/add-project", json={"mode": "create", "name": "Typed Name Probe"})
+    assert resp.status_code == 200
+    encoded = resp.get_json()["encoded"]
+    assert _load_project_names().get(encoded) == "Typed Name Probe"

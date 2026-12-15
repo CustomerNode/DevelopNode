@@ -466,6 +466,14 @@ def api_add_project():
 
     encoded = _encode_cwd(path)
     _mark_added(encoded)
+    if mode == "create":
+        # Keep the name the user typed as the project's name. Without it the
+        # list falls back to the last two folders of the path, so a project
+        # created in the home folder read "<user>/<name>".
+        names = _load_project_names()
+        if not names.get(encoded):
+            names[encoded] = name
+            _save_project_names(names)
     return jsonify({"ok": True, "encoded": encoded, "path": path})
 
 

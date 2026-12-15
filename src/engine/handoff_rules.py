@@ -3376,7 +3376,10 @@ started yourself (a new port, an address you published on the private network) i
 browser sees it: it has its own database and settings, the user's browser sends that host's sign-in cookies \
 on every port, and a fresh headless browser or curl sends none, so a page that drew fine for you can be an \
 error page for the user. Give the copy the data and settings of the copy the user uses, load the page and read \
-your server's log for errors; a page whose own calls fail with server errors is sent back. Never tell the user which \
+your server's log for errors; a page whose own calls fail with server errors is sent back, and so is a \
+page that answers with a server error itself (a 500 from a proxy whose server stopped). A dev server that \
+exits by itself when idle leaves the user a dead page hours later: switch that off for the copy you link, and \
+load the page again when you write the card, not only when you built it. Never tell the user which \
 device to use ("open it on your phone"): the user may be at the computer. A \
 change that shows only at phone size is shown at that size here: a page that \
 frames the live page at phone width in "url", plus a phone-size screenshot.
@@ -3696,7 +3699,11 @@ def broken_link_problems(card: dict) -> list[str]:
         return []
     urls = [(w, u) for w, u in _card_urls(card) if u]
     bad = [f"{where} ({url})" for where, url in urls if _app_address_missing(url)]
-    stopped = [f"{where} ({url})" for where, url in _stopped_ports(urls)]
+    stopped_pairs = list(_stopped_ports(urls))
+    stopped = [f"{where} ({url})" for where, url in stopped_pairs]
+    dead = {u for _, u in stopped_pairs}
+    failing = [f"{where} ({url}: {code})" for where, url, code
+               in _server_error_pages([(w, u) for w, u in urls if u not in dead])]
     out = []
     if bad:
         out.append("These addresses open to nothing, so the user taps them and sees a blank: "
@@ -3708,6 +3715,12 @@ def broken_link_problems(card: dict) -> list[str]:
         out.append("These pages are on a server of this machine that is not running, so they open blank: "
                    + "; ".join(stopped[:4]) + ". Start the server and leave it running while the user reviews, "
                    "or show a screenshot instead (POST /api/preview/render while it runs).")
+    if failing:
+        out.append("These pages answer with a server error, so the user opens them and sees an error page: "
+                   + "; ".join(failing[:4]) + ". The server is up but the page fails: a proxy relaying to a "
+                   "server that stopped (a dev server's idle exit, a crash), or the page itself crashing. Load it, "
+                   "read the server's log, fix or restart what is behind it and keep it running while the user "
+                   "reviews (switch off its idle exit), then check again.")
     return out
 
 
@@ -3768,6 +3781,72 @@ def _stopped_ports(urls):
 # How long a refusing port on this machine is retried before a card's link to
 # it counts as a stopped server (see _stopped_ports).
 _PORT_GRACE_S = 6.0
+
+
+def _loopback_target(url: str) -> Optional[str]:
+    """The page on another port of this machine that *url* opens (a
+    preview-proxy address names it in ``u=``), or None.  VibeNode's own port
+    never counts."""
+    target = url
+    m = re.search(r"/api/preview/proxy\?(?:.*&)?u=([^&#]+)", url)
+    if m:
+        target = urllib.parse.unquote(m.group(1))
+    lm = _LOOPBACK_URL.match(target)
+    if not lm or not lm.group(2) or lm.group(2) == "5050":
+        return None
+    return target.split("#", 1)[0]
+
+
+def _http_status(url: str, timeout: float = 4.0) -> Optional[int]:
+    """The status a signed-out GET of *url* ends on (redirects followed), or
+    None when there is no answer at all (that is _stopped_ports' job)."""
+    import urllib.error
+    import urllib.request
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "DevelopNode link check"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception:
+        return None
+
+
+def _server_error_pages(urls):
+    """(where, url, status) for pages on another port of this machine whose
+    server is up but answers 5xx.  The port only accepting a connection said
+    nothing about the page: a signed-in proxy kept listening after the dev
+    server behind it exited when idle, and every visit got "500 Internal
+    Server Error".  A 5xx is retried for ``_PORT_GRACE_S`` (a dev server
+    reloading after an edit answers 502/503 for a moment).  At most 6
+    pages; a sign-in redirect or a 4xx is not judged here."""
+    import time
+    seen: dict = {}
+    for where, url in urls:
+        target = _loopback_target(url)
+        if not target:
+            continue
+        if target not in seen:
+            if len(seen) >= 6:
+                continue
+            seen[target] = []
+        seen[target].append((where, url))
+    if not seen:
+        return
+    codes = {t: _http_status(t) for t in seen}
+    bad = {t for t, c in codes.items() if c is not None and c >= 500}
+    deadline = time.monotonic() + _PORT_GRACE_S
+    while bad and time.monotonic() < deadline:
+        time.sleep(0.5)
+        for t in list(bad):
+            c = _http_status(t)
+            codes[t] = c
+            if c is None or c < 500:
+                bad.discard(t)
+    for t in seen:
+        if t in bad:
+            for where, url in seen[t]:
+                yield where, url, codes[t]
 
 
 # A Validate page that lands on a sign-in page hands the user a job: sign in

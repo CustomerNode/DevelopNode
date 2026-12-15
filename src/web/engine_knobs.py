@@ -128,6 +128,8 @@ KNOBS = [
      "Set to 0 to stop Smart termination from sending back a summary whose Validate page, on another port of this machine, lands on a sign-in page the user's browser holds no sign-in for. VIBENODE_LINK_CHECK=0 turns it off too (the test suite does)."),
     ("VIBENODE_CARD_PICTURES", "Session Engine", "1",
      "Set to 0 to stop saving a copy of each picture a passing summary shows (common/card_pictures.py); without the copies, a summary whose picture a session later deleted draws it broken. The test suite sets it to 0."),
+    ("VIBENODE_RECORDS", "Session Engine", "1",
+     "Set to 0 to stop a project's stop add-ons from writing records (what a turn did, shown on its summary with View and Undo) when a summary passes. The test suite sets it to 0."),
     ("VIBENODE_CARD_PICTURES_DIR", "Session Engine", "",
      "Where the saved summary pictures are kept; default data/card_pictures. The tests point it at a temp folder."),
     ("VIBENODE_SUMMARY_BY_REFERENCE", "Session Engine", "",

@@ -80,14 +80,38 @@ def test_other_sites_and_other_routes_are_not_checked(real_files, running_port):
     assert hr.broken_link_problems(card) == []
 
 
+def _serve(answers):
+    """A page server on a free port of this machine; *answers* is a list of
+    status codes handed out in turn (the last one repeats)."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    left = list(answers)
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            code = left.pop(0) if len(left) > 1 else left[0]
+            self.send_response(code)
+            if code in (301, 302):
+                self.send_header("Location", "/login/")
+                left[:] = [200]
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<p>page</p>")
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
 @pytest.fixture
 def running_port():
-    import socket
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    s.listen(4)
-    yield s.getsockname()[1]
-    s.close()
+    srv = _serve([200])
+    yield srv.server_port
+    srv.shutdown()
 
 
 def _closed_port():
@@ -217,3 +241,51 @@ def test_it_can_be_turned_off(real_files, monkeypatch):
     monkeypatch.setenv("VIBENODE_LINK_CHECK", "0")
     card = _card(links=[{"label": "x", "kind": "image", "url": "/static/scratch/missing.png"}])
     assert hr.broken_link_problems(card) == []
+
+
+# A page whose server is up but answers with a server error: a sign-in proxy
+# kept its port open after the demo server behind it exited when idle, so the
+# Try-it page showed "500 Internal Server Error" and the connect-only check
+# passed it.
+
+def test_a_page_answering_a_server_error_is_sent_back(real_files):
+    srv = _serve([500])
+    try:
+        proxied = ("https://box.example.ts.net/api/preview/proxy?u=http%3A%2F%2F127.0.0.1%3A"
+                   + str(srv.server_port) + "%2Fapp%2Fboard")
+        card = _card(validate={"how": "open", "url": "http://127.0.0.1:%d/app/board" % srv.server_port},
+                     links=[{"label": "p", "kind": "link", "url": proxied}])
+        p = " ".join(hr.broken_link_problems(card))
+        assert "server error" in p and "validate.url" in p and "links[0]" in p and "500" in p
+    finally:
+        srv.shutdown()
+
+
+@pytest.mark.parametrize("answers", [[200], [302], [404], [403]])
+def test_a_working_page_or_a_sign_in_redirect_passes(real_files, answers):
+    srv = _serve(answers)
+    try:
+        card = _card(validate={"how": "open", "url": "http://127.0.0.1:%d/app" % srv.server_port})
+        assert hr.broken_link_problems(card) == []
+    finally:
+        srv.shutdown()
+
+
+def test_a_server_error_while_a_dev_server_reloads_passes(real_files, monkeypatch):
+    monkeypatch.setattr(hr, "_PORT_GRACE_S", 5.0)
+    srv = _serve([503, 503, 200])
+    try:
+        card = _card(validate={"how": "open", "url": "http://127.0.0.1:%d/app" % srv.server_port})
+        assert hr.broken_link_problems(card) == []
+    finally:
+        srv.shutdown()
+
+
+def test_a_stopped_server_is_not_also_called_a_server_error(real_files):
+    card = _card(validate={"how": "open", "url": "http://127.0.0.1:%d/app" % _closed_port()})
+    p = " ".join(hr.broken_link_problems(card))
+    assert "not running" in p and "server error" not in p
+
+
+def test_the_guidance_names_an_idle_exit():
+    assert "exits by itself when idle" in hr.INSTRUCTIONS

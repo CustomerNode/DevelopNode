@@ -148,7 +148,7 @@
 
 /* Phone: the chosen project first (name, Open, its two lists, no boxes or
    number tiles), the other projects below as plain rows, usage last. */
-@media (max-width: 768px) {
+@media (max-width: 700px) {
   .hd-wrap { padding: 20px 16px 48px; }
   .hd-banner { padding: 22px; margin-bottom: 22px; border-radius: 16px; }
   .hd-banner .hb-greet { font-size: 24px; margin-top: 18px; }

@@ -265,6 +265,11 @@ def api_sub_project():
         return jsonify({"ok": False, "error": "A sub-project with that name already exists"}), 409
     path.mkdir(parents=True)
     _mark_added(encoded)
+    # The list shows the name the person typed, not the folder's path
+    # ("subprojects/<name>"), so save it as the project's name.
+    names = _load_project_names()
+    names[encoded] = name
+    _save_project_names(names)
     return jsonify({"ok": True, "encoded": encoded, "path": str(path), "projects": _listed_projects()})
 
 

@@ -225,15 +225,16 @@ def site(short_tmp, monkeypatch, links):
     # The list hides an empty project in the temp folder, and this one is there.
     monkeypatch.setattr(project_api, "_temp_dir", lambda: str(tmp_path / "elsewhere"))
     monkeypatch.setattr(project_api, "_decode_project", decode)
-    monkeypatch.setattr(project_api, "_load_project_names", lambda: {})
-    monkeypatch.setattr(project_api, "_save_project_names", lambda n: None)
+    saved_names = {}
+    monkeypatch.setattr(project_api, "_load_project_names", lambda: dict(saved_names))
+    monkeypatch.setattr(project_api, "_save_project_names", lambda n: (saved_names.clear(), saved_names.update(n)))
     client = create_app(testing=True).test_client()
 
     def tree():
         return {r["encoded"]: r.get("parent") for r in client.get("/api/projects").get_json()}
 
     return type("Site", (), {"client": client, "enc": enc, "tree": staticmethod(tree),
-                             "folders": folders, "projects": projects})
+                             "folders": folders, "projects": projects, "names": saved_names})
 
 
 def test_the_project_list_names_each_sub_projects_parent(site):
@@ -275,6 +276,15 @@ def test_a_new_sub_project_is_a_folder_inside_its_parent(site):
     assert made.is_dir() and Path(data["path"]) == made
     assert (site.projects / data["encoded"]).is_dir()
     assert site.tree()[data["encoded"]] == e["notes"]
+
+
+def test_a_new_sub_project_is_listed_by_the_name_typed(site):
+    resp = site.client.post("/api/sub-project", json={"parent": site.enc["notes"], "name": "Delete test"})
+    data = resp.get_json()
+    assert resp.status_code == 200
+    assert site.names[data["encoded"]] == "Delete test"
+    row = {r["encoded"]: r for r in data["projects"]}[data["encoded"]]
+    assert row["custom_name"] == "Delete test"
 
 
 def test_a_sub_project_goes_two_levels_deep_and_is_never_made_twice(site):

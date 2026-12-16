@@ -4,7 +4,7 @@
    desktop's session boxes two across).  Phone widths only, while html has .vn-mhl (js/mobile-hairline.js);
    ?finish=classic leaves it off. */
 
-@media (max-width: 768px) {
+@media (max-width: 700px) {
 
 html.vn-mhl {
   --mh-base: #0d0d11;

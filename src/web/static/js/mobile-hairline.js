@@ -5,7 +5,7 @@
 (function () {
   'use strict';
 
-  var MQ = window.matchMedia('(max-width: 768px)');
+  var MQ = window.matchMedia('(max-width: 700px)');
   var classic = document.documentElement.getAttribute('data-finish') === 'classic';
 
   var SVG = function (d) {

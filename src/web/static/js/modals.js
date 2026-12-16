@@ -1,13 +1,13 @@
 /* modals.js — header system dropdown, summary, group dropdowns, respond popup */
 
 // --- Header System dropdown ---
-// Phones (≤768px) get the same iOS-style bottom action sheet the ••• toolbar
+// Phones (≤700px) get the same iOS-style bottom action sheet the ••• toolbar
 // menu and the long-press session menu use. Same DOM (#mobile-sheet), same CSS
 // (.sheet-card / .sheet-item / .sheet-cancel from mobile.css), so this menu
 // visually matches the rest of the mobile UI — backdrop + slide-up + rounded
 // card + separate Cancel button — instead of the tiny desktop dropdown.
 function _hdrSysIsMobile() {
-  return !!(window.matchMedia && window.matchMedia('(max-width:768px)').matches);
+  return !!(window.matchMedia && window.matchMedia('(max-width:700px)').matches);
 }
 function _hdrSysEsc(s) {
   return String(s == null ? '' : s)
@@ -1314,7 +1314,7 @@ function closeActionsPopup() {
   // On phones the popup is an iOS bottom sheet (see mobile.css). Animate it back
   // down instead of vanishing, mirroring the ••• sheet's dismissal. Desktop closes
   // instantly. Guard against double-invoke while a close animation is in flight.
-  if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) {
+  if (window.matchMedia && window.matchMedia('(max-width: 700px)').matches) {
     if (ov.classList.contains('actions-closing')) return;
     ov.classList.add('actions-closing');
     setTimeout(function () {

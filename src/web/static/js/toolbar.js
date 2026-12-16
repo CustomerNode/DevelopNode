@@ -695,7 +695,7 @@ function _hpChoose(enc) {
   _hpAnimate = false;
   // On a phone the chosen project is drawn at the top: bring it into view.
   const pane = document.getElementById('hd-pane');
-  if (pane && window.matchMedia('(max-width: 768px)').matches) pane.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (pane && window.matchMedia('(max-width: 700px)').matches) pane.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const d = _hpDetail[enc];
   if (enc !== _hpActiveEnc() && (!d || !d.items)) {
     // Its own session list answers at once; the live counts follow.
@@ -1674,7 +1674,15 @@ async function _confirmPicker() {
   handle.setAttribute('aria-orientation', 'vertical');
   handle.tabIndex = 0;
 
-  handle.addEventListener('mousedown', e => {
+  // Pointer events, so a finger on an iPad drags it like a mouse does (mouse
+  // events alone never fired for touch).  The pointer is captured to the strip,
+  // so the drag keeps following even when the finger leaves its thin hit area.
+  let lastTap = 0, lastType = 'mouse';
+  handle.addEventListener('pointerdown', e => {
+    lastType = e.pointerType;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    try { handle.setPointerCapture(e.pointerId); } catch (_) { /* pointer already gone */ }
     dragging = true; moved = false;
     startX = e.clientX;
     startCollapsed = isCollapsed();
@@ -1684,7 +1692,7 @@ async function _confirmPicker() {
     document.body.style.userSelect = 'none';
   });
 
-  document.addEventListener('mousemove', e => {
+  handle.addEventListener('pointermove', e => {
     if (!dragging) return;
     const raw = startW + e.clientX - startX;
     if (Math.abs(e.clientX - startX) > 3) moved = true;
@@ -1697,7 +1705,7 @@ async function _confirmPicker() {
     setWidth(Math.min(MAX_W, Math.max(MIN_W, raw)));
   });
 
-  document.addEventListener('mouseup', () => {
+  const endDrag = e => {
     if (!dragging) return;
     dragging = false;
     handle.classList.remove('dragging');
@@ -1707,9 +1715,16 @@ async function _confirmPicker() {
     if (!moved && startCollapsed) setCollapsed(false);
     else syncTitle();
     if (moved && !isCollapsed()) localStorage.setItem(WIDTH_KEY, String(sidebar.offsetWidth));
-  });
+    // A double tap with a finger hides the open panel, as a double-click does.
+    if (e.type === 'pointerup' && e.pointerType !== 'mouse' && !moved && !startCollapsed) {
+      if (e.timeStamp - lastTap < 350) { lastTap = 0; setCollapsed(true); } else lastTap = e.timeStamp;
+    }
+  };
+  handle.addEventListener('pointerup', endDrag);
+  handle.addEventListener('pointercancel', endDrag);
 
-  handle.addEventListener('dblclick', () => setCollapsed(!isCollapsed()));
+  // Touch has its own double tap above; a browser that also fires dblclick for it must not undo it.
+  handle.addEventListener('dblclick', () => { if (lastType === 'mouse') setCollapsed(!isCollapsed()); });
   handle.addEventListener('keydown', e => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setCollapsed(!isCollapsed()); }
   });

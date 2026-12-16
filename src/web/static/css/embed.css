@@ -45,7 +45,7 @@ html.vn-embed-bare[data-finish] body .layout .sidebar {
 /* On a narrow panel the session list opens as a drawer over the project view (mobile.css).
    See-through, the view would show behind the list, so while the drawer is open the view
    steps out of sight; it comes back the moment a session opens and the drawer closes. */
-@media (max-width: 768px) {
+@media (max-width: 700px) {
   html.vn-embed-bare body:has(.sidebar:not(.collapsed)) #main-panel {
     visibility: hidden;
   }

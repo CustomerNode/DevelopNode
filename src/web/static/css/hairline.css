@@ -192,8 +192,8 @@ html[data-finish="hairline"][data-theme="light"] .lm-stick > .in {
 /* ── Header as a left rail: a narrow column of icons carries the logo mark and the header controls ──
    The header leaves the page flow (position: fixed) and becomes a 56px column; the layout shifts right by its
    width, so the sidebar and the chat run the full window height.  The header box ignores the pointer, its
-   controls do not.  Desktop only: the phone layout (mobile.css, <=768px) keeps its own header. */
-@media (min-width: 769px) {
+   controls do not.  Desktop only: the phone layout (mobile.css, <=700px) keeps its own header. */
+@media (min-width: 701px) {
   html[data-finish="hairline"] header {
     position: fixed; top: 0; left: 0; bottom: 0; z-index: 60; width: 56px; box-sizing: border-box;
     padding: 18px 0 14px; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none;
@@ -229,7 +229,7 @@ html[data-finish="hairline"] .resize-handle:not(:hover):not(.dragging) { backgro
 /* ── Left side (data-side="compact", set by index.html with the hairline finish): the rail logo, project name
    and chat title on one centre line (30px), a one-row header (project name, then icon buttons), so the
    sessions start 48px from the top. */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   html[data-finish="hairline"][data-side] header { padding-top: 21px; }
   html[data-finish="hairline"][data-side] .sidebar { padding-top: 0; }
   html[data-finish="hairline"][data-side] .sidebar-header {
@@ -271,7 +271,7 @@ html[data-finish="hairline"] .resize-handle:not(:hover):not(.dragging) { backgro
 
 /* ── One control unit (data-unify="quiet"): every control in the rail and the sidebar header is the same 32px unit with a 16px icon, one colour,
    one 10px radius; the project name and the boxes' contents start on the same inner edge (12px in). */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   html[data-finish="hairline"][data-unify] header .hdr-sys-btn,
   html[data-finish="hairline"][data-unify] header #btn-theme,
   html[data-finish="hairline"][data-unify] header #btn-git-update,
@@ -313,7 +313,7 @@ html[data-finish="hairline"][data-proj="title"] #project-label { font-size: 12.5
 /* ── Stacked left header (data-stack="split", set by index.html with the hairline finish): the project on its own
    row, a toolbar row under it (a labelled New Session button left, Search, filter and sort as icons right), then
    the sessions ── */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   html[data-finish="hairline"][data-stack] .sidebar-header { flex-wrap: wrap; height: auto; row-gap: 8px; padding-bottom: 0; }
   html[data-finish="hairline"][data-stack] #btn-project { flex: 0 0 100%; }
   html[data-finish="hairline"][data-stack] .sidebar-search-row { flex: 1 1 auto; justify-content: flex-start; }
@@ -329,7 +329,7 @@ html[data-finish="hairline"][data-proj="title"] #project-label { font-size: 12.5
 /* ── Session box trials (?cards=…): the boxes keep their tall, centred order (icon, status, title, time) ──
    refined is the shared base: one 8px gap between boxes, more air inside, a quieter status word, the title one
    step stronger, the time in even-width figures. */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   html[data-finish="hairline"][data-cards] .sidebar #workforce-grid.visible { gap: 8px; }
   html[data-finish="hairline"][data-cards] .sidebar .wf-card { padding: 16px 12px 12px; gap: 6px; }
   html[data-finish="hairline"][data-cards] .sidebar .wf-avatar { height: 26px; }
@@ -367,7 +367,7 @@ html[data-finish="hairline"][data-proj="title"] #project-label { font-size: 12.5
 /* ── The rail's Update / Publish / Sync buttons show only when there is something to pull or publish, so they take
    the Needs you colour (session-status.css .vs-needs) instead of the rail's quiet grey.  The :not() adds
    one class of weight so these beat the unify block's grey (color !important, also on hover). ── */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   html[data-finish="hairline"] header :is(#btn-git-update, #btn-git-publish, #btn-git-sync):not(._vn),
   html[data-finish="hairline"] header :is(#btn-git-update, #btn-git-publish, #btn-git-sync):not(._vn):hover {
     color: rgb(255, 149, 0) !important;
@@ -383,7 +383,7 @@ html[data-finish="hairline"][data-proj="title"] #project-label { font-size: 12.5
   html[data-finish="hairline"] header :is(#git-badge-pull, #git-badge-push, #git-badge-sync),
   html[data-finish="hairline"] header :is(#btn-git-update, #btn-git-publish)[data-count]::after { color: inherit !important; }
 }
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   /* badge: the ring is the circle, so every status icon drops its own circle and shows only its mark
      (the pickaxe never had one), drawn a little larger to fill the ring */
   html[data-finish="hairline"][data-cards="badge"] .sidebar .wf-avatar svg.vs-ic circle { display: none; }
@@ -421,7 +421,7 @@ html[data-finish="hairline"] .sidebar :is(#btn-add-agent, .sidebar-search-btn, .
 /* ── The rail's Update / Publish / Sync buttons ping a sonar line under themselves that grows in clear steps the
    longer they have been waiting (header[data-git-nudge], set by git-sync.js _gitNudgeStep): faint for the first
    10 minutes, clearer after, clearer still after an hour, strongest after 4 hours. ── */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   html[data-finish="hairline"] header { --gn-spread: 1.2; --gn-thick: 1.5px; --gn-peak: .4; }
   html[data-finish="hairline"] header[data-git-nudge="1"] { --gn-spread: 1.6; --gn-thick: 2px; --gn-peak: .65; }
   html[data-finish="hairline"] header[data-git-nudge="2"] { --gn-spread: 2; --gn-thick: 2.5px; --gn-peak: .85; }
@@ -439,7 +439,7 @@ html[data-finish="hairline"] .sidebar :is(#btn-add-agent, .sidebar-search-btn, .
 
 /* ── The cloud icons on the rail's Update / Publish / Sync buttons are wide and short, so at the rail's 16px they drew
    shorter than the gear and moon beside them.  All three take a 20px box: their height then matches the others. ── */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   html[data-finish="hairline"] header :is(#git-badge-pull, #git-badge-push, #git-badge-sync):not(._vn) svg { width: 20px !important; height: 20px !important; }
 }
 
@@ -676,7 +676,7 @@ html[data-finish="hairline"] #live-input-bar #live-st-card .live-textarea { padd
    the message and 4px above the text box when scrolled up.  The last message is
    matched with #live-log.live-log to beat quiet-chat.css, which loads later.
    Desktop only: the phone chip is taller and keeps mobile.css's reserve. */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   html[data-finish="hairline"] #live-log.live-log { padding-bottom: 0; }
   html[data-finish="hairline"] #live-log.live-log > .vn-jump-wrap:not(.vn-classic) { margin-top: 32px; bottom: 4px; }
   html[data-finish="hairline"] #live-log.live-log > .msg:not(:has(~ .msg)) { margin-bottom: 8px; }
@@ -687,7 +687,7 @@ html[data-finish="hairline"] #live-input-bar #live-st-card .live-textarea { padd
    small tag beside it, so the tool reads first and the machine second.  Desktop only,
    and only in this finish: elsewhere the top bar already carries the wordmark. */
 .dn-brand { display: none; }
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   html[data-finish="hairline"] .dn-brand {
     display: flex; align-items: center; gap: 10px; padding: 10px 4px 12px 8px; cursor: pointer;
     font-family: var(--font-sans); user-select: none;

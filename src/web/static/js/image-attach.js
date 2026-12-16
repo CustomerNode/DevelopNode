@@ -559,7 +559,7 @@
 
     // Phone: a native bottom sheet (grab handle, dimmed screen behind, swipe
     // down or tap outside to close) instead of the desktop popover.
-    if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) {
+    if (window.matchMedia && window.matchMedia('(max-width: 700px)').matches) {
       openSheet(menu, btn);
       return;
     }

@@ -1,4 +1,4 @@
-// Desktop layout of the session controls (hairline finish, wider than 768px).
+// Desktop layout of the session controls (hairline finish, wider than 700px).
 //
 //  - Top bar, across the session list and the chat: the open session's title over the chat column, then its
 //    ••• and close at the right.  It replaces the strip above an open session.
@@ -13,7 +13,7 @@
 // Each moved control leaves a marker where it lived and goes back there at phone width or another finish.
 (function () {
   'use strict';
-  var mq = window.matchMedia('(min-width: 769px)');
+  var mq = window.matchMedia('(min-width: 701px)');
   var bar = null, mast = null, pill = null, counts = null, moved = [], timer = null;
 
   // The session tiles' own status marks (session-verb.js GLYPH / the pickaxe picture with its colour filter).

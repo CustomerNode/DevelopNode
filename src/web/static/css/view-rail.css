@@ -2,7 +2,7 @@
    the cloud and above Settings, and a menu in the look of the Settings menu
    beside it (style.css .hdr-sys-dropdown).  Colours come from the theme. */
 #vn-views { display: none; }
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   #vn-views { display: block; position: relative; }
   html[data-finish="hairline"] header #vn-views { order: 2; }
   #vn-views .vv-trg {

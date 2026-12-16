@@ -1,7 +1,7 @@
 /* ============================================================================
  * VibeNode — mobile responsive layer.
  *
- * This is NOT a separate UI. It's a set of @media (max-width:768px) overrides on
+ * This is NOT a separate UI. It's a set of @media (max-width:700px) overrides on
  * the real desktop UI so the SAME app (same DOM, same JS, same voice/socket) is
  * usable on a phone. Desktop is completely unaffected (all rules are inside the
  * media query). Loaded AFTER style.css so these win at mobile widths.
@@ -164,7 +164,7 @@
 }
 .mc-url { margin-top: 16px; font-size: 11px; color: var(--text-faint); text-align: center; word-break: break-all; }
 
-@media (max-width: 768px) {
+@media (max-width: 700px) {
 
   /* ---- Header: single tidy row that actually fits ---- */
   header {
@@ -873,7 +873,7 @@
    → Motion → Reduce Motion). Sits OUTSIDE the width media query so it applies
    at every viewport; nested media queries are legal CSS but avoiding them keeps
    the rule discoverable from a plain grep for `prefers-reduced-motion`. */
-@media (max-width: 768px) and (prefers-reduced-motion: reduce) {
+@media (max-width: 700px) and (prefers-reduced-motion: reduce) {
   #main-body > .live-panel,
   #main-body > .empty-state { animation: none; }
   .sidebar { transition: none; }
@@ -883,7 +883,7 @@
    One left edge, a bold project name, New Session as a full-width tinted button,
    Search as a filled field (it still opens the one search window) and the filter
    and ••• menu as 44px square buttons beside it. */
-@media (max-width: 768px) {
+@media (max-width: 700px) {
 html body .layout .sidebar .sidebar-header { padding: 6px 16px 14px !important; gap: 10px !important; }
 html body .layout .sidebar #btn-project { min-height: 44px; padding: 0 !important; font-size: 17px !important; font-weight: 650; background: none !important; }
 html body .layout .sidebar #btn-project .sidebar-mini-label { display: none !important; }

@@ -55,3 +55,19 @@ def test_created_project_keeps_the_typed_name():
     assert resp.status_code == 200
     encoded = resp.get_json()["encoded"]
     assert _load_project_names().get(encoded) == "Typed Name Probe"
+
+
+def test_created_sub_project_keeps_the_typed_name(tmp_path, monkeypatch):
+    # A sub-project is named what the user typed, not "subprojects/<name>".
+    from web import create_app
+    from web.config import _load_project_names
+    from web.routes import project_api
+
+    parent = tmp_path / "parent_probe"
+    parent.mkdir()
+    monkeypatch.setattr(project_api, "_listed_projects", lambda: [
+        {"encoded": "parent-probe", "display": str(parent), "parent": ""}])
+    client = create_app(testing=True).test_client()
+    resp = client.post("/api/sub-project", json={"parent": "parent-probe", "name": "Child Probe"})
+    assert resp.status_code == 200, resp.get_json()
+    assert _load_project_names().get(resp.get_json()["encoded"]) == "Child Probe"

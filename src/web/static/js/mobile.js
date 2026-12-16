@@ -15,7 +15,7 @@
 (function () {
   "use strict";
 
-  var MQ = window.matchMedia("(max-width: 768px)");
+  var MQ = window.matchMedia("(max-width: 700px)");
   var isMobile = function () { return MQ.matches; };
 
   function escapeHtml(s) {

@@ -4417,7 +4417,7 @@ window._findTrailingOptimisticBubble = _findTrailingOptimisticBubble;
 // visible immediately. No-op on desktop and when the composer isn't the focused element.
 function _defocusComposerMobile() {
   try {
-    if (!window.matchMedia || !window.matchMedia('(max-width: 768px)').matches) return;
+    if (!window.matchMedia || !window.matchMedia('(max-width: 700px)').matches) return;
     const ta = document.getElementById('live-input-ta') || document.getElementById('live-queue-ta');
     if (ta && document.activeElement === ta) ta.blur();
   } catch (_) {}

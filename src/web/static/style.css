@@ -680,6 +680,9 @@ header h1.dn-lockup .app-logo { margin-top: 0; transform: none; position: static
   left: -4px;
   right: -4px;
 }
+/* A finger needs room: a wider strip to grab, and no page scroll while it drags. */
+.resize-handle { touch-action: none; }
+@media (pointer: coarse) { .resize-handle::after { left: -12px; right: -12px; } }
 .resize-handle:hover, .resize-handle.dragging { background: var(--accent); }
 
 /* Sidebar header — fixed, stacked controls */
@@ -2459,7 +2462,7 @@ pre.vn-code code { white-space: inherit; overflow-wrap: inherit; }
   text-align: right;
   overflow-wrap: break-word;
 }
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   .toast { left: auto; max-width: 480px; }
 }
 .toast.show { opacity: 1; transform: translateY(0); }
@@ -11046,7 +11049,7 @@ body:has(.kanban-planner-panel.open:not(.minimized)) #live-input-bar { display: 
 .kanban-planner-send:hover { filter: brightness(1.15); }
 
 /* ── Responsive / mobile ── */
-@media (max-width: 768px) {
+@media (max-width: 700px) {
   .kanban-columns-wrapper {
     flex-direction: column;
     overflow-y: auto;
@@ -14054,7 +14057,7 @@ body.mc-mode #main-panel { width: 100% !important; margin-left: 0 !important; he
    sits on the messages' left edge and close on their right edge; the bar's
    background and hairline still run the full width.  Phones keep their own
    toolbar rules in mobile.css. */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   .main-toolbar { --bt: 255,255,255; flex-wrap: nowrap; gap: 2px;
     /* the thread's column is centred in the log MINUS its 6px scrollbar, hence 766 and the extra 6px on the right */
     padding: 3px max(20px, calc((100% - 766px) / 2 + 6px)) 1px max(14px, calc((100% - 766px) / 2)); }
@@ -14164,7 +14167,7 @@ header #git-badge-push svg, header #git-badge-pull svg, header #git-badge-sync s
    on the page.  With the line gone, messages would otherwise be chopped off at
    an invisible edge as they scroll up, so the top 14px of the thread fades out
    instead.  (When the pinned bubble is showing, its own cut-off rule applies.) */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   .main-toolbar { background: none; border-bottom-color: transparent; }
   /* .main (the parent of both) already paints the page gradient.  #main-body painted a second copy on top,
      starting below the header, which left a visible band once the header became transparent.  One gradient now
@@ -14365,7 +14368,7 @@ html #project-overlay .project-list.project-picked .project-item.project-picking
    its top and left edges and a rounded top-left corner.  Nothing moves.  The
    divider between panel and main is still there to drag; only its line is
    hidden, because the main area's own left edge now draws it. */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   header { background: var(--bg-sidebar); border-bottom-color: transparent; }
   /* The rounded corner and the transparent divider show whatever is behind them; that was the page colour, which
      left a small notch of a different shade in the corner.  Make it the frame's colour. */
@@ -14383,7 +14386,7 @@ html #project-overlay .project-list.project-picked .project-item.project-picking
 .toast::before { content: ''; display: inline-block; width: 15px; height: 15px; margin-right: 8px; vertical-align: -3px; opacity: .9;
   background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='m8 12.5 2.8 2.8L16 9.8'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='m8 12.5 2.8 2.8L16 9.8'/%3E%3C/svg%3E") center / contain no-repeat; }
 .toast.error::before { content: ''; background: #ff6b6b; opacity: 1; -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='M12 7.5v5.5'/%3E%3Cpath d='M12 16.6v.1'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='M12 7.5v5.5'/%3E%3Cpath d='M12 16.6v.1'/%3E%3C/svg%3E"); }
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   .toast, .toast.error {
     /* Was `bottom: 22px`, which beat the base rule's lift on desktop and left
        the toast over the Send button.  The float stack owns `bottom`. */
@@ -14409,7 +14412,7 @@ html #project-overlay .project-list.project-picked .project-item.project-picking
    is hidden, the divider becomes a slim strip at the left edge that opens it on
    click (or drag it back out).  Phones are unchanged: their arrow is the
    drawer's close button. */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   .sidebar .sidebar-collapse-btn { display: none; }
   .sidebar-header { padding-right: 12px; }
   .sidebar-expand-btn, .sidebar-expand-btn.visible { display: none !important; }
@@ -14446,7 +14449,7 @@ html #project-overlay .project-list.project-picked .project-item.project-picking
 
 /* ── Left panel refinements (desktop) ──
    The existing design, tightened; nothing added, removed or moved.  Phones keep the drawer's own rules. */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   /* ══ Left panel: the existing design, tightened.  Kept: the three rows, the state pills and their colours, the purple
      selection, the working / waiting pulse, the list's purple rail.  Changed: proportions, type, thicknesses, shadows. ══ */
   .sidebar { --bt: 255,255,255; }
@@ -14510,7 +14513,7 @@ html #project-overlay .project-list.project-picked .project-item.project-picking
 }
 
 /* ── Left panel: chosen tweaks (desktop) ── */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   /* Quiet sleeping pill: plain small caps; WORKING and IDLE keep their coloured pills */
   /* Only where no status colour applies: session-status.css gives sleeping Needs you / Standby / Done labels a
      background back, and with zero side padding they drew as pills with the text touching both edges. */
@@ -14550,7 +14553,7 @@ html #project-overlay .project-list.project-picked .project-item.project-picking
    three stack beside it, and the project is a labelled heading.  One neutral style instead of four colour themes.
    Phones keep the previous homepage: the new blocks are hidden there. */
 .hpx-nums, .hpx-hd, .hpx-list { display: none; }
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   .hpx-hd { display: block; } .hpx-list { display: flex; }
   /* ══ Homepage polish.  Same page, same four cards, same content and live numbers.  One neutral system instead of
      four colour themes; flat surfaces instead of gradients and glows; type and spacing from the rest of the app. ══ */
@@ -14663,7 +14666,7 @@ html #project-overlay .project-list.project-picked .project-item.project-picking
 
 /* ══ Settings window (desktop).  #pm-overlay.sx = the gear's settings: a nav (.sx-nav) and the section's own
    dialog card side by side, sized as one window.  See openSettings() in modals.js. ══ */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   #pm-overlay.sx { --sx-h: min(680px, 86vh); --bt: 255,255,255; gap: 0; }
   [data-theme="light"] #pm-overlay.sx { --bt: 0,0,0; }
   #pm-overlay.sx.show { animation: sx-in .18s var(--ease-out); }
@@ -14708,7 +14711,7 @@ html #project-overlay .project-list.project-picked .project-item.project-picking
 /* ══ Settings window: the section contents.  One look for all ten sections, scoped to the settings window so the same
    dialogs opened elsewhere (and on phones) are untouched.  Colour rule as everywhere: a current choice is strong
    neutral, not accent; accent is kept for switches that are on; red only for destructive actions. ══ */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   #pm-overlay.sx .pm-card { --sx-line: rgba(var(--bt), .08); --sx-fill: rgba(var(--bt), .045); }
   #pm-overlay.sx .pm-card .pm-title { margin-bottom: 6px; }
   #pm-overlay.sx .pm-card .pm-body { font-size: 13px; line-height: 1.55; color: var(--text-muted); margin-bottom: 22px; }
@@ -14858,7 +14861,7 @@ html #project-overlay .project-list.project-picked .project-item.project-picking
 .dx-new:active { transform: scale(.98); }
 .dx-new:focus-visible { box-shadow: 0 0 0 2px var(--bg-body), 0 0 0 4px var(--accent); }
 .dx-hint { font-size: 13px; color: var(--text-faint); }
-@media (max-width: 768px) {
+@media (max-width: 700px) {
   .dashboard.dx { gap: 28px; padding: 28px 20px 40px; }
   .dx-project-name { font-size: 26px; }
   .dx-num b { font-size: 30px; }
@@ -14898,7 +14901,7 @@ html #project-overlay .project-list.project-picked .project-item.project-picking
 #main-panel:has(#live-log > .empty-state > .vibenode-greeting) .main-toolbar { border-bottom-color: transparent; background: transparent; box-shadow: none; }
 .live-log:has(> .empty-state > .vibenode-greeting) { display: flex; flex-direction: column; }
 .live-log > .empty-state:has(> .vibenode-greeting) { flex: none; margin: auto; padding: 24px 20px 9vh !important; width: 100%; max-width: 700px; box-sizing: border-box; }
-@media (max-width: 768px) {
+@media (max-width: 700px) {
   /* Nothing left in the session bar on a phone in this state, so it goes entirely */
   #main-panel:has(#live-log > .empty-state > .vibenode-greeting) .main-toolbar { display: none !important; }
   .live-log > .empty-state:has(> .vibenode-greeting) { padding: 16px 18px 6vh !important; }
@@ -14916,12 +14919,12 @@ html #project-overlay .project-list.project-picked .project-item.project-picking
 /* Keyboard up on a phone: only ~250px is left above the composer, so the greeting keeps the heading and the
    template row and drops the rest.  `html.vn-kb-open` is iOS (mobile.js lifts the composer); the max-height query is
    Android, where the keyboard resizes the page itself. */
-@media (max-width: 768px) {
+@media (max-width: 700px) {
   html.vn-kb-open .live-log > .empty-state:has(> .vibenode-greeting) { padding: 10px 18px !important; }
   html.vn-kb-open .live-log > .empty-state > .vibenode-mark, html.vn-kb-open .template-manage-link { display: none; }
   html.vn-kb-open .vibenode-greeting { margin-bottom: 14px; }
 }
-@media (max-width: 768px) and (max-height: 560px) {
+@media (max-width: 700px) and (max-height: 560px) {
   .live-log > .empty-state:has(> .vibenode-greeting) { padding: 10px 18px !important; }
   .live-log > .empty-state > .vibenode-mark, .template-manage-link { display: none; }
   .vibenode-greeting { margin-bottom: 14px; }
@@ -15016,7 +15019,7 @@ html.vn-theme-swapping *:not(.vn-theme-flash), html.vn-theme-swapping *::before,
 .hpn-row .hpx-ico.unread { background: var(--accent); }
 .hpn-empty { margin: 14px 0 4px; font-size: 13.5px; color: var(--text-secondary); }
 .hp-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: -10px 0 18px; font-size: 12px; color: var(--text-muted); }
-@media (min-width: 769px) { .hp-strip { max-width: 1180px; width: 100%; box-sizing: border-box; margin: -12px auto 22px; padding: 0 10px; } }
+@media (min-width: 701px) { .hp-strip { max-width: 1180px; width: 100%; box-sizing: border-box; margin: -12px auto 22px; padding: 0 10px; } }
 .hps-item { display: inline-flex; align-items: center; gap: 7px; font: inherit; color: inherit; background: none; border: 0; padding: 0; }
 .hps-usage:has(.usage-limits-pill[hidden]) { display: none; }
 .hps-lbl { font-size: 10px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--text-faint); }
@@ -15271,7 +15274,7 @@ details.rw-internal > summary { cursor: pointer; }
 .gsx-go { flex: none; white-space: nowrap; }
 
 /* "+" menu on phones: a native bottom sheet (openSheet() in image-attach.js). */
-@media (max-width: 768px) {
+@media (max-width: 700px) {
   .vn-more-scrim { position: fixed; inset: 0; z-index: 99999; background: rgba(0,0,0,.36); animation: vn-ms-fade .2s ease-out; }
   .vn-more-menu.vn-more-sheet {
     left: 0; right: 0; bottom: 0; top: auto; min-width: 0; max-height: 85vh; border-radius: 20px 20px 0 0;
@@ -15339,3 +15342,14 @@ html body #project-overlay .project-list.nesting .project-item.order-after::afte
 .pd-help .pd-ask { box-sizing: border-box; min-height: 64px; }
 .pd-bar .pd-status { flex: 1; min-width: 0; }
 .pd-card .pm-actions[hidden] { display: none; }
+
+/* Filtered session list: the amber banner with Show all (_syncFilterBanner in app.js). */
+.vn-filter-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 10px 12px 10px; padding: 9px 10px 9px 12px; border-radius: 8px; font-size: 13px; color: var(--text-primary);
+  background: rgba(255, 159, 46, .12); border: 1px solid rgba(255, 159, 46, .35); }
+[data-theme="dark"] .vn-filter-banner { background: rgba(255, 159, 46, .14); border-color: rgba(255, 159, 46, .32); }
+.vn-filter-banner .vn-fb-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vn-filter-banner b { font-weight: 600; color: var(--text-heading); }
+.vn-filter-banner .vn-fb-all { flex: none; border: 1px solid rgba(var(--bt, 128,128,128), .3); background: var(--bg-body);
+  color: var(--text-heading); border-radius: 6px; padding: 4px 10px; font-size: 12.5px; cursor: pointer; }
+.vn-filter-banner .vn-fb-all:hover { filter: brightness(.96); }

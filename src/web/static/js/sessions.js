@@ -1969,7 +1969,7 @@ if (typeof window !== 'undefined') window._showUndoToast = _showUndoToast;
 // Detect touch/phone width.  Kept in sync with mobile.js's own check so
 // both paths agree on where the ••• sheet UI kicks in.
 function _isMobileCtx() {
-  return !!(window.matchMedia && window.matchMedia('(max-width:768px)').matches);
+  return !!(window.matchMedia && window.matchMedia('(max-width:700px)').matches);
 }
 
 // Reuse the same #mobile-sheet DOM the ••• toolbar sheet installs.  If it

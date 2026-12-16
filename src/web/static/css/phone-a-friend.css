@@ -91,7 +91,7 @@
 .pf-sheet .pf-go { display: block; text-align: center; min-height: 50px; padding: 14px; font-size: 17px; box-sizing: border-box; }
 .pf-sheet .pf-ghost { text-align: center; padding: 12px; font-size: 15px; }
 .pf-sheet .pf-gl { min-height: 48px; }
-@media (max-width: 768px) {
+@media (max-width: 700px) {
   .pf-nin, .pf-in, .pf-compose textarea { font-size: 16px; }
   .pf-compose .pf-go { min-height: 44px; }
   .pf-toast { left: 12px; right: 12px; max-width: none; }

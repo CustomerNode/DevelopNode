@@ -271,6 +271,8 @@ async function loadProjects() {
 function _projectShortName(project) {
   if (project.custom_name) return project.custom_name;
   const parts = project.display.replace(/\\/g, '/').split('/');
+  // A folder in a project's "subprojects" folder reads as its own name.
+  if (parts.length > 1 && parts[parts.length - 2].toLowerCase() === 'subprojects') return parts[parts.length - 1];
   return parts.slice(-2).join('/');
 }
 
@@ -451,7 +453,7 @@ async function setProject(encoded, reload = true) {
 function openProjectOverlay(opts) {
   const overlay = document.getElementById('project-overlay');
   const card = document.getElementById('project-card');
-  const asPage = !!(opts && opts.page) && !window.matchMedia('(max-width: 768px)').matches;
+  const asPage = !!(opts && opts.page) && !window.matchMedia('(max-width: 700px)').matches;
   overlay.classList.toggle('as-page', asPage);
 
   // The Choose list under All projects stays as it was left (per device), so
@@ -2077,14 +2079,14 @@ async function addProjectCreate() {
 
 // --- Sidebar collapse ---
 // Only the desktop layout saves or restores a hidden panel.  The phone layout
-// (<= 768px) uses the same .collapsed class as its drawer and closes it every
+// (<= 700px) uses the same .collapsed class as its drawer and closes it every
 // time a session opens; saving that under the desktop's key hid the desktop
 // panel on its next load whenever the same browser had been at phone width
 // (a narrow window, a phone-size preview frame).  The key was renamed so a
 // value the phone layout wrote earlier is not read.  Tests:
 // tests/test_sidebar_collapse.py.
 const _SIDEBAR_HIDDEN_KEY = 'sidebarHiddenDesktop';
-const _sidebarDesktop = () => window.matchMedia('(min-width: 769px)').matches;
+const _sidebarDesktop = () => window.matchMedia('(min-width: 701px)').matches;
 function toggleSidebar() {
   const sidebar = document.querySelector('.sidebar');
   const expandBtn = document.getElementById('btn-sidebar-expand');
@@ -3488,6 +3490,7 @@ function filterSessions() {
   const inSessionList = viewMode === 'sessions'
     && (sessionDisplayMode === 'grid' || sessionDisplayMode === 'list');
   _syncSessionFilterMenu(inSessionList);
+  if (!inSessionList) _syncFilterBanner(null, 0);
   if (viewMode === 'homepage') {
     if (typeof _updateHomepageStats === 'function') _updateHomepageStats();
     return;
@@ -3500,11 +3503,13 @@ function filterSessions() {
     const shown = wfSortedSessions(_applySessionFilters(allSessions));
     _flipReorder('workforce-grid', () => renderWorkforce(_windowSessions(shown)));
     _mountWindowSentinel(document.getElementById('workforce-grid'));
+    _syncFilterBanner('workforce-grid', shown.length);
     _filterAutoFocus(shown);
   } else if (viewMode === 'sessions') {
     const shown = sortedSessions(_applySessionFilters(allSessions));
     _flipReorder('session-list', () => renderList(_windowSessions(shown)));
     _mountWindowSentinel(document.getElementById('session-list'));
+    _syncFilterBanner('session-list', shown.length);
     _filterAutoFocus(shown);
   } else if (viewMode === 'compose') {
     // Keep the Subsessions "Ad-hoc" family tree live as session state
@@ -3649,6 +3654,36 @@ function _syncSessionFilterMenu(show) {
       ? 'Filter · showing only: ' + _SESSION_CHIPS.filter(c => cur.has(c)).map(c => _SESSION_CHIP_LABELS[c]).join(', ')
       : 'Filter';
   }
+}
+
+/** The amber "filtered" banner above the cards or list: says how many the
+ *  filter shows and how many it hides, with Show all.  It sits OUTSIDE the
+ *  container the rows are drawn into (just before it), so redraws and the
+ *  reorder animation never touch it.  Gone while no filter is on, and while
+ *  the filter matches nothing (the empty list says so itself). */
+const _FILTER_BANNER_WORDS = {needs: ['needs you', 'need you'], working: ['working', 'working'],
+  standby: ['on standby', 'on standby'], sleeping: ['done', 'done']};
+function _syncFilterBanner(containerId, shownCount) {
+  let bar = document.getElementById('vn-filter-banner');
+  const box = containerId && document.getElementById(containerId);
+  const chips = box ? _activeSessionFilters() : new Set();
+  const total = (typeof allSessions !== 'undefined' && allSessions) ? allSessions.length : 0;
+  const hidden = total - shownCount;
+  if (!box || !chips.size || !shownCount || hidden <= 0) { if (bar) bar.remove(); return; }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'vn-filter-banner';
+    bar.className = 'vn-filter-banner';
+    bar.setAttribute('role', 'status');
+  }
+  if (bar.nextElementSibling !== box) box.parentNode.insertBefore(bar, box);
+  const list = Array.from(chips);
+  const w = list.length === 1 && _FILTER_BANNER_WORDS[list[0]];
+  const what = w ? shownCount + ' ' + w[shownCount === 1 ? 0 : 1]
+    : shownCount + ' shown (' + _SESSION_CHIPS.filter(c => chips.has(c)).map(c => _SESSION_CHIP_LABELS[c]).join(', ') + ')';
+  const html = '<span class="vn-fb-t"><b>' + escHtml(what) + '</b> · ' + hidden + ' more hidden</span>'
+    + '<button type="button" class="vn-fb-all" onclick="clearSessionFilters()">Show all</button>';
+  if (bar._vnHTML !== html) { bar.innerHTML = html; bar._vnHTML = html; }
 }
 
 // ── Windowed rendering ──

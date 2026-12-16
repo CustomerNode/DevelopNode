@@ -168,7 +168,7 @@
   // A phone gets a bottom sheet: full width, finger-sized rows, and text
   // boxes at 16px so iOS does not zoom the page in on focus.
   function isPhone() {
-    return (window.matchMedia && window.matchMedia('(max-width: 768px)').matches)
+    return (window.matchMedia && window.matchMedia('(max-width: 700px)').matches)
       || (typeof window._isTouchKeyboard === 'function' && window._isTouchKeyboard());
   }
   var _popCloser = null;

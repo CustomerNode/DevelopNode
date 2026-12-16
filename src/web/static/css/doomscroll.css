@@ -11,8 +11,8 @@
 .vn-doom.in { transform: none; visibility: visible; transition: transform .42s cubic-bezier(.25,.8,.3,1), width .28s cubic-bezier(.2,.8,.2,1), visibility 0s; }
 .vn-doom[data-size="full"] { width: 100vw; border-left: 0; }
 html .layout { transition: margin-right .42s cubic-bezier(.25,.8,.3,1); }
-@media (min-width: 769px) { html.vn-doom-open:not(.vn-doom-full) .layout { margin-right: min(480px, 94vw); } }
-@media (max-width: 768px) { .vn-doom { width: 100vw; border-left: 0; } }
+@media (min-width: 701px) { html.vn-doom-open:not(.vn-doom-full) .layout { margin-right: min(480px, 94vw); } }
+@media (max-width: 700px) { .vn-doom { width: 100vw; border-left: 0; } }
 @media (prefers-reduced-motion: reduce) { .vn-doom, .vn-doom.in, html .layout { transition: none; } }
 
 .vd-head { display: flex; align-items: center; gap: 2px; padding: 14px 12px 12px 20px; border-bottom: 1px solid rgba(127,127,127,.14); flex: none; }

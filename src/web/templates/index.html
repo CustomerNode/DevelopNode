@@ -35,7 +35,7 @@
      safe for local-first / air-gapped use. -->
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{{ versioned_static('style.css') }}">
-<link rel="stylesheet" href="{{ versioned_static('css/mobile.css') }}">   <!-- mobile responsive layer (<=768px only) -->
+<link rel="stylesheet" href="{{ versioned_static('css/mobile.css') }}">   <!-- mobile responsive layer (<=700px only) -->
 <link rel="stylesheet" href="{{ versioned_static('css/usage-pace.css') }}">   <!-- weekly usage pace pop-ups (usage-pace.js) -->
 <link rel="stylesheet" href="{{ versioned_static('css/quiet-nudge.css') }}">   <!-- all-quiet publish bubble (quiet-nudge.js) -->
 <link rel="stylesheet" href="{{ versioned_static('css/rebrand.css') }}">   <!-- DevelopNode rename notice (rebrand.js) -->
@@ -71,7 +71,7 @@
   // Visual finish (css/hairline.css).  Set here for desktop widths; at phone widths js/mobile-hairline.js sets it so
   // the chat takes the same surfaces (hairline.css's layout rules are desktop-only).  ?finish=classic shows the previous look.
   var fin = new URLSearchParams(location.search).get('finish');
-  if (!fin || !/^[a-z-]{1,20}$/.test(fin)) fin = window.matchMedia('(min-width: 769px)').matches ? 'hairline' : '';
+  if (!fin || !/^[a-z-]{1,20}$/.test(fin)) fin = window.matchMedia('(min-width: 701px)').matches ? 'hairline' : '';
   if (fin) document.documentElement.setAttribute('data-finish', fin);
   // The hairline left side: project row, toolbar row (labelled New Session, icons), tall centred session boxes, one control unit, project name set like an
   // open session's title (css/hairline.css, data-side / data-unify / data-proj)
@@ -924,7 +924,7 @@ html[data-theme="light"] .vn-splash .vns-tile.old b { background: rgba(0,0,0,.08
 <script src="{{ versioned_static('js/jobs.js') }}"></script>   <!-- Durable Jobs: needs-person card + System list -->
 <script src="/static/js/vendor/qrcode.min.js"></script>
 <script src="{{ versioned_static('js/mobile-command.js') }}"></script>
-<script src="{{ versioned_static('js/mobile.js') }}"></script>   <!-- mobile drawer behavior (<=768px only) -->
+<script src="{{ versioned_static('js/mobile.js') }}"></script>   <!-- mobile drawer behavior (<=700px only) -->
 <script src="{{ versioned_static('js/file-drop.js') }}"></script>
 <script src="{{ versioned_static('js/templates.js') }}"></script>
 <script src="{{ versioned_static('js/git-sync.js') }}"></script>
@@ -939,7 +939,7 @@ html[data-theme="light"] .vn-splash .vns-tile.old b { background: rgba(0,0,0,.08
 <script src="{{ versioned_static('js/hairline-sync.js') }}" defer></script>   <!-- keeps the working animations in step -->
 <script src="{{ versioned_static('js/hairline-fit.js') }}" defer></script>   <!-- names the parts of a summary scrolled out of view at the chat's edges -->
 <link rel="stylesheet" href="{{ versioned_static('css/quiet-chat.css') }}">   <!-- quiet chat surfaces on the hairline finish -->
-<link rel="stylesheet" href="{{ versioned_static('css/mobile-hairline.css') }}">   <!-- the new look on a phone: status chips, two-column boxes, a tab bar (<=768px) -->
+<link rel="stylesheet" href="{{ versioned_static('css/mobile-hairline.css') }}">   <!-- the new look on a phone: status chips, two-column boxes, a tab bar (<=700px) -->
 <script src="{{ versioned_static('js/mobile-hairline.js') }}" defer></script>
 <link rel="stylesheet" href="{{ versioned_static('css/topbar.css') }}">   <!-- one top bar across the session list and the chat (desktop hairline) -->
 <link rel="stylesheet" href="{{ versioned_static('css/home.css') }}">   <!-- the Home screen: a project chooser (_buildHomepageContent in toolbar.js) -->

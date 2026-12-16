@@ -103,7 +103,7 @@ html #pm-overlay.sx :is(.sx-nav, .pm-card) { border-color: var(--pm-line) !impor
    --gl-base), not --bg-body, and the glow is fixed to the viewport, so inheriting
    it lines up with the page behind.  A bare embed's body is see-through, so there
    the page keeps a solid --bg-body to cover the view under it. */
-@media (min-width: 769px) {
+@media (min-width: 701px) {
   html:root #project-overlay.as-page.show { z-index: 55; background: inherit !important; align-items: flex-start; overflow-y: auto; }
   html:root.vn-embed-bare #project-overlay.as-page.show { background: var(--bg-body) !important; }
   html:root[data-finish="hairline"] #project-overlay.as-page.show { left: 56px; }

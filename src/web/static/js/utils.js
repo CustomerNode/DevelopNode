@@ -122,17 +122,17 @@ let sendBehavior = localStorage.getItem('sendBehavior') || 'ctrl-enter';
 // Mobile phones: Enter is the natural "new line" key on a virtual keyboard,
 // and modifier combos (Shift/Ctrl/Alt+Enter) are impractical on touch. Always
 // treat Enter as new-line — the visible send button next to the mic handles
-// submission. Match the ≤768px breakpoint used everywhere else (mobile.js).
+// submission. Match the ≤700px breakpoint used everywhere else (mobile.js).
 const _MOBILE_MQ = (typeof window !== 'undefined' && window.matchMedia)
-  ? window.matchMedia('(max-width: 768px)')
+  ? window.matchMedia('(max-width: 700px)')
   : { matches: false };
 function _isMobileViewport() { return !!_MOBILE_MQ.matches; }
 
 // Touch-first device (phone/tablet with an on-screen keyboard).  This, NOT the
 // viewport width, decides keyboard behaviour: Enter-to-send, the send hint and
-// the iOS keyboard-dismiss send.  Width breaks both ways: a desktop window 768px or narrower (half-screen on a scaled
+// the iOS keyboard-dismiss send.  Width breaks both ways: a desktop window 700px or narrower (half-screen on a scaled
 // laptop) ignored "Enter to send" and could send a half-typed message when
-// focus left the box, and a phone in landscape (wider than 768px) got desktop
+// focus left the box, and a phone in landscape (wider than 700px) got desktop
 // Enter-sends.
 //
 // The OPERATING SYSTEM decides, not the pointer.  Pointer media queries fail

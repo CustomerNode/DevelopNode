@@ -330,6 +330,10 @@ def format_publish_gate(gate) -> str:
     ab = " ".join(str(gate.get("ab_reused_from") or "").split())[:40]
     if ab:
         line += ", A/B tests reused from " + ab
+    if gate.get("autofixed"):
+        # The first run failed; the release auto-fix (src/web/release_fix.py)
+        # changed files and these counts are from the run after it.
+        line += ", after an automatic fix"
     if gate.get("anyway"):
         line += ", published anyway"
     return line

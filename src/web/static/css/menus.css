@@ -97,9 +97,15 @@ html #pm-overlay.sx :is(.sx-nav, .pm-card) { border-color: var(--pm-line) !impor
    the same tree, filling the screen beside the rail like any other view, with no
    box, shadow or backdrop.  Below the rail (z-index 60) so the rail and its
    Views menu stay usable; menus and dialogs still open above it.  The
-   :root prefix outranks the finish's own backdrop rules for this window. */
+   :root prefix outranks the finish's own backdrop rules for this window.
+   The background is the body's own (the overlay is a child of body): each finish
+   paints the body from its own base colour (hairline --hl-base, the chrome looks
+   --gl-base), not --bg-body, and the glow is fixed to the viewport, so inheriting
+   it lines up with the page behind.  A bare embed's body is see-through, so there
+   the page keeps a solid --bg-body to cover the view under it. */
 @media (min-width: 769px) {
-  html:root #project-overlay.as-page.show { z-index: 55; background: var(--bg-body) !important; align-items: flex-start; overflow-y: auto; }
+  html:root #project-overlay.as-page.show { z-index: 55; background: inherit !important; align-items: flex-start; overflow-y: auto; }
+  html:root.vn-embed-bare #project-overlay.as-page.show { background: var(--bg-body) !important; }
   html:root[data-finish="hairline"] #project-overlay.as-page.show { left: 56px; }
   html:root #project-overlay.as-page.show .project-card {
     width: min(760px, calc(100% - 48px)); max-width: none; max-height: none; margin: 56px auto 48px; overflow: visible;

@@ -553,6 +553,7 @@ function _gsTlEnter(key) {
   _gsTl.cur = i;
   _gsTl.rows[i].start = now;
   _gsTl.bad = false;
+  _gsTl.wait = false;
 }
 
 /** The server named its git steps: they take the placeholder's place. */
@@ -596,7 +597,9 @@ function _gsTlShare() {
 function _gsTlHtml() {
   const t = _gsTl, now = Date.now(), share = _gsTlShare();
   return '<ol class="gs-tl">' + t.rows.map((r, i) => {
-    const state = i < t.cur ? 'done' : i === t.cur ? (t.bad ? 'bad' : 'cur') : 'todo';
+    // wait: the run is paused before row `cur` (the release auto-fix waiting
+    // for the person's OK), so that row has not started.
+    const state = i < t.cur ? 'done' : i === t.cur ? (t.bad ? 'bad' : t.wait ? 'todo' : 'cur') : 'todo';
     let tm = '';
     if (state === 'done' && r.start) tm = _gsClock(r.end - r.start);
     else if (state === 'cur') tm = _gsClock(now - r.start) + (share === null ? '' : ' · ' + Math.floor(share * 100 + 1e-6) + '%');
@@ -1010,7 +1013,11 @@ function _testThenAction(mode, actionType, actionLabel, btnId, resume) {
         if (d.log_path) {
           body += '<div class="gs-note">Full output saved to ' + esc(d.log_path) + '</div>';
         }
-        showGitSyncModal(W.not, body, [
+        // Failed tests are fixed by a hidden session at once
+        // (src/web/release_fix.py); the dialog comes back with the fixes and a
+        // passing run.  This manual screen stays as the fallback when the
+        // automatic fix cannot start (no failing tests named, engine down).
+        const showManual = () => showGitSyncModal(W.not, body, [
           {label: Verb + ' anyway', onclick: () => {
             // Still allowed (a non-technical user must be able to ship), but
             // the commit message will say "published anyway" with the counts.
@@ -1023,6 +1030,8 @@ function _testThenAction(mode, actionType, actionLabel, btnId, resume) {
             _startFixSession('Fix Test Failures', 'Fixing failing tests...', report.prompt);
           }},
         ], {sticky: true, center: true, tone: 'bad'});
+        if (nFail) _rfStart(report, d, {mode, actionType, actionLabel, btnId, summary: _publishSummary}, showManual);
+        else showManual();
       }
     },
     onError: (msg, info) => {
@@ -1825,6 +1834,228 @@ async function _startFixSession(title, preview, prompt) {
   if (typeof setToolbarSession === 'function') setToolbarSession(newId, title, false, title);
   if (typeof updateLiveInputBar === 'function') updateLiveInputBar();
 }
+
+// ── Release auto-fix (src/web/release_fix.py) ──
+// A failed Publish gate starts a hidden session that fixes the failures; the
+// server then runs the same tests again.  This dialog follows it: "Fixing"
+// while it works (Minimize keeps it as the pill), then the failed tests, what
+// was changed and the passing run, with Release.  The job lives on the
+// server, so a closed dialog or a reloaded tab picks it up again
+// (_rfResume) and the result is shown once it is ready.
+let _rfJob = null;        // the last status the server gave
+let _rfTimer = null;
+let _rfShownStage = '';   // the stage the dialog last drew
+const _RF_POLL_MS = 3000;
+
+function _rfShortTest(line) {
+  const s = String(line || '').replace(/^(FAILED|ERROR)\s+/, '').split(' - ')[0];
+  const m = s.match(/^(?:.*\/)?([^/:]+?)(?:\.py)?::(.+)$/);
+  return m ? m[2].replace(/_/g, ' ') + '  (' + m[1] + ')' : s;
+}
+
+function _rfStart(report, d, ctx, fallback) {
+  ctx.mode = d.mode || ctx.mode;
+  fetch('/api/release-fix/start', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({prompt: report.prompt, mode: ctx.mode, failed: report.failLines, context: ctx}),
+  }).then(r => r.json().then(j => ({r, j}))).then(({r, j}) => {
+    if (!r.ok || !j || !j.ok || !j.job) throw new Error((j && j.error) || 'start failed');
+    // The fix is the run now: the tests' own resume record would reattach to
+    // the checking run on a reload.
+    if (typeof _gsJobClear === 'function') _gsJobClear();
+    _rfJob = j.job;
+    _rfShownStage = '';
+    _rfTimeline(ctx);
+    _rfDraw();
+    _rfPoll();
+  }).catch(e => {
+    console.warn('[release-fix] could not start; showing the manual screen:', e);
+    fallback();
+  });
+}
+
+/** The side panel's stages: the failed run, the fix, the tests again, then the upload. */
+function _rfTimeline(ctx) {
+  const W = _gsWords(ctx.actionLabel || 'Publish');
+  if (!_gsTl) _gsTlBegin(true, true, W.ing);
+  const at = _gsTl.rows.findIndex(r => r.key === 'tests');
+  if (at >= 0 && !_gsTl.rows.some(r => r.key === 'fix')) {
+    const n = (_rfJob && _rfJob.failed || []).length;
+    _gsTl.rows[at].name = 'Tests: ' + n + ' failed';
+    _gsTl.rows.splice(at + 1, 0, {key: 'fix', name: 'AI fix'}, {key: 'retest', name: 'Tests again'});
+  }
+  _gsKind = _gsKindOf(ctx.actionLabel || 'Publish');
+}
+
+function _rfPoll() {
+  clearTimeout(_rfTimer);
+  _rfTimer = setTimeout(() => {
+    fetch('/api/release-fix').then(r => r.json()).then(j => {
+      const job = j && j.job;
+      if (!job || (_rfJob && job.id !== _rfJob.id)) return;
+      _rfJob = job;
+      _rfDraw();
+      if (job.stage === 'fixing' || job.stage === 'testing') _rfPoll();
+    }).catch(() => _rfPoll());
+  }, _RF_POLL_MS);
+}
+
+function _rfAgo(t) {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - t));
+  return s < 60 ? s + 's' : Math.floor(s / 60) + ' min';
+}
+
+function _rfFixesHtml(job) {
+  const esc = s => escHtml(String(s == null ? '' : s));
+  let h = '';
+  (job.fixes || []).forEach(f => {
+    if (f.summary) h += '<div class="rf-sum">' + esc(f.summary).replace(/\n/g, '<br>') + '</div>';
+    if (f.files && f.files.length) {
+      h += '<ul class="rf-files">' + f.files.map(x => '<li><span>' + esc(x.file) + '</span>'
+        + (x.added !== '' ? ' <i class="rf-add">+' + esc(x.added) + '</i> <i class="rf-rem">−' + esc(x.removed) + '</i>' : '')
+        + '</li>').join('') + '</ul>';
+    }
+  });
+  return h;
+}
+
+function _rfFailedHtml(job) {
+  const list = job.failed || [];
+  if (!list.length) return '';
+  return '<div class="rf-h">What failed</div><ul class="rf-fail">'
+    + list.slice(0, 8).map(l => '<li>' + escHtml(_rfShortTest(l)) + '</li>').join('')
+    + (list.length > 8 ? '<li>and ' + (list.length - 8) + ' more</li>' : '') + '</ul>';
+}
+
+function _rfDraw() {
+  const job = _rfJob;
+  if (!job) return;
+  const ctx = job.context || {};
+  const verb = (ctx.actionType === 'sync') ? 'sync' : 'publish';
+  const Verb = verb === 'sync' ? 'Sync' : 'Release';
+  const running = job.stage === 'fixing' || job.stage === 'testing';
+  if (running) {
+    if (_gsTl) _gsTlEnter(job.stage === 'fixing' ? 'fix' : 'retest');
+    const nf = (job.failed || []).length;
+    const live = (job.stage === 'fixing'
+      ? 'An AI is fixing ' + nf + ' failed test' + (nf === 1 ? '' : 's') + (job.attempt > 1 ? ' (second try)' : '')
+      : 'Running the tests again on the fix') + ' · ' + _rfAgo(job.stage === 'testing' ? job.updated_at : job.started_at);
+    if (_rfShownStage === job.stage) {
+      const el = document.getElementById('rf-live');
+      if (el) { el.textContent = live; return; }
+      if (_gitSyncMinimized) {
+        const lab = document.getElementById('git-sync-mini-label');
+        if (lab) lab.textContent = job.stage === 'fixing' ? 'AI fixing tests' : 'Testing the fix';
+        return;
+      }
+    }
+    _rfShownStage = job.stage;
+    const body = _gsRing({pct: job.stage === 'fixing' ? 35 : 75, big: job.stage === 'fixing' ? 'Fixing' : 'Testing',
+      desc: 'Nothing was ' + (verb === 'sync' ? 'synced' : 'released') + ' yet.', counts: ''})
+      + '<div class="gs-note rf-live" id="rf-live">' + escHtml(live) + '</div>'
+      + _rfFailedHtml(job) + (job.fixes && job.fixes.length ? '<div class="rf-h">Changed so far</div>' + _rfFixesHtml(job) : '');
+    showGitSyncModal(job.stage === 'fixing' ? 'AI fixing tests' : 'Testing the fix', body, [], {
+      center: true,
+      runBtns: [
+        {label: 'Stop the fix', title: 'Stop the AI. Nothing is released; what it already changed stays.',
+         onclick: () => { fetch('/api/release-fix/stop', {method: 'POST'}).finally(() => { clearTimeout(_rfTimer); _rfJob = null; closeGitSyncModal(); }); }},
+      ]});
+    return;
+  }
+  if (_rfShownStage === job.stage || job.dismissed) return;
+  _rfShownStage = job.stage;
+  clearTimeout(_rfTimer);
+  const dismiss = () => { fetch('/api/release-fix/dismiss', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id: job.id})}).catch(() => {}); };
+  const btnOk = ctx.btnId && document.getElementById(ctx.btnId);
+  const release = () => {
+    dismiss();
+    _publishSummary = ctx.summary || '';
+    if (!btnOk) { closeGitSyncModal(); return; }
+    if (!job.fresh) {   // files changed after the checking run: the gate runs again
+      _testThenAction(ctx.mode || job.mode, ctx.actionType || 'publish', ctx.actionLabel, ctx.btnId);
+      return;
+    }
+    const v = job.verify || {};
+    _publishGate = {mode: v.mode || job.mode, passed: v.passed || 0, skipped: v.skipped || 0, failed: 0,
+      seconds: v.seconds || 0, anyway: false, autofixed: true};
+    if (v.reused_from) _publishGate.reused_from = v.reused_from;
+    if (v.rerun_passed) _publishGate.rerun_passed = v.rerun_passed;
+    if (_gsTl) { _gsTl.wait = false; _gsTl.cur = -1; _gsTlEnter('scan'); }
+    executeGitAction('both', ctx.btnId, ctx.actionLabel, false, {continued: true});
+  };
+  if (typeof VNNotify !== 'undefined' && VNNotify.notice) {
+    try { VNNotify.notice(job.stage === 'ready' ? 'Tests fixed: ready to release' : 'The automatic test fix needs you'); } catch (_) {}
+  }
+  if (_gitSyncMinimized) {   // the result opens the dialog, not only the pill
+    _gitSyncMinimized = false;
+    _dismissMiniIndicator();
+  }
+  if (job.stage === 'ready') {
+    if (_gsTl) { _gsTlEnter('scan'); _gsTl.wait = true; }
+    const v = job.verify || {};
+    const body = _gsRing({pct: 100, tone: 'ok', mark: _GS_ICON.check, big: 'Passing now',
+        desc: (v.passed || 0).toLocaleString() + ' tests pass after the fix.',
+        counts: job.fresh ? null : 'Files changed since that run, so the tests run once more before releasing.'})
+      + _rfFailedHtml(job) + '<div class="rf-h">What the AI changed</div>' + _rfFixesHtml(job);
+    showGitSyncModal('Fixed: OK to ' + (verb === 'sync' ? 'sync' : 'release') + '?', body, [
+      {label: 'Not now', onclick: () => { dismiss(); closeGitSyncModal(); }},
+      {label: job.fresh ? Verb : 'Test again and ' + verb, primary: true, onclick: release},
+    ], {sticky: true, center: true, tone: 'ok', side: _gsTl ? {mark: 'ok', timeline: true} : undefined});
+    return;
+  }
+  if (job.stage === 'cancelled') return;
+  if (_gsTl) { _gsTlEnter(job.verify ? 'retest' : 'fix'); _gsTl.bad = true; }
+  // still_failing, failed, interrupted: say so, keep what was changed, offer the ways on.
+  const v = job.verify || {};
+  const left = (v.fail_lines || []).length;
+  const why = job.stage === 'still_failing'
+    ? left + (left === 1 ? ' test still fails' : ' tests still fail') + ' after ' + (job.attempt || 2) + ' tries.'
+    : (job.error || 'The automatic fix stopped.');
+  let body = _gsRing({pct: 100, tone: 'bad', mark: _GS_ICON.x, big: 'Not fixed', desc: escHtml(why),
+    counts: 'Nothing was ' + (verb === 'sync' ? 'synced' : 'released') + '.'});
+  if (left) body += '<div class="rf-h">Still failing</div><ul class="rf-fail">'
+    + v.fail_lines.slice(0, 8).map(l => '<li>' + escHtml(_rfShortTest(l)) + '</li>').join('') + '</ul>';
+  else body += _rfFailedHtml(job);
+  if ((job.fixes || []).length) body += '<div class="rf-h">What the AI changed</div>' + _rfFixesHtml(job);
+  const failText = (left ? v.fail_lines : job.failed || []).join('\n');
+  const logPath = v.log_path || 'logs/last_test_run.log';
+  showGitSyncModal('Tests still failing', body, [
+    {label: Verb + ' anyway', onclick: () => {
+      dismiss();
+      _publishGate = {mode: v.mode || job.mode, passed: v.passed || 0, skipped: v.skipped || 0,
+        failed: (v.failed || 0) + (v.errors || 0), seconds: v.seconds || 0, anyway: true, autofixed: true};
+      if (btnOk) executeGitAction('both', ctx.btnId, ctx.actionLabel); else closeGitSyncModal();
+    }},
+    {label: 'Fix it in a session', primary: true, onclick: () => {
+      dismiss();
+      closeGitSyncModal();
+      _startFixSession('Fix Test Failures', 'Fixing failing tests...',
+        'TEST FAILURES ARE BLOCKING PUBLISH\n\nAn automatic fix already ran and these DevelopNode Publish tests still fail:\n'
+        + failText + '\n\nFull output: `' + logPath + '`\n\nReproduce each failure, fix the root cause (never skip or weaken a test), '
+        + 'and re-run until 0 fail. Leave committing and publishing to the Publish button.\n'
+        + '\nFollow CLAUDE.md. This is a public repository, and never restart the Session Engine (the daemon).\n');
+    }},
+  ], {sticky: true, center: true, tone: 'bad', side: _gsTl ? {mark: 'bad', timeline: true} : undefined});
+}
+
+/** On page load: a fix still running comes back as the pill, and a finished
+ *  one nobody has answered opens the dialog. */
+function _rfResume() {
+  fetch('/api/release-fix').then(r => r.ok ? r.json() : null).then(j => {
+    const job = j && j.job;
+    if (!job || job.dismissed) return;
+    if (job.started_at && Date.now() / 1000 - job.started_at > 24 * 3600) return;
+    _rfJob = job;
+    _rfShownStage = '';
+    _rfTimeline(job.context || {});
+    const running = job.stage === 'fixing' || job.stage === 'testing';
+    _rfDraw();
+    if (running) { minimizeGitSyncModal(); _rfPoll(); }
+  }).catch(() => {});
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(_rfResume, 0));
+else setTimeout(_rfResume, 0);
 
 // Pick up a run that was going when the page went away.
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(_gsResume, 0));

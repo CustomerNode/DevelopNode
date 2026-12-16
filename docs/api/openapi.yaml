@@ -7691,6 +7691,122 @@ paths:
                   message:
                     type: string
 
+  /api/release-fix:
+    get:
+      tags: [Tests]
+      summary: State of the automatic fix after a failed Publish test gate
+      operationId: getReleaseFix
+      description: |
+        The release auto-fix job (src/web/release_fix.py): its stage, the failed
+        tests, the fixer's summary, the files it changed and the verifying test
+        run. `job` is null when no fix has run.
+      responses:
+        "200":
+          description: Current job, if any
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  job:
+                    type: object
+                    nullable: true
+                    additionalProperties: true
+
+  /api/release-fix/start:
+    post:
+      tags: [Tests]
+      summary: Start a hidden session that fixes failed Publish tests, then re-runs the gate
+      operationId: startReleaseFix
+      description: Local requests only. Returns the running job if one is already in progress.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt]
+              properties:
+                prompt:
+                  type: string
+                  description: The failure report handed to the fixer session
+                mode:
+                  type: string
+                  description: Test mode for the verifying run (`fast` or `full`)
+                  default: fast
+                failed:
+                  type: array
+                  items:
+                    type: string
+                  description: Ids of the failing tests
+                context:
+                  type: object
+                  additionalProperties: true
+                  description: Handed back unchanged so the dialog can release with the same settings
+      responses:
+        "200":
+          description: The started (or already running) job
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  job:
+                    type: object
+                    additionalProperties: true
+                  already:
+                    type: boolean
+        "400":
+          description: Empty prompt
+        "503":
+          description: The Session Engine is not running
+
+  /api/release-fix/stop:
+    post:
+      tags: [Tests]
+      summary: Stop the running release auto-fix
+      operationId: stopReleaseFix
+      description: Local requests only.
+      responses:
+        "200":
+          description: Whether a running job was stopped
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+
+  /api/release-fix/dismiss:
+    post:
+      tags: [Tests]
+      summary: Clear a finished release auto-fix report
+      operationId: dismissReleaseFix
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id:
+                  type: string
+                  description: Id of the job to dismiss
+      responses:
+        "200":
+          description: Whether the job was dismissed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+
   # ==========================================================================
   # Admin / maintenance (admin_api.py)
   # ==========================================================================

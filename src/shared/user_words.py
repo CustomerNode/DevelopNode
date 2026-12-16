@@ -36,7 +36,7 @@ from pathlib import Path
 RUN = 6
 REPO = Path(__file__).resolve().parents[2]
 INDEX_FILE = Path(os.environ.get("VIBENODE_USER_WORDS_FILE") or REPO / "data" / "user_words.json")
-_VERSION = 2
+_VERSION = 3   # 3: the hidden system project is no longer read
 _REFRESH_EVERY_S = 20.0
 
 _WORD = re.compile(r"[a-z0-9]+")
@@ -170,9 +170,18 @@ def _button_replies(line: str) -> set:
     return out
 
 
+# The hidden utility project (``~/.claude/_system``, encoded as a folder name
+# ending in "--claude--system") holds only sessions the app starts and writes
+# the first message of itself: session titles, usage probes, the release
+# auto-fix.  The person never types there, and the app's own prompts must not
+# be mistaken for their words (they are code in this repository).
+_SYSTEM_PROJECT_SUFFIX = "--claude--system"
+
+
 def _transcripts(base: Path):
     try:
-        return sorted(base.glob("*/*.jsonl"))
+        return sorted(p for p in base.glob("*/*.jsonl")
+                      if not p.parent.name.endswith(_SYSTEM_PROJECT_SUFFIX))
     except OSError:
         return []
 

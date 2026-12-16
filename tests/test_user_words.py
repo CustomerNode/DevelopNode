@@ -63,6 +63,14 @@ def test_messages_from_every_session_count(world):
     assert uw.findings(TYPED, _known(base, index, repo))
 
 
+def test_the_hidden_system_project_holds_no_typed_words(world):
+    # Title, usage-probe and release auto-fix sessions start in the hidden
+    # utility project with a prompt the app wrote; that prompt is code here.
+    base, index, repo = world
+    _transcript(base / "-home-someone--claude--system" / "s1.jsonl", TYPED)
+    assert not uw.findings(TYPED, _known(base, index, repo))
+
+
 def test_neutral_text_and_short_overlaps_pass(world):
     base, index, repo = world
     _transcript(base / "proj-a" / "s1.jsonl", TYPED)

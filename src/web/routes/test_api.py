@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 from .. import gate_reuse
 from ..platform_utils import NO_WINDOW as _NO_WINDOW
+from ..mobile_auth import local_only  # starts a session that edits code
 
 # Track running test process so we can cancel
 _test_proc = None
@@ -699,3 +700,48 @@ def api_cancel_tests():
             log.info("Test run cancelled by user while waiting")
             return jsonify({"ok": True, "message": "Tests cancelled"})
     return jsonify({"ok": False, "message": "No tests running"})
+
+
+# ── Release auto-fix (src/web/release_fix.py) ───────────────────────────────
+
+@bp.route("/api/release-fix", methods=["GET"])
+def api_release_fix_status():
+    """The automatic fix after a failed Publish gate: its stage, the fixes and
+    the verifying run."""
+    from .. import release_fix
+    return jsonify(release_fix.status())
+
+
+@bp.route("/api/release-fix/start", methods=["POST"])
+@local_only
+def api_release_fix_start():
+    """Start a hidden session that fixes the failed tests, then re-run the gate.
+    Body: {prompt, mode, failed: [...], context: {...}} (context is handed back
+    so the dialog can release with the same button and summary)."""
+    from flask import current_app
+    from .. import release_fix
+    body = request.get_json(silent=True) or {}
+    prompt = str(body.get("prompt") or "").strip()
+    if not prompt:
+        return jsonify({"ok": False, "error": "Nothing to fix."}), 400
+    sm = getattr(current_app, "session_manager", None)
+    if sm is None or not getattr(sm, "is_connected", True):
+        return jsonify({"ok": False, "error": "The Session Engine is not running."}), 503
+    ctx = body.get("context") if isinstance(body.get("context"), dict) else {}
+    failed = body.get("failed") if isinstance(body.get("failed"), list) else []
+    return jsonify(release_fix.start(sm, prompt, str(body.get("mode") or "fast"), failed, ctx))
+
+
+@bp.route("/api/release-fix/stop", methods=["POST"])
+@local_only
+def api_release_fix_stop():
+    from flask import current_app
+    from .. import release_fix
+    return jsonify({"ok": release_fix.cancel(getattr(current_app, "session_manager", None))})
+
+
+@bp.route("/api/release-fix/dismiss", methods=["POST"])
+def api_release_fix_dismiss():
+    from .. import release_fix
+    body = request.get_json(silent=True) or {}
+    return jsonify({"ok": release_fix.dismiss(str(body.get("id") or ""))})

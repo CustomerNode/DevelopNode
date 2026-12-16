@@ -2188,6 +2188,19 @@ pre.vn-code code { white-space: inherit; overflow-wrap: inherit; }
   background: var(--bg-input-alt); border: 1px solid var(--border-input); border-radius: var(--r-md); padding: 8px 10px; margin: 12px 0 0;
   color: var(--text-secondary); white-space: pre-wrap; word-break: break-all; user-select: text; }
 .gs-note { font-size: var(--fs-sm); color: var(--text-faint); margin-top: 6px; text-align: left; word-break: break-all; }
+/* Release auto-fix (git-sync.js _rfDraw): what failed, what the AI changed. */
+.rf-live { text-align: center; word-break: normal; }
+.rf-h { text-align: left; font-size: var(--fs-sm); font-weight: 600; color: var(--text-secondary); margin: 16px 0 6px; }
+.rf-fail, .rf-files { text-align: left; list-style: none; margin: 0; padding: 0; font-size: var(--fs-sm); color: var(--text-secondary);
+  max-height: 140px; overflow-y: auto; }
+.rf-fail li, .rf-files li { padding: 3px 0; border-top: 1px solid var(--border-input); word-break: break-word; }
+.rf-fail li:first-child, .rf-files li:first-child { border-top: 0; }
+.rf-files span { font-family: var(--font-mono, ui-monospace, monospace); }
+.rf-add, .rf-rem { font-style: normal; font-family: var(--font-mono, ui-monospace, monospace); }
+.rf-add { color: var(--green, #3fb950); }
+.rf-rem { color: var(--red, #f85149); }
+.rf-sum { text-align: left; font-size: var(--fs-sm); color: var(--text-primary, inherit); line-height: 1.5; margin-bottom: 8px;
+  max-height: 180px; overflow-y: auto; user-select: text; }
 /* Scan findings: grouped like Recovery & Watchdog. */
 .gs-findings { text-align: left; margin-top: 14px; }
 .gs-findings .rw-row:first-of-type { border-top: 1px solid var(--border); }
@@ -12315,8 +12328,11 @@ body:has(.kanban-planner-panel.open:not(.minimized)) #live-input-bar { display: 
   color: var(--result-err, #c44);
 }
 .live-bar-row .voice-insert-btn:hover { background: rgba(220,38,38,.24); }
+/* border: 0, not a transparent border: the base .live-send-btn border is 1px, and the
+   inset outline below is drawn inside it, so this cell's outline sat 1px inside the
+   cancel and pause cells' (which have no border) and the capsule read as misaligned. */
 .live-bar-row .live-send-btn.recording {
-  border-radius: 0 10px 10px 0; border-color: transparent; animation: none;
+  border-radius: 0 10px 10px 0; border: 0; animation: none;
   background: rgba(220,38,38,.10); box-shadow: inset 0 0 0 1px rgba(220,38,38,.28);
 }
 .live-bar-row .live-send-btn.recording svg { animation: vn-rec-breathe 1.2s ease-in-out infinite; }

@@ -1855,6 +1855,10 @@ function _onApprovalsOpen(data) {
             window.VNNotify.syncApprovals(d.open, d.ttl_ms);
         }
     } catch (e) { /* notify failures never break other handlers */ }
+    // The in-app notice with Review & approve (approval-toast.js).
+    try {
+        if (window.VNApprovalToast) { const d = data || {}; window.VNApprovalToast.sync(d.open, d.ttl_ms); }
+    } catch (e) { /* a notice failure never breaks other handlers */ }
 }
 socket.on('approvals_open', _onApprovalsOpen);
 

@@ -354,13 +354,24 @@ function _gsSyncEvent(ev) {
 }
 
 /** Run the sync, showing the work as the server reports it.  Returns its result. */
+let _gsSyncJobId = null;   // the server's id for the upload in progress (also in the saved record)
+
 async function _gsRunSync(payload) {
+  _gsSyncJobId = null;
   const req = {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)};
   _gsSteps = null;
   _gsCur = -1;
   _gsRunStart = Date.now();
   let res = null;
   try { res = await fetch('/api/git-sync-stream', req); } catch (_) { res = null; }
+  if (res && res.status === 409) {
+    // Another tab (or this one before a reload) is already uploading: follow
+    // that run instead of starting a second one (executeGitAction's catch).
+    let j = null;
+    try { j = await res.json(); } catch (_) {}
+    if (j && j.job) { _gsSyncJobId = j.job; _gsJobSave({phase: 'sync', jobId: j.job}); }
+    throw new Error('A sync is already running');
+  }
   const ndjson = res && res.ok && res.body && res.headers
     && /ndjson/.test(res.headers.get('content-type') || '');
   if (!ndjson) {
@@ -388,7 +399,7 @@ async function _gsRunSync(payload) {
       if (!line) continue;
       let ev;
       try { ev = JSON.parse(line); } catch (_) { continue; }
-      if (ev.type === 'steps' && ev.job) _gsJobSave({jobId: ev.job});
+      if (ev.type === 'steps' && ev.job) { _gsSyncJobId = ev.job; _gsJobSave({jobId: ev.job}); }
       const r = _gsSyncEvent(ev);
       if (r) result = r;
     }
@@ -724,7 +735,23 @@ function _readSummaryField() {
   _publishSummary = el ? String(el.value || '').trim().slice(0, 120) : '';
 }
 
+/** A run is in progress (in the pill, or its dialog hidden some other way), or
+ *  sits finished in the pill: the Update / Publish / Sync buttons open its
+ *  dialog. Without this the button's own dialog was drawn into the hidden one,
+ *  overwriting the run; the pill read the new screen as "finished", closing it
+ *  threw the run away, and the next press hit "Tests already running". */
+function _gsRunOnScreen() {
+  const acts = document.getElementById('git-sync-actions');
+  return !!(acts && acts.classList.contains('gs-running'));
+}
+function _gsExpandIfMinimized() {
+  if (!_gitSyncMinimized && !_gsRunOnScreen()) return false;
+  restoreGitSyncModal();
+  return true;
+}
+
 async function openGitPublish() {
+  if (_gsExpandIfMinimized()) return;
   _armNotifyOnGesture();
   const s = _gitStatus;
   const hasPush = s.ahead > 0 || s.uncommitted;
@@ -760,6 +787,7 @@ function _testThenPublish(mode) {
 }
 
 async function openGitSyncBoth() {
+  if (_gsExpandIfMinimized()) return;
   _armNotifyOnGesture();
   const s = _gitStatus;
   // Branch guard FIRST — before any sync/test options are shown.
@@ -1074,6 +1102,7 @@ function _testThenAction(mode, actionType, actionLabel, btnId, resume) {
 }
 
 function openGitUpdate() {
+  if (_gsExpandIfMinimized()) return;
   _armNotifyOnGesture();
   const s = _gitStatus;
   if (s.behind === 0) {
@@ -1099,11 +1128,14 @@ function openGitUpdate() {
 
 // ── Minimize / restore state ──
 let _gitSyncMinimized = false;
+let _gsOnClose = null;          // the open screen's own dismissal (opts.onClose), for Escape
 let _gitSyncFinished = false;  // true when operation completed while minimized
 let _gitSyncMiniLabel = '';    // current step label for the mini indicator
 
 function showGitSyncModal(title, body, btns, opts) {
   opts = opts || {};
+  // A failure is read (often copied): a stray click outside never closes it.
+  if (opts.tone === 'bad' && btns.length && opts.sticky === undefined) opts.sticky = true;
   // sticky: ignore backdrop clicks; only the dialog's own buttons close it.
   // Used for results the user needs to read or copy (test failures): a text
   // selection that ends on the backdrop counts as a backdrop click and used to
@@ -1168,7 +1200,13 @@ function showGitSyncModal(title, body, btns, opts) {
   // A result the backdrop cannot close (sticky) gets the corner close mark,
   // so its own row keeps only the buttons that do something.
   const closeBtn = document.getElementById('git-sync-close-btn');
-  if (closeBtn) closeBtn.style.display = (opts.sticky && btns.length) ? 'inline-flex' : 'none';
+  if (closeBtn) {
+    closeBtn.style.display = (opts.sticky && btns.length) ? 'inline-flex' : 'none';
+    // opts.onClose: what closing this screen means (the AI fix's result tells
+    // the server it was answered, or every reload would bring it back).
+    closeBtn.onclick = opts.onClose ? () => { opts.onClose(); closeGitSyncModal(); } : closeGitSyncModal;
+  }
+  _gsOnClose = opts.onClose || null;
   // A result ends the run: kept while it sits unseen in the pill, so a reload
   // still shows it, and dropped once it is on screen.
   if (!running) {
@@ -1191,8 +1229,31 @@ function showGitSyncModal(title, body, btns, opts) {
   document.getElementById('git-sync-overlay').classList.add('show');
 }
 
+/** Escape on the dialog: the same rule as a click outside it. A running screen
+ *  goes to the pill; a result with the corner close closes the way that close
+ *  does; any other screen closes. Captured, so nothing under the dialog (the
+ *  chat panel, session shortcuts) sees the key. */
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  const ov = document.getElementById('git-sync-overlay');
+  if (!ov || !ov.classList.contains('show') || ov.classList.contains('gs-docked')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const acts = document.getElementById('git-sync-actions');
+  if (acts && (acts.classList.contains('gs-running') || acts.querySelector('[data-minimize]'))) { minimizeGitSyncModal(); return; }
+  if (ov.dataset.sticky === '1') {
+    const x = document.getElementById('git-sync-close-btn');
+    if (x && x.style.display !== 'none') x.click();
+    return;
+  }
+  closeGitSyncModal();
+}, true);
+
 function closeGitSyncModal() {
   document.getElementById('git-sync-overlay').classList.remove('show');
+  // Closed, not minimized: nothing is left running for the buttons to bring back.
+  const acts = document.getElementById('git-sync-actions');
+  if (acts) acts.classList.remove('gs-running');
   _gsKind = null;
   _gsTl = null;
   _gsSideFollow(false);
@@ -1267,6 +1328,9 @@ function _gsMiniFollow() {
 }
 
 function restoreGitSyncModal() {
+  // A finished result is seen now: a reload must not bring its pill back.
+  const job = _gsJobLoad();
+  if (job && job.phase === 'done') _gsJobClear();
   _gitSyncMinimized = false;
   document.getElementById('git-sync-mini').classList.remove('show');
   if (typeof _layoutFloats === 'function') _layoutFloats();
@@ -1369,24 +1433,34 @@ function _gsResume() {
 }
 
 /** Follow an upload the server is already running, after a reload. */
-async function _gsFollowJob(job) {
+async function _gsFollowJob(job, opts) {
+  const inPlace = !!(opts && opts.inPlace);   // same page, the connection dropped
   const W = _gsWords(job.btnLabel || '');
   _gsKind = _gsKindOf(job.btnLabel || '');
-  _gsTlBegin(false, false, W.ing);
-  _gsTlEnter('git');
-  showGitSyncModal(W.ing, _syncStatusHtml('Picking the run back up…'), [], {center: true});
-  minimizeGitSyncModal();
+  if (!inPlace) {
+    _gsTlBegin(false, false, W.ing);
+    _gsTlEnter('git');
+  }
+  showGitSyncModal(W.ing, _syncStatusHtml(inPlace ? 'Connection dropped, following the upload…' : 'Picking the run back up…'),
+    [], {center: true});
+  if (!inPlace) minimizeGitSyncModal();
   _gsSteps = null;
   _gsCur = -1;
   _gsRunStart = job.at || Date.now();
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  let result = null, n = 0, followed = false;
+  let result = null, n = 0, followed = false, misses = 0;
   for (let tries = 0; !result && tries < 3600; tries++) {
-    let d = null;
+    let d = null, answered = false;
     try {
       const res = await fetch('/api/git-sync-job?since=' + n);
+      answered = res.ok || res.status === 404;   // 404: a server without the route
       d = res.ok ? await res.json() : null;
     } catch (_) { d = null; }
+    if (!answered) {   // a dropped request is not the end of the run: try again
+      if (++misses <= 30) { await sleep(2000); continue; }
+      break;
+    }
+    misses = 0;
     if (!d || !d.job || (job.jobId && d.job !== job.jobId)) break;   // not this run: watch the status
     followed = true;
     if (!_gsSteps && d.steps) _gsSyncEvent({type: 'steps', steps: d.steps});
@@ -1432,6 +1506,11 @@ function _syncStatusHtml(stepLabel) {
 // non-technical user from silently pushing to the wrong branch.
 function _showBranchWarning(action, btnId, btnLabel, info) {
   info = info || {};
+  // A question, not a result: it opens the dialog even from the pill.
+  if (_gitSyncMinimized) {
+    _gitSyncMinimized = false;
+    _dismissMiniIndicator();
+  }
   const branch = info.branch || '';
   const def = info.default_branch || 'main';
   const branchLabel = branch ? branch : 'a detached HEAD (no branch)';
@@ -1517,6 +1596,14 @@ async function executeGitAction(action, btnId, btnLabel, confirmBranch, opts) {
     await _gsShowSyncResult(r, action, btnId, btnLabel);
   } catch(e) {
     _gsStopCreep();
+    // The connection dropped mid-upload: the server carries on, so follow its
+    // run instead of saying it failed (and inviting a second upload).
+    const saved = _gsJobLoad();
+    const jobId = _gsSyncJobId || (saved && saved.phase === 'sync' && saved.jobId);
+    if (jobId) {
+      await _gsFollowJob(Object.assign({}, saved || {}, {phase: 'sync', jobId, action, btnId, btnLabel}), {inPlace: true});
+      return;
+    }
     showGitSyncModal('Something went wrong', '<p>Could not complete. Try again.</p>',
       [{label: 'OK', primary: true, onclick: closeGitSyncModal}], {tone: 'bad'});
   } finally {
@@ -1634,6 +1721,7 @@ function _runStreamingScan() {
 }
 
 async function runCodeScan() {
+  if (_gsExpandIfMinimized()) return;   // never drawn over a run in progress
   showGitSyncModal('Security scan', _scanAnimationHtml(), [], {center: true});
   try {
     const scan = await _runStreamingScan();
@@ -1892,7 +1980,11 @@ function _rfPoll() {
   _rfTimer = setTimeout(() => {
     fetch('/api/release-fix').then(r => r.json()).then(j => {
       const job = j && j.job;
-      if (!job || (_rfJob && job.id !== _rfJob.id)) return;
+      if (!job || (_rfJob && job.id !== _rfJob.id)) {
+        // The fix this tab follows is gone (replaced, or the server forgot it).
+        if (_rfJob) _rfDraw(Object.assign({}, _rfJob, {stage: 'cancelled'}));
+        return;
+      }
       _rfJob = job;
       _rfDraw();
       if (job.stage === 'fixing' || job.stage === 'testing') _rfPoll();
@@ -1927,8 +2019,8 @@ function _rfFailedHtml(job) {
     + (list.length > 8 ? '<li>and ' + (list.length - 8) + ' more</li>' : '') + '</ul>';
 }
 
-function _rfDraw() {
-  const job = _rfJob;
+function _rfDraw(given) {
+  const job = given || _rfJob;
   if (!job) return;
   const ctx = job.context || {};
   const verb = (ctx.actionType === 'sync') ? 'sync' : 'publish';
@@ -1962,7 +2054,18 @@ function _rfDraw() {
       ]});
     return;
   }
-  if (_rfShownStage === job.stage || job.dismissed) return;
+  if (job.stage === 'cancelled' || job.dismissed) {
+    // Stopped or answered in another tab: drop the fix screen this tab still shows.
+    clearTimeout(_rfTimer);
+    _rfJob = null;
+    if (_rfShownStage === 'fixing' || _rfShownStage === 'testing') {
+      _rfShownStage = '';
+      if (_gitSyncMinimized) _dismissMiniIndicator();
+      closeGitSyncModal();
+    }
+    return;
+  }
+  if (_rfShownStage === job.stage) return;
   _rfShownStage = job.stage;
   clearTimeout(_rfTimer);
   const dismiss = () => { fetch('/api/release-fix/dismiss', {method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -2001,10 +2104,9 @@ function _rfDraw() {
     showGitSyncModal('Fixed: OK to ' + (verb === 'sync' ? 'sync' : 'release') + '?', body, [
       {label: 'Not now', onclick: () => { dismiss(); closeGitSyncModal(); }},
       {label: job.fresh ? Verb : 'Test again and ' + verb, primary: true, onclick: release},
-    ], {sticky: true, center: true, tone: 'ok', side: _gsTl ? {mark: 'ok', timeline: true} : undefined});
+    ], {sticky: true, center: true, tone: 'ok', onClose: dismiss, side: _gsTl ? {mark: 'ok', timeline: true} : undefined});
     return;
   }
-  if (job.stage === 'cancelled') return;
   if (_gsTl) { _gsTlEnter(job.verify ? 'retest' : 'fix'); _gsTl.bad = true; }
   // still_failing, failed, interrupted: say so, keep what was changed, offer the ways on.
   const v = job.verify || {};
@@ -2036,7 +2138,7 @@ function _rfDraw() {
         + 'and re-run until 0 fail. Leave committing and publishing to the Publish button.\n'
         + '\nFollow CLAUDE.md. This is a public repository, and never restart the Session Engine (the daemon).\n');
     }},
-  ], {sticky: true, center: true, tone: 'bad', side: _gsTl ? {mark: 'bad', timeline: true} : undefined});
+  ], {sticky: true, center: true, tone: 'bad', onClose: dismiss, side: _gsTl ? {mark: 'bad', timeline: true} : undefined});
 }
 
 /** On page load: a fix still running comes back as the pill, and a finished

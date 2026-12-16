@@ -170,3 +170,37 @@ def test_a_crash_in_the_sync_still_ends_the_stream_with_an_answer():
         last = json.loads(r.get_data(as_text=True).strip().splitlines()[-1])
     assert last["type"] == "done" and last["result"]["ok"] is False
     assert "disk gone" in last["result"]["messages"][0]
+
+
+def test_a_second_sync_while_one_runs_is_refused_and_names_the_running_one():
+    """Two tabs (or a tab and its own reload) never commit and push at once:
+    the second request gets 409 with the running run's id, so it can follow it."""
+    import threading
+    import time
+    from web.routes import git_api
+    app = Flask(__name__)
+    app.register_blueprint(git_api.bp)
+    started, release = threading.Event(), threading.Event()
+
+    def slow_sync(*a, **k):
+        started.set()
+        release.wait(10)
+        return {"ok": True, "messages": ["Pushed."]}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(git_api, "do_git_sync", slow_sync)
+        mp.setattr(git_api, "get_git_cache", lambda: {})
+        first = app.test_client().post("/api/git-sync-stream", json={"action": "both"})
+        first_id = json.loads(next(first.response))["job"]
+        assert started.wait(5)
+        second = app.test_client().post("/api/git-sync-stream", json={"action": "both"})
+        assert second.status_code == 409
+        assert second.get_json()["busy"] is True and second.get_json()["job"] == first_id
+        release.set()
+        b"".join(first.response)   # let the first run end
+        for _ in range(50):
+            if app.test_client().get("/api/git-sync-job").get_json()["done"]:
+                break
+            time.sleep(0.05)
+        third = app.test_client().post("/api/git-sync-stream", json={"action": "both"})
+        assert third.status_code == 200, "a finished run must not block the next one"
+        b"".join(third.response)

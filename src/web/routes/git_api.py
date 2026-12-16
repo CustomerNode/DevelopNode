@@ -57,9 +57,19 @@ _job_lock = threading.Lock()
 _job = None
 
 
+# A sync still running is never started twice: two tabs (or a tab and its own
+# reload) would commit and push at once.  Past this age a run without a result
+# is taken for dead and no longer blocks.
+_JOB_BUSY_MAX_S = 30 * 60
+
+
 def _new_job(action, steps):
+    """The new run, or None while another one is still running."""
     global _job
     with _job_lock:
+        if (_job is not None and _job["result"] is None
+                and time.time() - _job["started_at"] < _JOB_BUSY_MAX_S):
+            return None
         _job = {"id": uuid.uuid4().hex[:12], "action": action, "steps": steps,
                 "events": [], "result": None, "started_at": time.time()}
         return _job
@@ -107,6 +117,11 @@ def api_git_sync_stream():
     events = queue.Queue()
     steps = [{"key": k, "label": label} for k, label in sync_steps(action)]
     job = _new_job(action, steps)
+    if job is None:
+        with _job_lock:
+            running = _job["id"] if _job else None
+        return jsonify({"ok": False, "busy": True, "job": running,
+                        "messages": ["Another sync is already running."]}), 409
 
     def put(ev):
         with _job_lock:

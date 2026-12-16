@@ -111,6 +111,9 @@ function _streamTestRun(mode, handlers) {
 }
 
 function runTests(mode) {
+  // A publish, sync or test run in progress (or finished in the pill) comes
+  // back instead of being drawn over (git-sync.js).
+  if (typeof _gsExpandIfMinimized === 'function' && _gsExpandIfMinimized()) return;
   if (_testRunning) {
     showGitSyncModal('Tests already running', '<p>Tests are already running. Cancel the current run first.</p>', [
       {label: 'Cancel tests', onclick: () => { cancelTests(); }},
@@ -127,7 +130,9 @@ function runTests(mode) {
   _testRunning = true;
 
   // Show the animated modal
-  showGitSyncModal('Running ' + label.toLowerCase(), _testRunnerHtml(desc), [], {center: true});
+  showGitSyncModal('Running ' + label.toLowerCase(), _testRunnerHtml(desc), [], {center: true,
+    runBtns: [{label: 'Stop', title: 'Stop the tests.', onclick: e => {
+      e.currentTarget.disabled = true; e.currentTarget.textContent = 'Stopping…'; cancelTests(); }}]});
 
   _streamTestRun(mode, {
     onLine: lines => _updateTestOutput(lines),
@@ -245,6 +250,12 @@ function _updateTestOutput(lines) {
 
 function _showTestResults(label, summary, lines) {
   _testRunning = false;
+  // Stopped on purpose (Stop, or another tab): no "Tests failed" screen for it.
+  if (summary && summary.cancelled && !summary.ok) {
+    if (typeof _gitSyncMinimized !== 'undefined' && _gitSyncMinimized) _dismissMiniIndicator();
+    closeGitSyncModal();
+    return;
+  }
 
   let body;
   const btns = [];

@@ -32,6 +32,7 @@ def _page_html() -> str:
 <div class="overlay" id="git-sync-overlay">
   <div id="git-sync-title"></div>
   <button id="git-sync-minimize-btn"></button>
+  <button id="git-sync-close-btn" style="display:none" onclick="closeGitSyncModal()">&times;</button>
   <div id="git-sync-body"></div>
   <div class="modal-actions" id="git-sync-actions"></div>
 </div>
@@ -236,6 +237,68 @@ def test_minimized_during_the_tests_stays_minimized_through_the_upload(page):
     assert not page.evaluate(shown), "the dialog popped back up for the upload"
     _until(page, "() => /Published/.test(document.getElementById('git-sync-mini-label').textContent)")
     assert not page.evaluate(shown)
+
+
+@pytest.mark.parametrize("opener", ["openGitPublish", "openGitSyncBoth", "openGitUpdate"])
+def test_a_button_pressed_while_minimized_opens_the_dialog(page, opener):
+    """With a run minimized in the pill, Update / Publish / Sync open its
+    dialog, running or finished. They used to draw their own dialog into the
+    hidden one (overwriting the run) and only flash the pill."""
+    shown = "() => document.getElementById('git-sync-overlay').classList.contains('show')"
+    title = "() => document.getElementById('git-sync-title').textContent"
+    page.evaluate("""() => {
+      window.__finishTests = null;
+      _streamTestRun = (mode, h) => { window.__finishTests = () => h.onDone(
+        {mode, ok: true, passed: 12, failed: 0, errors: 0, skipped: 0, seconds: 5, exit_code: 0}, ['....']); };
+    }""")
+    page.evaluate("() => openGitPublish()")
+    page.wait_for_selector("#git-publish-summary")
+    _click(page, "Publish")
+    _until(page, "() => !!window.__finishTests")
+    running_title = page.evaluate(title)
+    _click(page, "Minimize")
+    assert not page.evaluate(shown)
+    # Running: the button brings the run back, untouched.
+    page.evaluate(f"() => {opener}()")
+    _until(page, shown)
+    assert page.evaluate(title) == running_title
+    assert not page.evaluate("() => document.getElementById('git-sync-mini').classList.contains('flash')")
+    assert not page.evaluate("() => document.getElementById('git-sync-mini').classList.contains('show')")
+    # Finished while minimized: the button opens the result.
+    _click(page, "Minimize")
+    page.evaluate("() => window.__finishTests()")
+    _until(page, "() => /Published/.test(document.getElementById('git-sync-mini-label').textContent)")
+    page.evaluate(f"() => {opener}()")
+    _until(page, shown)
+    assert "Published" in page.evaluate(title)
+
+
+@pytest.mark.parametrize("opener", ["openGitPublish", "openGitSyncBoth", "openGitUpdate"])
+def test_a_run_whose_dialog_was_hidden_comes_back_instead_of_already_running(page, opener):
+    """A run in progress whose dialog left the screen without the pill (the
+    old pill was dismissed, or a stray hide) is brought back by the buttons,
+    never the "Tests already running" dead end."""
+    shown = "() => document.getElementById('git-sync-overlay').classList.contains('show')"
+    title = "() => document.getElementById('git-sync-title').textContent"
+    _hold_the_run(page)
+    running_title = page.evaluate(title)
+    page.evaluate("() => document.getElementById('git-sync-overlay').classList.remove('show')")
+    page.evaluate(f"() => {opener}()")
+    _until(page, shown)
+    assert page.evaluate(title) == running_title
+    assert "already running" not in page.evaluate(title)
+    assert [b.strip() for b in page.locator("#git-sync-actions button").all_text_contents()][-1] in (
+        "Minimize", "Keep working, notify when done")
+
+
+def test_a_closed_dialog_is_not_brought_back_by_the_buttons(page):
+    """After a run is closed (stopped and dismissed), Publish starts fresh."""
+    _hold_the_run(page)
+    _click(page, "Stop")
+    _until(page, "() => document.getElementById('git-sync-title').textContent === 'Stopped'")
+    _click(page, "Close")
+    page.evaluate("() => openGitPublish()")
+    page.wait_for_selector("#git-publish-summary")
 
 
 def test_a_pull_that_installed_dependencies_says_so(page):
@@ -534,5 +597,142 @@ def test_an_old_finished_or_stale_run_is_not_brought_back(browser):
         pg.clock.run_for(500)
         assert not pg.evaluate("() => document.getElementById('git-sync-mini').classList.contains('show')")
         assert pg.evaluate("() => localStorage.getItem('vnGitSyncJob')") is None
+    finally:
+        pg.close()
+
+
+
+SHOWN = "() => document.getElementById('git-sync-overlay').classList.contains('show')"
+TITLE = "() => document.getElementById('git-sync-title').textContent"
+
+
+def _route(page, js):
+    """Answer some requests in the test: ``js`` is a function body given url and
+    opts that returns a Response-like object, or undefined to fall through."""
+    page.evaluate("""(body) => {
+      const inner = window.fetch;
+      const route = new Function('url', 'opts', body);
+      window.fetch = (url, opts) => { const r = route(url, opts); return r !== undefined ? r : inner(url, opts); };
+    }""", js)
+
+
+def _reply(status, body):
+    return ("return Promise.resolve({ok: %s, status: %d, json: () => Promise.resolve(%s)});"
+            % ("true" if status < 400 else "false", status, json.dumps(body)))
+
+
+def test_a_dropped_connection_mid_upload_follows_the_run_instead_of_failing(page):
+    """The upload's connection drops after the server named its run: the
+    dialog follows that run to its real result, never "Something went wrong"
+    (which invited a second upload while the first went on)."""
+    page.evaluate("""() => {
+      const enc = new TextEncoder();
+      window.__stream = new ReadableStream({start(c) {
+        c.enqueue(enc.encode(JSON.stringify({type: 'steps', job: 'j1', steps: [{key: 'push', label: 'Uploading'}]}) + '\\n'));
+        setTimeout(() => c.error(new TypeError('network error')), 2000);   // after the steps line is read
+      }});
+    }""")
+    _route(page, "if (String(url).startsWith('/api/git-sync-job')) { " + _reply(200, {
+        "job": "j1", "action": "both", "steps": [{"key": "push", "label": "Uploading"}], "events": [], "count": 0,
+        "done": True, "result": {"ok": True, "messages": ["Published from the followed run."]}}) + " }")
+    page.evaluate("() => openGitPublish()")
+    page.wait_for_selector("#git-publish-summary")
+    _gate(page, "skip")
+    _click(page, "Publish")
+    _until(page, "() => /Published from the followed run/.test(document.getElementById('git-sync-body').textContent)")
+    assert "went wrong" not in page.evaluate(TITLE)
+    assert len(page.evaluate("() => window.__posts")) == 1, "only one upload was started"
+
+
+def test_a_sync_already_running_elsewhere_is_followed_not_started_twice(page):
+    """Another tab is uploading: the server says so (409) and this tab follows
+    that run to its result instead of starting a second commit and push."""
+    _route(page, "if (url === '/api/git-sync-stream') { " + _reply(409, {"ok": False, "busy": True, "job": "other"}) + " }"
+           " if (String(url).startsWith('/api/git-sync-job')) { " + _reply(200, {
+               "job": "other", "action": "both", "steps": [], "events": [], "count": 0,
+               "done": True, "result": {"ok": True, "messages": ["Published by the other tab."]}}) + " }")
+    page.evaluate("() => openGitPublish()")
+    page.wait_for_selector("#git-publish-summary")
+    _gate(page, "skip")
+    _click(page, "Publish")
+    _until(page, "() => /Published by the other tab/.test(document.getElementById('git-sync-body').textContent)")
+
+
+def test_escape_sends_a_running_publish_to_the_pill_and_never_reaches_the_page(page):
+    page.evaluate("() => { window.__keys = 0; document.addEventListener('keydown', () => window.__keys++); }")
+    _hold_the_run(page)
+    page.keyboard.press("Escape")
+    assert not page.evaluate(SHOWN)
+    assert page.evaluate("() => document.getElementById('git-sync-mini').classList.contains('show')")
+    assert page.evaluate("() => window.__keys") == 0, "Escape went through to the page under the dialog"
+    page.evaluate("() => openGitPublish()")
+    _until(page, SHOWN)
+
+
+def test_escape_on_a_failure_closes_it_like_its_close_mark_and_a_stray_click_does_not(page):
+    page.evaluate("() => showGitSyncModal('Not published', '<p>x</p>', [{label: 'Close', onclick: closeGitSyncModal}], {tone: 'bad'})")
+    assert page.evaluate("() => document.getElementById('git-sync-overlay').dataset.sticky") == "1"
+    page.keyboard.press("Escape")
+    assert not page.evaluate(SHOWN)
+
+
+def test_closing_the_ai_fix_result_tells_the_server_so_a_reload_does_not_reopen_it(page):
+    """The AI fixed the tests and asks to release; closing that with the corner
+    mark counts as an answer, or every reload would bring it back."""
+    page.evaluate("() => { window.__dismissed = 0; }")
+    _route(page, "if (url === '/api/release-fix/dismiss') { window.__dismissed++; " + _reply(200, {"ok": True}) + " }")
+    page.evaluate("""() => { _rfJob = {id: 'r1', stage: 'ready', fresh: true, failed: ['FAILED t::a'], fixes: [],
+      verify: {passed: 5}, context: {actionType: 'publish', actionLabel: 'Publish App Update', btnId: 'btn-git-publish'}};
+      _rfShownStage = ''; _rfDraw(); }""")
+    assert page.evaluate(TITLE).startswith("Fixed")
+    page.click("#git-sync-close-btn")
+    _until(page, "() => window.__dismissed === 1")
+    assert not page.evaluate(SHOWN)
+
+
+def test_an_ai_fix_stopped_in_another_tab_leaves_this_tab_too(page):
+    page.evaluate("""() => { _rfJob = {id: 'r2', stage: 'fixing', failed: ['FAILED t::a'], started_at: Date.now() / 1000,
+      context: {actionType: 'publish', actionLabel: 'Publish App Update', btnId: 'btn-git-publish'}};
+      _rfShownStage = ''; _rfDraw(); }""")
+    assert page.evaluate(SHOWN) and page.evaluate(TITLE) == "AI fixing tests"
+    page.evaluate("() => _rfDraw(Object.assign({}, _rfJob, {stage: 'cancelled'}))")
+    assert not page.evaluate(SHOWN)
+    page.evaluate("() => openGitPublish()")
+    page.wait_for_selector("#git-publish-summary")   # not the dead fix screen
+
+
+def test_diagnostics_tests_can_be_stopped_and_a_stop_is_not_reported_as_failed(browser):
+    """System > Diagnostics > Run Tests: the running screen has Stop, and the
+    stopped run does not come back as "Tests failed"; a minimized publish is
+    brought back instead of being drawn over."""
+    runner = (ROOT / "src" / "web" / "static" / "js" / "test-runner.js").read_text(encoding="utf-8")
+    html = _page_html().replace("<script>\n  // Push path pieces", "<script>" + runner + "</script>\n<script>\n  // Push path pieces", 1)
+    pg = browser.new_page(viewport={"width": 1100, "height": 700})
+    try:
+        pg.set_content(html)
+        pg.evaluate("""() => { window.__cancels = 0;
+          _streamTestRun = (mode, h) => { window.__run = h; window.__mode = mode; };
+          const inner = window.fetch;
+          window.fetch = (url, opts) => {
+            if (url === '/api/cancel-tests') { window.__cancels++;
+              setTimeout(() => window.__run.onDone({mode: window.__mode, ok: false, cancelled: true, passed: 3, failed: 0, errors: 0}, []), 0);
+              return Promise.resolve({ok: true, json: () => Promise.resolve({ok: true})}); }
+            return inner(url, opts); }; }""")
+        pg.evaluate("() => runTests('fast')")
+        assert pg.evaluate(SHOWN)
+        pg.locator("#git-sync-actions button", has_text="Stop").first.click()
+        pg.wait_for_function("() => window.__cancels === 1")
+        pg.wait_for_timeout(200)
+        assert not pg.evaluate(SHOWN), "the stopped run came back as a result screen"
+        # A publish minimized in the pill: Run Tests brings it back, never draws over it.
+        pg.evaluate("() => { window.__run = null; }")
+        pg.evaluate("() => openGitPublish()")
+        pg.wait_for_selector("#git-publish-summary")
+        pg.locator("#git-sync-actions button", has_text="Publish").first.click()
+        pg.wait_for_function("() => !!window.__run")
+        title = pg.evaluate(TITLE)
+        pg.evaluate("() => minimizeGitSyncModal()")
+        pg.evaluate("() => runTests('full')")
+        assert pg.evaluate(SHOWN) and pg.evaluate(TITLE) == title
     finally:
         pg.close()

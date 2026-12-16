@@ -201,6 +201,8 @@
    'js/thread-scroll.js', 'js/thread-scroll-classic.js',
    // The publish dialog.
    'js/git-sync.js',
+   // The approval notice (its listeners would run twice in one page).
+   'js/approval-toast.js',
    // Settings.
    'js/modals.js',
    // Voice input.

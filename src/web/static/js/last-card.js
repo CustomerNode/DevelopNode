@@ -4414,7 +4414,7 @@
     const o = xm.parentElement.classList.toggle('open');
     xm.setAttribute('aria-expanded', String(o));
   });
-  const _api = { tabUse: _tabUse, render, renderIn, recRow: _recRow, recKey: _recKey, syncRecords: _syncRecords, _answersForTest: _answers, shapeCard: _shapeCard, openReview: _openReview, closeReview: _closeReview, reviewSrc: _reviewSrc,
+  const _api = { tabUse: _tabUse, render, renderIn, recRow: _recRow, recKey: _recKey, syncRecords: _syncRecords, _answersForTest: _answers, shapeCard: _shapeCard, openReview: _openReview, closeReview: _closeReview, reviewSrc: _reviewSrc, openViewer: _openViewer,
     openDecide: _openDecide, closeDecide: _closeDecide, syncDone: _syncDone, syncAnswered: _syncAnswered, markAnswered: _markAnswered, themedSrc: _themedSrc, screenOption: _screenOption, explainHTML: _explainHTML, tplStage: _tplStage, switchInPlace: _switchInPlace, deliverableBody: dvBodyHtml,
     flagReasons: FLAG_REASONS, openFlag: _openFlag, closeFlag: _closeFlag, redoKinds: _redoKinds, redoMessage: (card, key, note) => _redoMessage(card || {}, _redoKinds().find(x => x.k === key), note || ''), redoWantedName: _redoWantedName, redoTag: _redoTag, flagRedoMessage: (card, reasons, note) => _flagRedoMessage(card || {}, reasons || [], note || '') };
   window.VNLastCard = _api;

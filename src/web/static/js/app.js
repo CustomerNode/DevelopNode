@@ -2899,6 +2899,9 @@ document.addEventListener('keydown', (e) => {
   if (e.target.matches('input, textarea, select, [contenteditable]')) return;
   // Don't intercept if a modal is open
   if (document.getElementById('pm-overlay').classList.contains('show')) return;
+  // Nor under the Update / Publish / Sync dialog: its own Escape is in git-sync.js.
+  const gsOv = document.getElementById('git-sync-overlay');
+  if (gsOv && gsOv.classList.contains('show') && !gsOv.classList.contains('gs-docked')) return;
 
   if (e.key === 'n' && !e.ctrlKey && !e.metaKey) {
     e.preventDefault();
@@ -4446,7 +4449,7 @@ function openDiagnostics() {
   rows();
   // A run still going (minimized earlier) comes back into the card.
   const ov = document.getElementById('git-sync-overlay');
-  if (typeof _gitSyncMinimized !== 'undefined' && _gitSyncMinimized && typeof _testRunning !== 'undefined' && _testRunning
+  if (typeof _gitSyncMinimized !== 'undefined' && _gitSyncMinimized
       && typeof restoreGitSyncModal === 'function') {
     restoreGitSyncModal();
     if (ov && ov.classList.contains('show')) _devDockRun(card, rows);

@@ -68,3 +68,11 @@ body.vn-embed-host-theme #btn-theme {
 /* The slide-out side tab parks just past the right edge; inside a host's card its shadow pokes out of
    the card's edge, and the panel it opens belongs to the full app, not an embed. */
 body.vn-embed .vn-doom-tab { display: none !important; }
+
+/* ?bare=1: an open session's top bar has its own frosted fill; on the host's card it showed as a square
+   block in the card's rounded top corners. Nothing scrolls under it, so it takes the host's surface too. */
+html.vn-embed-bare body #main-toolbar {
+  background: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}

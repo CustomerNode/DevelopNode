@@ -2223,23 +2223,6 @@ function sessionContextMenu(e, sessionId) {
   }
 
   const isActive = sessionId === activeId;
-  const isRunning = runningIds.has(sessionId);
-  const isOpenInGui = guiOpenSessions.has(sessionId);
-  // "Appears active" drives the Stop item.  getSessionStatus() is the single
-  // source of truth for the row icon — it returns working/idle/question for
-  // live sessions AND for sessions restored from before a restart, and only
-  // 'sleeping' for genuinely dormant, never-active sessions.  Gating Stop on
-  // it (rather than runningIds/guiOpenSessions alone) keeps the menu and the
-  // icon consistent: a session that shows an idle/working icon always offers
-  // Stop.  Without this, restored sessions displayed as idle but had no Stop
-  // item, which read as "the Stop button vanished".  closeSession() is safe
-  // for a dormant session — it always messages the daemon, which no-ops for a
-  // session it doesn't hold.  (It used to skip the daemon unless runningIds
-  // had the session, which made Stop a no-op for every session this condition
-  // newly exposed it for — see closeSession() in live-panel.js.)
-  const appearsActive = (typeof getSessionStatus === 'function')
-    ? getSessionStatus(sessionId) !== 'sleeping'
-    : (isRunning || isOpenInGui);
 
   // Build items as data — rendered as EITHER a floating popup (desktop)
   // OR a bottom sheet (mobile).
@@ -2288,9 +2271,9 @@ function sessionContextMenu(e, sessionId) {
   if (isActive) more.push({ label: 'Compact Context', icon: _ICONS.compact, action: 'compact' });
   items.push({ label: 'More', icon: _ICONS.cont, sub: more });
   items.push({ divider: true });
-  if (appearsActive) {
-    items.push({ label: 'Stop Session',             icon: _ICONS.stop,     action: 'stop',   danger: true });
-  }
+  // No Stop Session here: the Status list (Needs you / Standby / Done) is how a
+  // session is set aside from this menu, and two ways to "end" it beside each
+  // other read as the same thing.
   items.push({ label: 'Delete',                     icon: _ICONS.trash,    action: 'delete', danger: true });
 
   // ----- Mobile: iOS-style bottom sheet -----

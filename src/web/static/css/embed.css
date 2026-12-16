@@ -64,3 +64,7 @@ body.vn-embed-host-theme #btn-theme {
   color: var(--text-secondary); cursor: pointer;
 }
 .vn-embed-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+/* The slide-out side tab parks just past the right edge; inside a host's card its shadow pokes out of
+   the card's edge, and the panel it opens belongs to the full app, not an embed. */
+body.vn-embed .vn-doom-tab { display: none !important; }

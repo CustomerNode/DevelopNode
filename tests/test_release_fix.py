@@ -142,6 +142,6 @@ def test_the_commit_line_says_the_tests_passed_after_an_automatic_fix():
 
 def test_the_dialog_starts_the_fix_instead_of_the_manual_screen():
     from pathlib import Path
-    js = (Path(__file__).resolve().parents[1] / "src/web/static/js/git-sync.js").read_text()
+    js = (Path(__file__).resolve().parents[1] / "src/web/static/js/git-sync.js").read_text(encoding="utf-8")
     assert "_rfStart(report, d, {mode, actionType, actionLabel, btnId" in js
     assert "fetch('/api/release-fix/start'" in js and "_rfResume" in js

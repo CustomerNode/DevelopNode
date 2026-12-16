@@ -797,7 +797,8 @@ def _block_production_paths(request, monkeypatch):
 
     def _guarded_mkdir(self, *args, **kwargs):
         try:
-            target = Path(str(self)).resolve(strict=False)
+            # The extended form (shared.paths.long_path) names the same folder.
+            target = Path(str(self).removeprefix("\\\\?\\")).resolve(strict=False)
             inside = target != _REAL_CLAUDE_PROJECTS and \
                 target.is_relative_to(_REAL_CLAUDE_PROJECTS)
         except (OSError, ValueError):

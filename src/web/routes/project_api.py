@@ -12,6 +12,8 @@ from flask import Blueprint, current_app, jsonify, request
 
 from ..mobile_auth import local_only  # renames files on this computer
 
+from shared.paths import long_path
+
 from ..platform_utils import native_folder_picker, default_project_roots
 
 from ..config import (
@@ -116,12 +118,12 @@ def _mark_added(encoded):
     import json as _json
     import time as _time
     target = _CLAUDE_PROJECTS / encoded
-    target.mkdir(parents=True, exist_ok=True)
-    (target / ADDED_MARK).write_text(_json.dumps({"added": _time.time()}), encoding="utf-8")
+    long_path(target).mkdir(parents=True, exist_ok=True)
+    long_path(target / ADDED_MARK).write_text(_json.dumps({"added": _time.time()}), encoding="utf-8")
 
 
 def _person_added(d, names):
-    if d.name in names or (d / ADDED_MARK).is_file():
+    if d.name in names or long_path(d / ADDED_MARK).is_file():
         return True
     from ..project_tree import load_links
     try:

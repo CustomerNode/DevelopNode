@@ -6,6 +6,7 @@ holds its own copy of ``_CLAUDE_PROJECTS``; if the sandbox does not patch it,
 """
 
 import importlib
+import os
 from pathlib import Path
 
 import pytest
@@ -71,3 +72,29 @@ def test_created_sub_project_keeps_the_typed_name(tmp_path, monkeypatch):
     resp = client.post("/api/sub-project", json={"parent": "parent-probe", "name": "Child Probe"})
     assert resp.status_code == 200, resp.get_json()
     assert _load_project_names().get(resp.get_json()["encoded"]) == "Child Probe"
+
+
+def test_a_project_with_a_very_long_path_is_added(tmp_path):
+    # The encoded folder name holds the whole project path, so its path under
+    # ~/.claude/projects passes the length Windows accepts by default.
+    from web import create_app
+    from web.routes import project_api
+
+    folder = tmp_path / ("d" * max(1, 200 - len(str(tmp_path)) - 1))
+    folder.mkdir()
+    resp = create_app(testing=True).test_client().post(
+        "/api/add-project", json={"mode": "path", "path": str(folder)})
+    assert resp.status_code == 200, resp.get_json()
+    added = project_api._CLAUDE_PROJECTS / resp.get_json()["encoded"]
+    assert project_api._person_added(added, {})
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the extended path form is Windows only")
+def test_the_guard_sees_the_real_projects_dir_in_its_extended_form():
+    from shared.paths import long_path
+
+    probe = conftest._REAL_CLAUDE_PROJECTS / ("C--vibenode-sandbox-probe-" + "x" * 225)
+    assert str(long_path(probe)) != str(probe)
+    with pytest.raises(RuntimeError, match="REAL Claude projects directory"):
+        long_path(probe).mkdir(parents=True, exist_ok=True)
+    assert not long_path(probe).exists()

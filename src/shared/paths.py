@@ -5,6 +5,7 @@ import: the test suite points ``Path.home()`` at a sandbox per test, and a
 module constant baked at import would escape it.
 """
 
+import os
 import re
 from pathlib import Path
 
@@ -54,6 +55,27 @@ def encode_cwd(cwd: str) -> str:
     its old JSONLs never got pruned.  Do NOT remove the ``.replace('.', '-')``.
     """
     return _NON_ALNUM.sub("-", cwd)
+
+
+# Windows refuses a folder path of 248 characters or more and a file path of
+# 260 or more unless it is in the extended form or the machine opted in.
+_WINDOWS_PATH_LIMIT = 248
+
+
+def long_path(path: Path) -> Path:
+    r"""``path`` in a form Windows opens at any length (``\\?\C:\...``).
+
+    A project's folder under ``~/.claude/projects`` holds the project's whole
+    path in its own name, so a deep project passes the limit.  A short path,
+    and any path on another system, comes back unchanged.
+    """
+    text = str(path)
+    if os.name != "nt" or len(text) < _WINDOWS_PATH_LIMIT or text.startswith("\\\\?\\"):
+        return path
+    text = os.path.abspath(text)
+    if text.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + text[2:])
+    return Path("\\\\?\\" + text)
 
 
 def resolve_sessions_dir(project: str, active_project: str,

@@ -1695,7 +1695,10 @@ async function _confirmPicker() {
   handle.addEventListener('pointermove', e => {
     if (!dragging) return;
     const raw = startW + e.clientX - startX;
-    if (Math.abs(e.clientX - startX) > 3) moved = true;
+    // A finger wobbles a few pixels on a tap; read that as a drag and a tap on
+    // the hidden panel's arrow never reopened it.  Fingers get 12px of slack.
+    if (Math.abs(e.clientX - startX) > (e.pointerType === 'mouse' ? 3 : 12)) moved = true;
+    if (!moved) return;
     if (!isCollapsed() && raw < HIDE_BELOW) {
       const keep = startCollapsed ? parseInt(localStorage.getItem(WIDTH_KEY), 10) : startW;
       if (keep >= MIN_W && keep <= MAX_W) setWidth(keep);

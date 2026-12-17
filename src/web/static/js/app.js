@@ -1511,6 +1511,11 @@ async function selectProjectFromOverlay(encoded) {
     return;
   }
   closeProjectOverlay();
+  // Picking a project is asking to see its sessions: a session list that was
+  // dragged shut on a computer-size screen opens again, or the pick looked
+  // like it did nothing.  (The phone layout's drawer opens and closes itself.)
+  const _sb = document.querySelector('.sidebar');
+  if (_sb && _sb.classList.contains('collapsed') && _sidebarDesktop()) toggleSidebar();
   // The project being left: its tile slides out as the new one slides in.
   const _fromP = _allProjects.find(x => x.encoded === localStorage.getItem('activeProject'));
   const fromName = (window.VNAllProjects && VNAllProjects.on()) ? 'All projects' : (_fromP ? _projectShortName(_fromP) : '');
@@ -3575,10 +3580,12 @@ function clearSessionFilters() {
 }
 
 // ── Filter auto-focus ──
-// While a filter is on, the list follows the sessions that come and go:
-//   - the list was empty and a session comes in → open it;
-//   - the open session leaves the list → open the top one in the sort, or
-//     close it when nothing else matches (never show a hidden session).
+// While a filter is on and NO session is open, the list follows the sessions
+// that come in: the list was empty and a session comes in → open it.
+// An open session is never taken away from you: when another session gets an
+// answer, or the open one leaves the filtered list (you replied, so it is no
+// longer "Needs you"), it stays open.  Being pulled out of the session you are
+// working in because another one answered is never acceptable.
 // Only a live change does this: turning a filter on/off, switching project or
 // the first draw never moves you.  Nor does it while you are typing.
 let _afPrev = null;
@@ -3590,21 +3597,13 @@ function _filterAutoFocus(sorted) {
   const prev = _afPrev;
   _afPrev = {key, ids: new Set(ids)};
   if (!chips.size || !prev || prev.key !== key) return;
+  if (activeId) return;  // a session is open: never switch away from it or close it
   const cameIn = prev.ids.size === 0 && ids.length > 0;
-  const wentOut = activeId && prev.ids.has(activeId) && !ids.includes(activeId);
-  if (!cameIn && !wentOut) return;
+  if (!cameIn) return;
   const ae = document.activeElement;
   if (ae && (ae.isContentEditable || ((ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT') && ae.value))) return;
-  if (!ids.length) {
-    // The open session left and nothing else matches: close it, so the
-    // panel never shows a session the filter hides.  Its row is kept.
-    const left = activeId;
-    setTimeout(() => { if (activeId === left && typeof deselectSession === 'function') deselectSession(); }, 0);
-    return;
-  }
   const target = ids[0];
-  if (target === activeId) return;
-  setTimeout(() => { if (target !== activeId && typeof openInGUI === 'function') openInGUI(target); }, 0);
+  setTimeout(() => { if (!activeId && typeof openInGUI === 'function') openInGUI(target); }, 0);
 }
 
 /** True when a status change can move a session in or out of the filtered list. */

@@ -269,7 +269,8 @@ def test_name_untitled_button_hidden(browser, status, body):
 @pytest.mark.slow
 def test_filter_follows_sessions_in_and_out(browser):
     """With a filter on and nothing showing, a session that comes in is opened;
-    when the open session leaves the filtered list, the top one is opened."""
+    once one is open it is never taken away: others coming in, or the open one
+    leaving the filtered list, never switch to another session."""
     app = FakeApp(browser, _sessions(), clock=True)
     try:
         sessions = app.sessions
@@ -292,27 +293,26 @@ def test_filter_follows_sessions_in_and_out(browser):
         app.advance(50)
         assert app.eval("() => activeId") == sessions[5]["id"]
 
-        # The open one goes out: the top of the sort is opened.
+        # The open one goes out: it stays open, no other session replaces it.
         app.push("session_state", {"session_id": sessions[5]["id"], "state": "stopped", "cwd": CWD})
         app.page.wait_for_function(f"({CARDS})() === 2", timeout=3000)
         app.advance(50)
-        top = app.eval("() => document.querySelector('#workforce-grid .wf-card[data-sid]').getAttribute('data-sid')")
-        app.page.wait_for_function(f"activeId === {json.dumps(top)}", timeout=3000)
-        assert top in (sessions[2]["id"], sessions[9]["id"])
+        app.page.wait_for_timeout(50)
+        assert app.eval("() => activeId") == sessions[5]["id"]
 
         # Turning a filter off/on never moves you.
         _click(app, _opt("working"))
         _click(app, _opt("needs"))
         app.advance(50)
-        assert app.eval("() => activeId") == top
+        assert app.eval("() => activeId") == sessions[5]["id"]
     finally:
         app.close()
 
 
 @pytest.mark.slow
-def test_open_session_closes_when_it_leaves_an_empty_filter(browser):
+def test_open_session_stays_open_when_it_leaves_an_empty_filter(browser):
     """With a filter on, the open session leaving the list when nothing else
-    matches closes it: the panel never shows a session the filter hides."""
+    matches stays open: the session you are in is never closed under you."""
     app = FakeApp(browser, _sessions(), clock=True)
     try:
         sessions = app.sessions
@@ -323,12 +323,12 @@ def test_open_session_closes_when_it_leaves_an_empty_filter(browser):
         app.advance(50)
         app.page.wait_for_function(f"activeId === {json.dumps(sessions[5]['id'])}", timeout=3000)
 
-        # It stops: nothing is left in the filter, so it is closed.
+        # It stops: nothing is left in the filter, and it stays open.
         app.push("session_state", {"session_id": sessions[5]["id"], "state": "stopped", "cwd": CWD})
         app.page.wait_for_function(f"({CARDS})() === 0", timeout=3000)
         app.advance(50)
-        app.page.wait_for_function("activeId === null", timeout=3000)
-        assert app.eval("() => new URLSearchParams(location.search).get('chat')") is None
+        app.page.wait_for_timeout(50)
+        assert app.eval("() => activeId") == sessions[5]["id"]
         assert not app.errors, app.errors
     finally:
         app.close()

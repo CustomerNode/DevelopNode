@@ -3090,9 +3090,12 @@
     const frame = el.querySelector('iframe'), body = el.querySelector('.body'), go = el.querySelector('.go'), cap = el.querySelector('.top .lab'), pill = el.querySelector('.pill');
     const top = el.querySelector('.top'), keyEl = top.querySelector('.key'), ctl = top.querySelector('.ctl');
     const sizeTop = () => el.style.setProperty('--dz-top', top.offsetHeight + 'px');
-    // Screens open on Web whatever device the card named; Phone and Both are
-    // a tap away.
-    let ready = false, typed = '', dev = 'web', shot = 0;
+    // Screens open on the size the card's screens name: every screen a phone
+    // screen opens on Phone (a phone design framed at desktop width shows the
+    // desktop page), every one "both" on Both; mixed or none, Web. The switch
+    // stays a tap away.
+    const _devs = [...new Set(rs.flatMap(r => (r && r.screens) || []).map(s => s.device))];
+    let ready = false, typed = '', dev = _devs.length === 1 && (_devs[0] === 'phone' || _devs[0] === 'both') ? _devs[0] : 'web', shot = 0;
     const head = d.why ? '<p class="why">' + inl(d.why) + '</p>' : '';   // the question itself is in the top bar
     const usesFrame = r => !!frame && !r.other && !_hasTpl(r);
     const placePill = instant => {

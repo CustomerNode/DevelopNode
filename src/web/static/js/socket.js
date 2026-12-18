@@ -2224,6 +2224,11 @@ socket.on('session_log', (data) => {
     // and historical entries should NOT re-populate the agent bar.
     delete window._subAgents[data.session_id];
 
+    // The summary this tab already showed, if the thread ended on one: a
+    // redraw that brings a NEW summary (a tab back from the background after
+    // the turn ended) shows it from its title, whatever the reader was doing.
+    const _shownCards = logEl.querySelectorAll('.lm[data-card]');
+    const _shownCard = _shownCards.length ? _shownCards[_shownCards.length - 1].getAttribute('data-card') : null;
     logEl.innerHTML = '';
     _optimisticMsgId = 0;
     if (typeof _clearOutputShelf === 'function') _clearOutputShelf();
@@ -2277,7 +2282,9 @@ socket.on('session_log', (data) => {
     if (window.ThreadScroll) ThreadScroll.positioned();
     // A thread ending on a summary card keeps its title at the top while the
     // card finishes growing (thread-scroll.js).
-    if (liveAutoScroll && window.ThreadScroll && typeof ThreadScroll.showFinalCard === 'function') ThreadScroll.showFinalCard();
+    const _cards = logEl.querySelectorAll('.lm[data-card]');
+    const _newCard = _cards.length && _cards[_cards.length - 1].getAttribute('data-card') !== _shownCard;
+    if ((liveAutoScroll || _newCard) && window.ThreadScroll && typeof ThreadScroll.showFinalCard === 'function') ThreadScroll.showFinalCard();
 
     // Performance: measure session switch time (from get_session_log emit to render complete)
     if (performance.getEntriesByName('switch-' + data.session_id).length) {

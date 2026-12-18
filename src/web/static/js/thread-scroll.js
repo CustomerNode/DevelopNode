@@ -139,7 +139,7 @@
   // A childList mutation adding more than this many nodes is a full re-render
   // (innerHTML replace), not new chat activity — don't count it toward the pill.
   var RERENDER_NODE_THRESHOLD = 5;
-  // How long a landed card is kept at the end of the thread while it grows.
+  // Fallback settle pass for a browser with no ResizeObserver (the pin below).
   var CARD_SETTLE_MS = 1500;
 
   // ── Per-attachment state ────────────────────────────────────────────────
@@ -446,6 +446,19 @@
     // the thread itself, not news. positioned() flags it.
     if (_skipNextBatch) { _skipNextBatch = false; return; }
 
+    // A pinned card (below) watches every row of the thread: rows inserted
+    // after it was pinned (a steps line, a strip) are watched as well, and
+    // their arrival is itself a change of height.
+    if (_pin && _pin.ro) {
+      for (var a = 0; a < records.length; a++) {
+        var added = records[a].addedNodes;
+        for (var b = 0; b < added.length; b++) {
+          var x = added[b];
+          if (x.nodeType === 1 && x !== _sentinel && x !== _pillWrap) { try { _pin.ro.observe(x); } catch (e) { /* ignore */ } }
+        }
+      }
+    }
+
     var msgs = 0, other = 0;
     for (var i = 0; i < records.length; i++) {
       // Only APPENDS are news. A prepend ("Load older") inserts before an
@@ -461,11 +474,19 @@
         else other++;
       }
     }
-    // A big batch is a full re-render, not new chat activity.
-    if (msgs > RERENDER_NODE_THRESHOLD) return;
     if (!msgs && !other) return;
+    // A summary card that arrived as the thread's newest message is shown from
+    // its title, also inside a big batch: a tab coming back from the
+    // background gets the end of a turn (its last steps, the card, the turn
+    // going idle) in one go. A full render of the thread never gets here
+    // (positioned() above), so a big batch that ends on a new card is that.
     var card = msgs ? _cardJustLanded(records) : null;
     if (card) { _showCardTop(card); return; }
+    // Something newer than the pinned card arrived: its title no longer owns
+    // the top of the screen.
+    if (msgs && _pin) _unpin('newer-message');
+    // Any other big batch is a re-render, not new chat activity.
+    if (msgs > RERENDER_NODE_THRESHOLD) return;
     _noteArrival(msgs);
   }
 
@@ -477,13 +498,16 @@
   // scrolled away: with Auto scroll off the thread never follows the work, so
   // the reader is usually screens behind when the card lands. The only wait
   // is a finger on the glass: the jump happens the moment the swipe ends.
+  // The card counts only when it is the thread's newest message: in a batch,
+  // an older card followed by later messages is not what just landed.
   function _cardJustLanded(records) {
+    var boxes = _logEl.querySelectorAll('.msg');
+    var last = boxes.length ? boxes[boxes.length - 1] : null;
+    if (!last || !last.querySelector || !last.querySelector('.lm')) return null;
     for (var i = 0; i < records.length; i++) {
       var nodes = records[i].addedNodes;
       for (var j = 0; j < nodes.length; j++) {
-        var n = nodes[j];
-        if (n.nodeType === 1 && n.classList && n.classList.contains('msg') &&
-            n.querySelector && n.querySelector('.lm')) return n;
+        if (nodes[j] === last) return last;
       }
     }
     return null;
@@ -512,14 +536,65 @@
     _showCardTop(el);
   }
 
+  // ── The title stays at the top until the reader moves the thread ────────
+  // Placing the view once is not enough. What sits ABOVE the card keeps
+  // changing height after the thread is drawn (steps fold into one line, long
+  // replies collapse, pictures load), and a browser without scroll anchoring
+  // (Safari, so every iPhone) keeps the same scrollTop through that: the view
+  // slides down the card, to its last line when enough went away. So the card
+  // is PINNED: every change of height in the thread puts its title back at
+  // the top. The pin ends when the reader touches or scrolls the thread, when
+  // a newer message arrives, when something else moves the view, or when the
+  // thread is redrawn or closed.
+  var _pin = null;   // { el, ro, top, height, log, onScroll, go, retry } while a card is pinned
+  var _pinEnded = '';   // why the last pin ended (for the recorder below)
+
+  function _unpin(why) {
+    if (!_pin) return;
+    if (_pin.ro) { try { _pin.ro.disconnect(); } catch (e) { /* ignore */ } }
+    if (_pin.onScroll && _pin.log) { try { _pin.log.removeEventListener('scroll', _pin.onScroll); } catch (e) { /* ignore */ } }
+    if (_pin.retry) { clearTimeout(_pin.retry); _pin.retry = null; }
+    _pin = null;
+    _pinEnded = why || '';
+  }
+
+  function _lastMsg() {
+    if (!_logEl || !_logEl.querySelectorAll) return null;
+    var boxes = _logEl.querySelectorAll('.msg');
+    return boxes.length ? boxes[boxes.length - 1] : null;
+  }
+
   function _settleCardTop(el) {
-    var landed = Date.now();
+    _unpin('new-pin');
+    var pin = { el: el, ro: null, top: null, height: null, log: _logEl, onScroll: null, go: null, retry: null };
+    _pin = pin;
+    _pinEnded = '';
+    var moved = function () { return pin.top != null && Math.abs(_logEl.scrollTop - pin.top) > 2; };
     var go = function () {
-      // A scroll by the reader after the card landed wins over the settle passes.
-      if (!_logEl || !el.isConnected || _driving || _lastDriveAt > landed || !_finalIsCard()) return;
+      if (_pin !== pin) return;
+      // Redrawn, closed, or a newer message below it: the pin is over.
+      if (!_logEl || !el.isConnected) { _unpin('redrawn'); return; }
+      if (_lastMsg() !== el) { _unpin('newer-message'); return; }
+      // A finger, wheel or key is at work: wait for it. The view moving
+      // under it with the thread's height unchanged is the reader scrolling,
+      // and the thread is theirs. A touch that moves nothing (a tap on the
+      // card, the tap that opened the session arriving late) is not a
+      // scroll, and neither is the thread getting shorter under a resting
+      // finger: the title goes back to the top once the touch is over.
+      if (_driving) {
+        if (moved()) {
+          if (_logEl.scrollHeight === pin.height) { _unpin('reader-scrolled'); return; }
+          pin.top = _logEl.scrollTop;
+          pin.height = _logEl.scrollHeight;
+        }
+        if (!pin.retry) pin.retry = setTimeout(function () { pin.retry = null; go(); }, DRIVE_DECAY_MS + 60);
+        return;
+      }
       var t = _finalBoxScrollTop();
       if (t == null) return;
-      _logEl.scrollTop = t;
+      if (Math.abs(_logEl.scrollTop - t) > 1) _logEl.scrollTop = t;
+      pin.top = _logEl.scrollTop;
+      pin.height = _logEl.scrollHeight;
       _markSelf();
       // No longer at the bottom: holdBottom() (composer redraw on the turn's
       // end) must not pull the view back down to the card's last line.
@@ -527,22 +602,62 @@
       _clearNew();
       _renderPill();
     };
+    // A scroll the pin did not make. The thread getting shorter pulls the
+    // view up by itself (the browser clamps it): that comes with a change of
+    // the thread's height and is the pin's to correct. A move with the height
+    // unchanged was made on purpose, by the reader (a swipe, and the glide
+    // after it) or by something else (find in thread, a jump to an earlier
+    // message), and wins.
+    pin.onScroll = function () {
+      if (_pin !== pin || !_logEl || !moved()) return;
+      if (_logEl.scrollHeight === pin.height) _unpin(_driving ? 'reader-scrolled' : 'moved-elsewhere');
+      else go();
+    };
+    try { _logEl.addEventListener('scroll', pin.onScroll, { passive: true }); } catch (e) { /* ignore */ }
+    pin.go = go;
     go();
-    // The card, or what sits above it, can still change height after it is
-    // drawn (fonts, pictures, a collapsing reply above): settle again, and
-    // follow every change of its height for a short while, so its title stays
-    // at the top.
     try { requestAnimationFrame(go); } catch (e) { /* no rAF */ }
     setTimeout(go, 250);
     if (typeof ResizeObserver === 'function') {
       try {
-        var ro = new ResizeObserver(go);
-        ro.observe(el);
-        setTimeout(function () { ro.disconnect(); }, CARD_SETTLE_MS);
+        // Every row of the thread: a row above the card that shrinks, grows
+        // or is hidden moves the card just as the card's own growth does.
+        pin.ro = new ResizeObserver(go);
+        var kids = _logEl.children;
+        for (var i = 0; i < kids.length; i++) {
+          if (kids[i] !== _sentinel && kids[i] !== _pillWrap) pin.ro.observe(kids[i]);
+        }
+        pin.ro.observe(_logEl);   // the keyboard or the text box resizing the thread
       } catch (e) { /* no observer */ }
     } else {
       setTimeout(go, 800);
+      setTimeout(go, CARD_SETTLE_MS);
     }
+    _recordIfNotOnTop(el);
+  }
+
+  // The recorder: a summary that was shown from its title and, a few seconds
+  // on, is not there although its pin never ended or ended for a reason other
+  // than the reader, writes one line to logs/client_diag.log (tag "scroll").
+  // It changes nothing on screen and says nothing when all is well.
+  var CARD_RECORD_MS = 3000;
+  function _recordIfNotOnTop(el) {
+    var log = _logEl, sid = _sid;
+    setTimeout(function () {
+      try {
+        if (_logEl !== log || _sid !== sid || !el.isConnected || _lastMsg() !== el) return;
+        if (_pinEnded === 'reader-scrolled' || _pinEnded === 'moved-elsewhere' || _pinEnded === 'jump') return;
+        var t = _finalBoxScrollTop();
+        if (t == null || Math.abs(log.scrollTop - t) <= 4) return;
+        var msg = 'card-not-on-top sid=' + String(sid || '').slice(0, 8) + ' w=' + innerWidth + 'x' + innerHeight +
+          ' top=' + Math.round(log.scrollTop) + ' want=' + Math.round(t) +
+          ' max=' + Math.round(log.scrollHeight - log.clientHeight) +
+          ' pinned=' + (_pin && _pin.el === el ? 1 : 0) + ' ended=' + (_pinEnded || '-') +
+          ' driving=' + (_driving ? 1 : 0) + ' state=' + _state;
+        fetch('/api/client-log', { method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+          body: JSON.stringify({ tag: 'scroll', msg: msg.slice(0, 500) }) });
+      } catch (e) { /* a recorder never breaks the thread */ }
+    }, CARD_RECORD_MS);
   }
 
   /** Opening a session: when the thread ends on a summary card, show it
@@ -903,6 +1018,7 @@
 
   function detach() {
     _closeMenu();
+    _unpin('closed');
     for (var i = 0; i < _listeners.length; i++) {
       var l = _listeners[i];
       try { l[0].removeEventListener(l[1], l[2], l[3]); } catch (e) { /* ignore */ }
@@ -947,6 +1063,7 @@
    * you scrolled up to copy something and then sent, you want the reply.
    */
   function onSend() {
+    _unpin('jump');
     _setState(LIVE, 'send');
     scrollToBottom();
   }
@@ -999,6 +1116,7 @@
    * top does a tap go on to the bottom.
    */
   function catchUp() {
+    _unpin('jump');   // the jump button decides where the view goes now
     _setState(LIVE, 'catch-up');
     var target = _finalBoxScrollTop();
     var isCard = _finalIsCard();
@@ -1016,6 +1134,7 @@
 
   function scrollToBottom() {
     if (!_logEl) return;
+    _unpin('jump');
     _logEl.scrollTop = _logEl.scrollHeight;
     _markSelf();
     _atBottom = true;
@@ -1055,6 +1174,8 @@
    * reader has not chosen to see.
    */
   function holdBottom() {
+    // A pinned summary owns the view: its title stays at the top.
+    if (_pin) { if (_pin.go) _pin.go(); return; }
     if (!_logEl || !_atBottom || _hasNew || _newCount || _driving) return;
     _logEl.scrollTop = _logEl.scrollHeight;
   }

@@ -792,7 +792,11 @@
     // only once.
     const optImg = _optionImages(m);
     const t = Object.assign({}, TYPES[m.type] || TYPES.explain);
-    if (m.late) { t.cls = 'tc-late'; t.label = 'Working · late'; }
+    // A late note means "still working, past the time I gave" only on a
+    // Working card.  A finished card may carry the apology too; it stays Done
+    // (or its own kind) and keeps its answer buttons, Standby included.
+    const lateRun = !!(m.late && m.type === 'working');
+    if (lateRun) { t.cls = 'tc-late'; t.label = 'Working · late'; }
     const band = (label, body, cls) => '<div class="lm-dl' + (cls ? ' ' + cls : '') + '"><div class="dt">' + label + '</div><div class="dd">' + body + '</div></div>';
     // A short title (at most 32 characters) drawn big, the headline under it
     // as the subtitle, the eyebrow only the status icon, label and time, and
@@ -903,7 +907,7 @@
     if (m.late) {
       mv.push(band('Late', '<p class="lm-apol">' + inl(m.late.apology) + '</p><dl class="lm-kv">' +
         '<dt>Why</dt><dd>' + inl(m.late.why) + '</dd>' +
-        '<dt>New time</dt><dd><b>' + esc(m.late.new_eta_minutes) + ' more minutes</b>' + (m.late.confidence ? ' · ' + inl(m.late.confidence) : '') + '</dd></dl>', 'lm-sec lm-late'));
+        (lateRun ? '<dt>New time</dt><dd><b>' + esc(m.late.new_eta_minutes) + ' more minutes</b>' + (m.late.confidence ? ' · ' + inl(m.late.confidence) : '') + '</dd>' : '') + '</dl>', 'lm-sec lm-late'));
     }
     const nn = m.needs || {};
     const etaMin = m.type === 'working' || nn.eta_minutes ? etaMinutes(nn, Number(opts.clock) || 0) : 0;
@@ -1057,7 +1061,7 @@
     if (vb === 'read' || vb === 'send') {
       // "Your verdict", as chips, on every answer and text ("Send it" and "Sent
       // it" read as the same word, so it says Done, the status it sets).
-      mv.push(band('Your verdict', backToStrip(m.back_to) + (!m.late ? '<div class="lm-yv">' + verdictRows(m.offer, m.offer_info) + '</div>' : ''), 'lm-quiet lm-act'));
+      mv.push(band('Your verdict', backToStrip(m.back_to) + (!lateRun ? '<div class="lm-yv">' + verdictRows(m.offer, m.offer_info) + '</div>' : ''), 'lm-quiet lm-act'));
     } else if (!n.kind || n.kind === 'none') {
       // Still running: "Nothing needed until 11:40" when the time is a clock time.
       const clock = m.type === 'working' && typeof n.eta === 'string' && !n.eta_minutes &&
@@ -1078,7 +1082,7 @@
         // A finished card's offer gets the same "Do what it suggested" chip,
         // ahead of Done, so a suggested next step is something to tap.  CSS shows
         // it only in the "verdict" state.
-        (m.type !== 'working' && !m.late ? '<div class="lm-yv lm-yv-in">' + verdictRows(m.offer, m.offer_info) + '</div>' : ''), 'lm-quiet'));
+        (m.type !== 'working' ? '<div class="lm-yv lm-yv-in">' + verdictRows(m.offer, m.offer_info) + '</div>' : ''), 'lm-quiet'));
     } else {
       let x = '<p class="lm-ask">' + inl(n.ask) + '</p>';
       // Pictures are kept here: an asking card draws no screenshots anywhere
@@ -1124,7 +1128,10 @@
       // the page full screen over the chat with the choices in a picker, so
       // there is no separate tab to go to and come back from.  Only for pages
       // this app can show in a frame.
-      if (!decide && n.replies && n.replies.length && look.length && !isImg(look[0]) && _reviewSrc((look[0] || {}).url)) {
+      // A To do's page is where the job is done, not options to review: it is
+      // a plain row that opens the page alone, full screen, with no choices
+      // laid over the bottom half of it.
+      if (!decide && n.kind !== 'action' && n.replies && n.replies.length && look.length && !isImg(look[0]) && _reviewSrc((look[0] || {}).url)) {
         const l0 = look.shift();
         x += '<button type="button" class="lm-review" data-review="' + esc(l0.url) + '"><span class="ic">' + I.eye + '</span>' +
           '<span class="tx"><span class="tt">' + (n.kind === 'approve' ? 'Look at it' : 'Review the options') + '</span><span class="ts">' + inl(l0.label || 'Opens here, full screen') + '</span></span>' +
@@ -1145,7 +1152,7 @@
       x += '<div class="lm-sent">' + I.check + '<span>Reply sent:</span><b class="v"></b></div>';
       if (n.why) x += '<p class="lm-whyask"><b>Why I’m asking:</b> ' + inl(n.why) + '</p>';
       if (n.next) x += '<p class="lm-next"><b>Then:</b> ' + inl(n.next) + '</p>';
-      if ((n.kind === 'decision' || n.kind === 'action') && !m.late) x += verdictRows();
+      if ((n.kind === 'decision' || n.kind === 'action') && !lateRun) x += verdictRows();
       mv.push(band(({ decision: 'Decide', approve: 'Approve', action: 'To do' })[n.kind] || 'Needed from you', x, 'lm-sec lm-needs'));
     }
     // Last in Review & respond: a side finding and its one button.

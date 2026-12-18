@@ -240,3 +240,13 @@ def test_history_sits_above_next_which_sits_above_more(out):
     h = out["ordered_ask"]
     assert h.index('<div class="dt">History</div>') < h.index('<div class="dt">Review &amp; respond</div>') < h.index('<div class="dt">To do</div>')
     assert '<div class="dt">More</div>' not in h
+
+
+def test_a_to_do_page_opens_alone_not_under_its_choices():
+    """A To do card's page is where the job is done. Drawn as "Review the
+    options", it opened under a panel of choices that covered the bottom half
+    of a sign-in page, and the choices were what a person tapped."""
+    import pathlib
+    src = (pathlib.Path(__file__).resolve().parents[1] / "src/web/static/js/last-card.js").read_text()
+    i = src.index("class=\"lm-review\"")
+    assert "n.kind !== 'action'" in src[i - 700:i]

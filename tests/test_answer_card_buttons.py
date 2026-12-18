@@ -43,6 +43,10 @@ def out():
         "answer_offer": {"type": "explain", "title": "T", "headline": "H", "answer": "A.", "needs": NONE,
                          "offer": "Give answer cards their own buttons"},
         "answer_late": {"type": "explain", "title": "T", "headline": "H", "answer": "A.", "needs": NONE, "late": True},
+        "working_late": {"type": "working", "title": "T", "headline": "H", "needs": {"kind": "none", "why": "w", "next": "n", "eta_minutes": 10},
+                         "late": {"apology": "Sorry.", "why": "Slow sites.", "new_eta_minutes": 10, "confidence": "high"}},
+        "done_late": {"type": "done", "title": "T", "headline": "H", "status": {"done": ["a"]}, "needs": NONE,
+                      "late": {"apology": "Sorry, this ran past the time I gave.", "why": "Slow sites.", "new_eta_minutes": 0, "confidence": "high"}},
         "email": {"type": "deliverable", "title": "T", "headline": "H", "needs": NONE,
                   "deliverable": {"kind": "email", "title": "Lease", "body": "Hi"}},
         "report": {"type": "deliverable", "title": "T", "headline": "H", "needs": NONE,
@@ -221,10 +225,22 @@ def test_a_running_card_says_until_when(out):
     assert "lm-yv-in" not in out["working_span"]
 
 
-def test_a_late_answer_has_no_buttons_and_its_band_hides(out):
-    assert 'class="lm-finish"' not in out["answer_late"]
+def test_a_late_working_card_has_no_buttons_and_its_band_hides(out):
+    assert "Working · late" in out["working_late"]
+    assert "more minutes" in out["working_late"]
+    assert 'class="lm-finish"' not in out["working_late"]
     css = CSS.read_text(encoding="utf-8")
     assert ".lm-dl.lm-act:not(:has(.lm-finish:not([hidden])))" in css
+
+
+def test_a_finished_card_that_ran_late_keeps_done_and_standby(out):
+    # A session told it was late often finishes and keeps the apology on its
+    # Done card: that card is still Done, with its answer buttons.
+    html = out["done_late"]
+    assert "Working · late" not in html and "more minutes" not in html
+    assert "Sorry, this ran past the time I gave." in html
+    assert "lm-yv-in" in html and "Standby" in html
+    assert "lm-finish" in out["answer_late"] and "Standby" in out["answer_late"]
 
 
 def test_each_status_shows_only_its_own_rows():

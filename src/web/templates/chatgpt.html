@@ -115,13 +115,19 @@ function setStatus(state, text) {
   statusText.textContent = text;
 }
 
+let wantsSignIn = new URLSearchParams(location.search).get("signin") === "1";
 async function refreshStatus() {
   try {
     const r = await fetch("/api/chatgpt/status");
     const d = await r.json();
-    if (d.busy) { setStatus("warn", "ChatGPT browser busy (login window open?)"); watchLogin(); return; }
+    if (d.busy) { setStatus("warn", "Not signed in yet. Tap Log in inside the picture; it disappears once you are signed in."); watchLogin(); return; }
     if (d.logged_in) { setStatus("ok", "Logged in to ChatGPT."); }
-    else { setStatus("bad", "Not logged in — click 'Log in to ChatGPT'."); }
+    else {
+      setStatus("bad", "Not logged in — click 'Log in to ChatGPT'.");
+      // A link that says ?signin=1 was followed in order to log in, so the
+      // page opens the login window itself, once, with nothing to find or press.
+      if (wantsSignIn) { wantsSignIn = false; loginBtn.click(); }
+    }
   } catch (e) {
     setStatus("bad", "Status check failed: " + e.message);
   }
@@ -151,6 +157,17 @@ async function watchLogin() {
   remote.hidden = true;
   refreshStatus();
 }
+// A window opened from somewhere else (a session, another device) must show
+// up on a page that was already open, so the page keeps asking.  It asks for
+// the picture, not the login status: with no window open that answer costs
+// nothing, while a status check starts a browser.
+setInterval(async () => {
+  if (watching || document.hidden) return;
+  try {
+    const r = await fetch("/api/chatgpt/login/view", { cache: "no-store" });
+    if (r.status === 200 || r.status === 204) watchLogin();
+  } catch (e) { /* offline: the next pass asks again */ }
+}, 3000);
 async function remoteAct(body) {
   try { await fetch("/api/chatgpt/login/input", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
   catch (e) { setStatus("bad", "Could not reach the login window: " + e.message); }

@@ -3,7 +3,7 @@ id: second-opinion
 name: Second Opinion
 department: compose
 source: vibenode
-version: 1.4.0
+version: 1.4.1
 depends_on: []
 type: prompt-template
 playbook: true
@@ -59,7 +59,7 @@ For every kind other than code: the work goes in under "The work (<kind>)" in pl
    - **Say so at once, in one short line:** the sign-in window is open on the computer, and the second opinion carries on by itself once they are signed in.
    - **Wait three minutes for it,** in the foreground, as one command: `sleep 5; for i in $(seq 35); do s=$(curl -s http://127.0.0.1:5050/api/chatgpt/status); case "$s" in *'"logged_in":true'*) echo SIGNED_IN; break;; *'"busy":false'*) echo WINDOW_CLOSED; break;; esac; sleep 5; done; echo "$s"`. A user at the computer sees the window appear and signs in within that time.
    - **Signed in:** go on to step 2 without asking anything.
-   - **Not signed in yet:** the user is probably away from the computer. Leave the window open (it stays up for ten minutes), send nothing, and end the turn on one thing for the user to do, "Sign in to ChatGPT", with the page to do it on, `/chatgpt`: that page shows the sign-in window and passes on taps and typing, so it works from a phone. Give three answers: "I'm signed in: carry on" (recommended), "Open the sign-in window again", and "Use a separate Claude session instead". Say that nothing was sent.
+   - **Not signed in yet:** the user is probably away from the computer. Leave the window open (it stays up for ten minutes), send nothing, and end the turn on one thing for the user to do, "Sign in to ChatGPT", with the page to do it on given as a link the user taps, `/chatgpt?signin=1`: nothing in the app's menus leads to that page, so never tell the user to find, open or reload it. Followed with `?signin=1`, the page opens a fresh sign-in window by itself, shows it, and passes on taps and typing, so it works from a phone and after the first window has closed. Say in the user's words what they will see: a picture of the ChatGPT sign-in screen to tap and type in. Give three answers: "I'm signed in: carry on" (recommended), "Open the sign-in window again", and "Use a separate Claude session instead". Say that nothing was sent.
    - **On "I'm signed in" or "Open the sign-in window again":** ask the status again. Signed in: go on to step 2. Not signed in and not busy: open the window once more and end on the same three answers.
 
    Never type, click or read anything in that window, never ask the user for a password or a code, and never copy a sign-in from another browser or profile.

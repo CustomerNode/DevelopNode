@@ -3,7 +3,7 @@ id: second-opinion
 name: Second Opinion
 department: compose
 source: vibenode
-version: 1.2.1
+version: 1.3.0
 depends_on: []
 type: prompt-template
 playbook: true
@@ -12,7 +12,7 @@ playbook_capabilities: [read, write, run_commands, external_read, send_out, modi
 playbook_line: Another AI reviews the work just done
 playbook_what: Sends this session's code, document, plan or findings to your ChatGPT, checks every point it raises, and hands you one choice.
 playbook_say: second opinion | second opinion on the retry logic, I think it can loop forever
-playbook_how: Checks ChatGPT is signed in; sends nothing if it is not. | Packages your request, the diff, surrounding code, project rules and test output. | Asks for numbered concerns and tests; sends files it asks to see once. | Checks each point against the code: agree, disagree or needs checking. | Hands you one choice; changes nothing until you answer. | Applies your choice, verifies, and asks again in that chat; three rounds at most.
+playbook_how: Checks ChatGPT is signed in; opens the sign-in window and waits if not. | Packages your request, the diff, surrounding code, project rules and test output. | Asks for numbered concerns and tests; sends files it asks to see once. | Checks each point against the code: agree, disagree or needs checking. | Hands you one choice; changes nothing until you answer. | Applies your choice, verifies, and asks again in that chat; three rounds at most.
 playbook_use: Use second opinion
 ---
 
@@ -54,7 +54,14 @@ Everything in the message leaves this machine for a third-party service. Do not 
 
 For every kind other than code: the work goes in under "The work (<kind>)" in place of the diff and the code around it; "Rules this change must respect" holds the constraints and earlier decisions; "Evidence" holds the measurements, sources or check output; the reply's "Tests" becomes "Checks": what to verify before relying on the work. Ask for points, never a rewritten version: a reviewer handed a document tends to send back its own. When the same work went to a chat before, continue that chat and lead with what changed since. Say at the top what the reviewer is not being shown, because a reviewer that cannot see everything fills the gaps without saying so.
 
-1. **Check the bridge before building anything.** `curl -s http://127.0.0.1:5050/api/chatgpt/status` answers `{ok, logged_in, busy, error}`. When `busy` is true, ask again after a few seconds, three times at most. Still busy, `ok` false, or no answer: stop and report it verbatim. When `logged_in` is false: stop, send nothing, and tell the user in one line: "ChatGPT needs signing in on the computer: open DevelopNode's ChatGPT bridge page (/chatgpt), press Log in to ChatGPT, then say second opinion again. Nothing was sent."
+1. **Check the bridge before building anything, and get it signed in.** `curl -s http://127.0.0.1:5050/api/chatgpt/status` answers `{ok, logged_in, busy, error}`. When `busy` is true, ask again after a few seconds, three times at most. Still busy, `ok` false, or no answer: stop and report it verbatim. When `logged_in` is false, do the sign-in work for the user instead of sending them to a page:
+   - **Open the sign-in window:** `curl -s -X POST http://127.0.0.1:5050/api/chatgpt/login`. A Chrome window opens on the computer at ChatGPT. Signing in there is the one thing the user does by hand; the window closes by itself the moment the sign-in is saved, and the sign-in is kept for later runs.
+   - **Say so at once, in one short line:** the sign-in window is open on the computer, and the second opinion carries on by itself once they are signed in.
+   - **Wait for it,** in the foreground, as one command, nine minutes at most: `sleep 5; for i in $(seq 105); do s=$(curl -s http://127.0.0.1:5050/api/chatgpt/status); case "$s" in *'"logged_in":true'*) echo SIGNED_IN; break;; *'"busy":false'*) echo WINDOW_CLOSED; break;; esac; sleep 5; done; echo "$s"`.
+   - **Signed in:** go on to step 2 without asking anything.
+   - **Not signed in** (the window was closed, or its ten minutes ran out, which is what happens when the user is away from the computer): send nothing and end the turn on one thing for the user to do, "Sign in to ChatGPT at the computer", with one answer, "I'm at the computer: open the sign-in window", which starts this step again. Say that nothing was sent. Do not open the window a second time in the same turn.
+
+   Never type, click or read anything in that window, never ask the user for a password or a code, and never copy a sign-in from another browser or profile.
 2. **Collect the change.** List the files this session edited or created in the task from its own tool calls, never from `git status` alone: a shared working folder also holds other sessions' changes. Take the diff of exactly those files against the last commit before the task's changes: `git diff HEAD -- <file> …`, or against the commit before the task's first one when the task already committed. A file git does not track yet goes in whole, marked new. Where a file also holds another session's uncommitted edits, keep only the hunks this session made and say so. In a folder that is not a git repository, build before and after from this session's own edits and say there is no commit to compare with.
 3. **Collect the code around the change.** A hunk alone hides what the lines must keep true. For each hunk, take from the file as it is now the whole function, method or rule block that encloses it (`git diff -W HEAD -- <file>` shows it; for a hunk outside any function, the 30 lines either side). Then, for each function whose behaviour or signature changed, search the project for what calls it and what it calls, and take one line each: the file, the line and the signature. Nothing else that is unchanged goes in. Mark every piece with its file and line range and the word "unchanged".
 4. **Collect what a reviewer cannot guess.** Four short parts, each in this session's words and marked as such where it is not the user's:
@@ -163,7 +170,8 @@ How a reader proves a run did what it reports:
 - This session produced nothing in the task that fits a kind in the table (no change, document, design, plan, findings, data or choice): say so and ask what the user wants a second opinion on; send nothing until they answer.
 - The code around the change, or a file the other AI asks to see, belongs to a project the user has said must not leave the machine: leave it out, list it, and say the review was made without it.
 - The change includes something on the never-send list, or what is left after leaving it out no longer shows the change: say what was held back and ask before sending.
-- The bridge is not signed in, stays busy, or fails: one line to the user with the raw error, and nothing sent again.
+- The bridge stays busy or fails: one line to the user with the raw error, and nothing sent again.
+- The sign-in window closed or timed out without a sign-in: nothing is sent; the user gets one thing to do and one answer that opens the window again.
 - The chat to continue is not an `https://chatgpt.com/` address, or round 1 returned no chat address: do not open a second chat for a later round; finish with what there is and say why.
 - An agreed point needs a decision about what the product does, or a change the project's rules reserve for the user: give it its own line in the decision instead of folding it into the agreed points.
 - Verification fails after applying points and the fix is not clear: stop the loop, report the raw failure, and send nothing further.

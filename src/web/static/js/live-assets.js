@@ -153,8 +153,10 @@
   // screen anyway, so a stale tab makes it a reload instead: what the tap
   // asked for (the project or All projects, and the count's status filter,
   // newest first) is saved where the page reads it as it loads, then the tab
-  // reloads onto the new code.  Same order of the counts as the page:
-  // Needs you, Standby, Working (_PS_GROUPS in app.js).
+  // reloads onto the new code.  A count names its own status (data-chip);
+  // only a page drawn before counts did has none, and that page's columns
+  // were Needs you, Standby, Working, so this order stays as that page drew
+  // them whatever _PS_GROUPS in app.js says now.
   const _COUNT_CHIPS = ['needs', 'standby', 'working'];
   const _ALL = '__all__';
   function _switchIntent(t) {

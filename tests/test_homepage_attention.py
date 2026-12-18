@@ -246,8 +246,12 @@ def test_home_is_a_project_chooser(browser):
         assert app.eval("() => document.querySelector('#hd-side .hd-proj.on').dataset.enc") == PROJECT
         app.page.wait_for_function("(e) => (document.querySelector('.hd-proj[data-enc=\"' + e + '\"] .ps-n.vs-needs') || {}).textContent === '2'",
                                    arg=other, timeout=5000)
-        # The same three counts as the project picker: Needs you, Standby, Working; then All, every session.
+        # The same three counts as the project picker, most urgent first: Needs you, Working, Standby; then All, every session.
         assert app.eval("(e) => Array.from(document.querySelectorAll('.hd-proj[data-enc=\"' + e + '\"] .ps-n')).map(n => n.textContent)", other) == ["2", "1", "1", "9"]
+        assert app.eval("(e) => Array.from(document.querySelectorAll('.hd-proj[data-enc=\"' + e + '\"] .ps-n:not(.ps-all)')).map(n => n.className.replace('ps-n ', ''))", other) == \
+            ["vs-needs", "vs-working", "vs-standby"]
+        assert app.eval("() => Array.from(document.querySelectorAll('.hd-ps-head > span[title]')).map(s => s.title)") == \
+            ["Needs you", "Working", "Standby", "All sessions"]
         assert app.eval("() => document.querySelectorAll('.hd-ps-head > span').length") == 5
         assert app.eval("() => document.querySelector('.hd-ps-head .ps-all-h').textContent") == "All"
         app.eval("(e) => document.querySelector('.hd-proj[data-enc=\"' + e + '\"]').click()", other)

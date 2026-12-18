@@ -179,14 +179,17 @@ def test_a_sub_project_is_drawn_under_its_parent_and_a_parent_folds(browser):
         assert cols, "the three status columns are how the totals are read here"
         nums = lambda n: app.eval(
             "n => [...document.querySelectorAll('" + ROWS + "[data-name=\"' + n + '\"] .ps-n')].map(e => e.textContent.trim())", n)
-        assert _wait(app, lambda: nums("Alpha") == ["1", "·", "2"]), nums("Alpha")
+        # Most urgent first: Needs you, Working, Standby (Alpha: 1 needs you, 2 working, none on standby).
+        assert _wait(app, lambda: nums("Alpha") == ["1", "2", "·"]), nums("Alpha")
+        assert app.eval("() => [...document.querySelectorAll('#project-list .ps-head > span[title]')].map(s => s.title)") == \
+            ["Needs you", "Working", "Standby"]
 
         # Folding hides the sub-project, opens nothing, and the parent's row
         # then carries the family's totals and says what is inside.
         _row(app, "Alpha").locator(".project-fold").click()
         assert _tree(app) == [["Alpha", None], ["Beta", None], ["Gamma", None]]
         assert app.eval("() => window.__picked") is None
-        assert nums("Alpha") == ["3", "1", "3"]
+        assert nums("Alpha") == ["3", "3", "1"]
         inside = _row(app, "Alpha").locator(".project-item-path")
         assert inside.text_content() == "1 sub-project inside" and inside.is_visible()
 
@@ -511,7 +514,7 @@ def test_a_second_level_nests_folds_and_has_its_own_menu(browser):
         assert _row(app, "Alpha").locator(".project-item-path").text_content().startswith("2 sub-projects inside")
         nums = app.eval("() => [...document.querySelectorAll('" + ROWS + "[data-name=\"Alpha\"] .ps-n')].map(e => e.textContent.trim())")
         # Alpha 1 + Atlas 2 + Gamma 2 (the open project counts its own two sessions).
-        assert nums == ["5", "1", "3"], nums
+        assert nums == ["5", "3", "1"], nums
         _row(app, "Alpha").locator(".project-fold").click()
 
         # The third level takes no sub-project of its own; it moves up or across.
@@ -755,7 +758,7 @@ def test_home_screen_folds_open_only_down_to_the_open_project(browser):
         assert rows() == ["Alpha >", "Beta", "Gamma"], rows()
         cells = app.eval("""() => [...document.querySelectorAll(".hd-proj[data-enc='proj-alpha'] .ps-n:not(.ps-all)")].map(n => +n.textContent || 0)""")
         want = app.eval("""() => { const c = _hpCounts(), a = c['proj-alpha'] || {}, t = c['proj-atlas'] || {};
-          return ['needs', 'standby', 'working'].map(g => (a[g] || 0) + (t[g] || 0)); }""")
+          return ['needs', 'working', 'standby'].map(g => (a[g] || 0) + (t[g] || 0)); }""")
         assert cells == want and sum(want) > 0, (cells, want)
         # The count has a line of its own, so the session line is never cut short.
         assert app.eval("""() => document.querySelector(".hd-proj[data-enc='proj-alpha'] .s.in").textContent""") == "1 sub-project inside"
@@ -817,7 +820,7 @@ def test_deleting_a_project_asks_twice(browser):
 
 
 def test_a_count_opens_that_rows_sessions_with_that_filter_newest_first(browser):
-    """Tapping a count in the Projects window (Needs you, Standby, Working)
+    """Tapping a count in the Projects window (Needs you, Working, Standby)
     opens that project's sessions, or All projects', with only that filter on,
     sorted newest first; the rest of the row still opens the project as is."""
     app, _ = _app(browser)

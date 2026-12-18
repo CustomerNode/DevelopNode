@@ -47,6 +47,13 @@
   .cgb-spin { display:inline-block; width:14px; height:14px; border:2px solid #ffffff66;
     border-top-color:#fff; border-radius:50%; animation:cgbspin .7s linear infinite; vertical-align:-2px; }
   @keyframes cgbspin { to { transform:rotate(360deg); } }
+  .cgb-remote { margin:0 0 18px; padding:12px; border:1px solid var(--border,#444); border-radius:10px; }
+  .cgb-remote[hidden] { display:none; }
+  .cgb-remote p { font-size:.82rem; opacity:.75; margin:0 0 10px; }
+  .cgb-remote img { display:block; width:100%; max-width:430px; margin:0 auto 10px; border-radius:8px;
+    border:1px solid var(--border,#444); touch-action:manipulation; cursor:pointer; }
+  .cgb-remote input { flex:1 1 160px; min-width:0; padding:9px 10px; border-radius:8px; font-size:16px;
+    border:1px solid var(--border,#444); background:var(--input-bg,#1e1e1e); color:var(--text,#eee); }
   .cgb-back { font-size:.82rem; opacity:.7; text-decoration:none; color:var(--text,#eee); }
 </style>
 </head>
@@ -65,6 +72,23 @@
     <span id="cgb-dot" class="cgb-dot warn"></span>
     <span id="cgb-status-text">Checking ChatGPT login…</span>
     <button id="cgb-login" class="cgb-btn secondary" style="margin-left:auto;">Log in to ChatGPT</button>
+  </div>
+
+  <div id="cgb-remote" class="cgb-remote" hidden>
+    <p>This is the login window on your computer. Tap a field in the picture, type below, then tap Type.
+       What you type goes to that window and is not saved. It closes by itself once you are logged in.</p>
+    <img id="cgb-remote-img" alt="The ChatGPT login window on your computer">
+    <div class="cgb-row" style="margin-bottom:8px;">
+      <input id="cgb-remote-text" type="text" autocomplete="off" autocapitalize="off" autocorrect="off"
+             spellcheck="false" placeholder="Text for the field you tapped">
+      <button id="cgb-remote-type" class="cgb-btn">Type</button>
+    </div>
+    <div class="cgb-row" style="margin-bottom:0;">
+      <label class="cgb-check"><input id="cgb-remote-hide" type="checkbox" style="flex:none;"> Hide what I type</label>
+      <button class="cgb-btn secondary" data-key="Enter">Enter</button>
+      <button class="cgb-btn secondary" data-key="Tab">Next field</button>
+      <button class="cgb-btn secondary" data-key="Backspace">Delete</button>
+    </div>
   </div>
 
   <textarea id="cgb-prompt" placeholder="Ask ChatGPT anything…"></textarea>
@@ -95,13 +119,56 @@ async function refreshStatus() {
   try {
     const r = await fetch("/api/chatgpt/status");
     const d = await r.json();
-    if (d.busy) { setStatus("warn", "ChatGPT browser busy (login window open?)"); return; }
+    if (d.busy) { setStatus("warn", "ChatGPT browser busy (login window open?)"); watchLogin(); return; }
     if (d.logged_in) { setStatus("ok", "Logged in to ChatGPT."); }
     else { setStatus("bad", "Not logged in — click 'Log in to ChatGPT'."); }
   } catch (e) {
     setStatus("bad", "Status check failed: " + e.message);
   }
 }
+
+// The login window, shown here so it can be used from another device.
+const remote = $("cgb-remote"), remoteImg = $("cgb-remote-img"), remoteText = $("cgb-remote-text");
+let watching = false, viewW = 430, viewH = 820;
+async function watchLogin() {
+  if (watching) return;
+  watching = true;
+  let misses = 0;
+  while (watching) {
+    try {
+      const r = await fetch("/api/chatgpt/login/view", { cache: "no-store" });
+      if (r.status === 200) {
+        const size = (r.headers.get("X-View-Size") || "").split("x");
+        if (size.length === 2) { viewW = +size[0] || viewW; viewH = +size[1] || viewH; }
+        const url = URL.createObjectURL(await r.blob()), old = remoteImg.src;
+        remoteImg.src = url; remote.hidden = false; misses = 0;
+        if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
+      } else if (r.status === 204) { remote.hidden = false; misses = 0; }
+      else if (++misses >= 3) { watching = false; }    // closed, or this server has no such page
+    } catch (e) { if (++misses >= 3) watching = false; }
+    await new Promise(res => setTimeout(res, 900));
+  }
+  remote.hidden = true;
+  refreshStatus();
+}
+async function remoteAct(body) {
+  try { await fetch("/api/chatgpt/login/input", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
+  catch (e) { setStatus("bad", "Could not reach the login window: " + e.message); }
+}
+remoteImg.addEventListener("click", (ev) => {
+  const box = remoteImg.getBoundingClientRect();
+  if (!box.width || !box.height) return;
+  remoteAct({ type: "click", x: (ev.clientX - box.left) * viewW / box.width, y: (ev.clientY - box.top) * viewH / box.height });
+});
+$("cgb-remote-type").addEventListener("click", () => {
+  const text = remoteText.value;
+  if (!text) return;
+  remoteText.value = "";
+  remoteAct({ type: "text", text });
+});
+remoteText.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); $("cgb-remote-type").click(); } });
+$("cgb-remote-hide").addEventListener("change", (ev) => { remoteText.type = ev.target.checked ? "password" : "text"; });
+remote.querySelectorAll("[data-key]").forEach(b => b.addEventListener("click", () => remoteAct({ type: "key", key: b.dataset.key })));
 
 loginBtn.addEventListener("click", async () => {
   loginBtn.disabled = true;
@@ -110,6 +177,7 @@ loginBtn.addEventListener("click", async () => {
     const r = await fetch("/api/chatgpt/login", { method: "POST" });
     const d = await r.json();
     setStatus("warn", d.message || "Log in via the Chrome window that opened.");
+    watchLogin();
   } catch (e) {
     setStatus("bad", "Could not open login: " + e.message);
   } finally {

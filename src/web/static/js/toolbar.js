@@ -475,7 +475,7 @@ function _hpSpark(v) {
   return `<svg class="hd-spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
-/** Every project's Needs you / Standby / Working counts, from the same
+/** Every project's Needs you / Working / Standby counts, from the same
  *  sources as the project picker (app.js): the last fetched counts, this
  *  page's own detail fetch, and the open project's live statuses. */
 function _hpCounts() {
@@ -488,7 +488,7 @@ function _hpCounts() {
 /** The picker's three count cells for one project (app.js _renderProjectOverlay),
  *  then All: every session of the project (its family when folded). */
 function _hpCountCells(c, total) {
-  const groups = (typeof _PS_GROUPS !== 'undefined') ? _PS_GROUPS : ['needs', 'standby', 'working'];
+  const groups = (typeof _PS_GROUPS !== 'undefined') ? _PS_GROUPS : ['needs', 'working', 'standby'];
   const label = (typeof _PS_LABEL !== 'undefined') ? _PS_LABEL : { needs: 'Needs you', standby: 'Standby', working: 'Working' };
   return '<span class="ps-cols">' + groups.map(g => {
     const n = c ? (c[g] || 0) : null;
@@ -607,7 +607,7 @@ function _hpSideHtml() {
   if (_hpFoldFor !== act) { _hpFoldFor = act; _hpFoldTaps = new Map(); }
   const sel = _hpSel || act;
   const counts = _hpCounts();
-  const groups = (typeof _PS_GROUPS !== 'undefined') ? _PS_GROUPS : ['needs', 'standby', 'working'];
+  const groups = (typeof _PS_GROUPS !== 'undefined') ? _PS_GROUPS : ['needs', 'working', 'standby'];
   const label = (typeof _PS_LABEL !== 'undefined') ? _PS_LABEL : { needs: 'Needs you', standby: 'Standby', working: 'Working' };
   const head = '<div class="ps-head hd-ps-head" aria-hidden="true"><span></span>'
     + groups.map(g => `<span title="${label[g]}">${typeof _psIcon === 'function' ? _psIcon(g) : ''}</span>`).join('')
@@ -636,7 +636,7 @@ function _hpSideHtml() {
     // A folded project shows its whole family's counts, so nothing waiting is hidden.
     let c = counts[p.encoded];
     if (fam.length && !open) {
-      const groups0 = (typeof _PS_GROUPS !== 'undefined') ? _PS_GROUPS : ['needs', 'standby', 'working'];
+      const groups0 = (typeof _PS_GROUPS !== 'undefined') ? _PS_GROUPS : ['needs', 'working', 'standby'];
       c = [p.encoded].concat(fam).reduce((sum, enc) => {
         const x = counts[enc];
         if (x) groups0.forEach(g => { sum[g] = (sum[g] || 0) + (x[g] || 0); });

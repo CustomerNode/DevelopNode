@@ -38,6 +38,7 @@ failure during :func:`ask` a screenshot + HTML snapshot is written to
 """
 
 import logging
+import queue
 import threading
 import time
 from pathlib import Path
@@ -151,6 +152,122 @@ def _wait_cloudflare_clear(page) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Signing in from another device
+# ---------------------------------------------------------------------------
+# The login window is on this computer and ChatGPT blocks hidden browsers, so a
+# person away from it could not sign in.  While the window is open, the login
+# worker serves a picture of it and carries out taps and typing relayed from
+# the bridge page.  Playwright's sync objects belong to the worker thread, so
+# every action goes through a queue the worker drains.  What is typed is
+# passed to the page and nowhere else: never logged, never stored.
+_REMOTE_VIEWPORT = {"width": 430, "height": 820}   # a phone-width sign-in page
+_REMOTE_WATCH_SECONDS = 6.0     # a viewer counts as watching this long after a view
+_REMOTE_SHOT_EVERY = 0.8        # seconds between pictures while watched
+_REMOTE_TEXT_MAX = 500
+_REMOTE_KEYS = frozenset({"Enter", "Tab", "Backspace", "Escape"})
+_login_cmds: "queue.Queue" = queue.Queue()
+_login_shot = {"jpeg": None, "at": 0.0, "w": 0, "h": 0}
+_login_viewer_at = 0.0
+
+
+def _login_page(ctx):
+    """The page a person is signing in on: the newest open one, because
+    "Continue with Google" opens its form as a popup."""
+    try:
+        pages = [pg for pg in ctx.pages if not pg.is_closed()]
+    except Exception:
+        return None
+    return pages[-1] if pages else None
+
+
+def _reset_remote() -> None:
+    _login_shot.update(jpeg=None, at=0.0, w=0, h=0)
+    while True:
+        try:
+            _login_cmds.get_nowait()
+        except queue.Empty:
+            return
+
+
+def _serve_remote(ctx) -> bool:
+    """Carry out relayed actions and refresh the picture.  Returns True while
+    someone is watching, so the worker polls faster.  Runs in the worker."""
+    acted = False
+    while True:
+        try:
+            cmd = _login_cmds.get_nowait()
+        except queue.Empty:
+            break
+        page = _login_page(ctx)
+        if page is None:
+            continue
+        try:
+            if cmd[0] == "click":
+                page.mouse.click(cmd[1], cmd[2])
+            elif cmd[0] == "text":
+                page.keyboard.type(cmd[1])
+            elif cmd[0] == "key":
+                page.keyboard.press(cmd[1])
+            acted = True
+        except Exception as e:
+            # The error's own text can quote what was typed: name its type only.
+            logger.warning("chatgpt remote sign-in: %s failed (%s)", cmd[0], type(e).__name__)
+    if time.monotonic() - _login_viewer_at > _REMOTE_WATCH_SECONDS:
+        return False
+    page = _login_page(ctx)
+    if page is None:
+        return True
+    if acted or time.monotonic() - _login_shot["at"] > _REMOTE_SHOT_EVERY:
+        try:
+            if (page.viewport_size or {}) != _REMOTE_VIEWPORT:
+                page.set_viewport_size(_REMOTE_VIEWPORT)
+            if acted:
+                time.sleep(0.25)    # let the page draw the result of the action
+            jpeg = page.screenshot(type="jpeg", quality=55, timeout=4_000)
+            _login_shot.update(jpeg=jpeg, at=time.monotonic(),
+                               w=_REMOTE_VIEWPORT["width"], h=_REMOTE_VIEWPORT["height"])
+        except Exception:
+            pass                    # mid-navigation: the next pass draws it
+    return True
+
+
+def login_view() -> dict:
+    """The newest picture of the open login window, for the bridge page.
+    Asking for it is what marks a viewer as watching."""
+    global _login_viewer_at
+    if not _login_active.is_set():
+        return {"open": False, "jpeg": None, "w": 0, "h": 0}
+    _login_viewer_at = time.monotonic()
+    return {"open": True, "jpeg": _login_shot["jpeg"],
+            "w": _login_shot["w"], "h": _login_shot["h"]}
+
+
+def login_input(kind: str, x=0, y=0, text: str = "", key: str = "") -> dict:
+    """Queue one tap, some typing or one key for the open login window."""
+    if not _login_active.is_set():
+        return {"ok": False, "error": "The login window is not open."}
+    if kind == "click":
+        try:
+            x, y = float(x), float(y)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "A tap needs a position."}
+        if not (0 <= x <= _REMOTE_VIEWPORT["width"] and 0 <= y <= _REMOTE_VIEWPORT["height"]):
+            return {"ok": False, "error": "That tap is outside the window."}
+        _login_cmds.put(("click", x, y))
+    elif kind == "text":
+        if not isinstance(text, str) or not text or len(text) > _REMOTE_TEXT_MAX:
+            return {"ok": False, "error": "Nothing to type, or too long."}
+        _login_cmds.put(("text", text))
+    elif kind == "key":
+        if key not in _REMOTE_KEYS:
+            return {"ok": False, "error": "That key is not available."}
+        _login_cmds.put(("key", key))
+    else:
+        return {"ok": False, "error": "Unknown action."}
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 def status() -> dict:
@@ -226,7 +343,7 @@ def open_login() -> dict:
                             # the window open so the user can confirm/close it.
                             time.sleep(2)
                             break
-                        time.sleep(1.0)
+                        time.sleep(0.2 if _serve_remote(ctx) else 1.0)
                 finally:
                     try:
                         ctx.close()
@@ -236,13 +353,15 @@ def open_login() -> dict:
             logger.warning("chatgpt login window error: %s", e)
         finally:
             _login_active.clear()
+            _reset_remote()
             _PROFILE_LOCK.release()
 
     threading.Thread(target=_worker, name="chatgpt-login", daemon=True).start()
     return {
         "ok": True,
-        "message": "A Chrome window is opening. Log in to ChatGPT, then CLOSE "
-                   "that window to save your login.",
+        "message": "A Chrome window is opening on the computer. Log in to "
+                   "ChatGPT there; the window closes by itself once the "
+                   "login is saved.",
     }
 
 

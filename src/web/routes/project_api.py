@@ -290,7 +290,7 @@ def api_project_order():
 
 @bp.route("/api/project-status")
 def api_project_status():
-    """Needs you / Standby / Working counts for the projects named in
+    """Needs you / Working / Standby counts for the projects named in
     ``?projects=<encoded>,<encoded>`` (src/web/project_status.py).  The picker
     asks for this after drawing its rows: the first call reads every
     transcript of those projects once."""

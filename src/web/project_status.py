@@ -1,7 +1,7 @@
 """Per-project status counts for the project picker.
 
 With Smart termination on, the picker shows three columns per project:
-Needs you, Standby and Working (Done is left out: it asks nothing of the
+Needs you, Working and Standby (Done is left out: it asks nothing of the
 person).  The rule is the server twin of ``display()`` / ``shown()`` in
 ``src/web/static/js/session-verb.js``, reduced to what can be known without a
 browser:
@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-GROUPS = ("needs", "standby", "working")
+GROUPS = ("needs", "working", "standby")
 _PERSON_MOVE = {"decide", "unblock", "review", "read", "send"}
 
 

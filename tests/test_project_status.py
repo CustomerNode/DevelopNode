@@ -1,4 +1,4 @@
-"""The project picker's status columns: Needs you, Standby and Working per
+"""The project picker's status columns: Needs you, Working and Standby per
 project (Done is not counted).
 
 Server: ``src/web/project_status.py`` and ``GET /api/project-status``.

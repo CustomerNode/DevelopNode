@@ -509,9 +509,11 @@ function _projectHue(name) {
   return h % 360;
 }
 
-// The picker's status columns (Smart termination on): Needs you, Standby,
-// Working, in the sidebar's own icons and colours (session-verb.js).
-const _PS_GROUPS = ['needs', 'standby', 'working'];
+// The picker's status columns (Smart termination on): Needs you, Working,
+// Standby, in the sidebar's own icons and colours (session-verb.js).  Most
+// urgent first, the order the sidebar's "Active first" sort and the homepage
+// counts use: the columns answer where to go next.
+const _PS_GROUPS = ['needs', 'working', 'standby'];
 const _PS_LABEL = { needs: 'Needs you', standby: 'Standby', working: 'Working' };
 function _psIcon(g) {
   if (g === 'working') return '<img class="ps-pick" src="/static/svg/pickaxe.svg" width="12" height="12" alt="">';
@@ -665,7 +667,7 @@ function _renderProjectOverlay(fromStatus) {
   const _total = _apShown.reduce((n, p) => n + (p.session_count || 0), 0);
   const _check = '<svg class="project-item-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-label="Open"><path d="M20 6 9 17l-5-5"/></svg>';
   const _sessions = n => `${n} ${n === 1 ? 'session' : 'sessions'}`;
-  // Smart termination on: three columns (Needs you · Standby · Working) in
+  // Smart termination on: three columns (Needs you · Working · Standby) in
   // place of the session total; Done is left out (src/web/project_status.py).
   // Drawn at once (empty cells until a first count exists); a web server
   // without the route keeps the total.
@@ -787,7 +789,7 @@ function _renderProjectOverlay(fromStatus) {
     };
   });
 
-  // A count in a row (Needs you, Standby, Working) opens that row's sessions
+  // A count in a row (Needs you, Working, Standby) opens that row's sessions
   // with only that filter on, newest first; the rest of the row opens them all.
   list.querySelectorAll('.project-item > .project-item-right .ps-n[data-chip]').forEach(n => {
     n.onclick = e => {

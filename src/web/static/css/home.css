@@ -79,10 +79,13 @@
 .hd-pt .s.in { color: var(--text-muted); }
 /* Needs you / Standby / Working per project: the project picker's columns,
    icons and colours (app.js _renderProjectOverlay, #project-overlay in style.css). */
-.hd-ps-head { display: grid; grid-template-columns: 1fr repeat(3, 30px); align-items: center; height: 20px; padding: 0 13px 2px 0; border-bottom: 1px solid rgba(var(--bt), .08); }
+.hd-ps-head { display: grid; grid-template-columns: 1fr repeat(3, 30px) 38px; align-items: center; height: 20px; padding: 0 13px 2px 0; border-bottom: 1px solid rgba(var(--bt), .08); }
 .hd-ps-head > span { display: flex; justify-content: center; }
 .hd-ps-head .ps-pick { display: block; filter: brightness(0) saturate(100%) invert(55%) sepia(78%) saturate(1000%) hue-rotate(215deg); }
-.hd-proj .ps-cols { display: grid; grid-template-columns: repeat(3, 30px); align-items: center; }
+.hd-proj .ps-cols { display: grid; grid-template-columns: repeat(3, 30px) 38px; align-items: center; }
+/* All: every session of the project, in plain text colour after the three statuses. */
+.hd-ps-head .ps-all-h { font: 600 10px/1 var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); align-items: center; }
+.hd-proj .ps-n.ps-all { color: var(--text-secondary); font-weight: 500; }
 .hd-proj .ps-n { text-align: center; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: rgb(var(--vs)); }
 .hd-proj .ps-n.zero { visibility: hidden; }
 .hd-proj .ps-n.vs-working { --vs: 138, 140, 255; }
@@ -109,8 +112,8 @@
   font: 600 13.5px var(--font-sans); color: #fff; background: var(--accent); border: 0; border-radius: 11px; cursor: pointer; transition: filter .12s; }
 .hd-open:hover { filter: brightness(1.1); }
 .hd-open:focus-visible { box-shadow: 0 0 0 2px var(--bg-body), 0 0 0 4px var(--accent); }
-.hd-stats { display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid rgba(var(--bt), .08); }
-.hd-stat { padding: 18px 28px; border-right: 1px solid rgba(var(--bt), .08); min-width: 0; }
+.hd-stats { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid rgba(var(--bt), .08); }
+.hd-stat { padding: 18px 20px; border-right: 1px solid rgba(var(--bt), .08); min-width: 0; }
 .hd-stat:last-child { border-right: 0; }
 .hd-stat b { display: block; font: 500 28px/1 var(--font-sans); color: var(--text-heading); margin-top: 8px; font-variant-numeric: tabular-nums; }
 .hd-stat.n b { color: #ff9f2e; }

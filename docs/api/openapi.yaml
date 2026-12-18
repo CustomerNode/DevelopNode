@@ -7615,6 +7615,110 @@ paths:
         "500":
           $ref: "#/components/responses/ServerError"
 
+  /api/claude-login/start:
+    post:
+      tags: [Auth]
+      summary: Start a Claude Code sign-in that any device can finish
+      operationId: claudeLoginStart
+      description: |
+        Runs the sign-in on this machine without a terminal. The reply carries
+        the sign-in link once it is known; the device that asked opens it and
+        sends back the code the sign-in page shows. Starting again cancels a
+        sign-in still in progress. Owner only.
+      responses:
+        "200":
+          description: Sign-in started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaudeLoginState"
+        "403":
+          description: Not the owner
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /api/claude-login/{run_id}:
+    get:
+      tags: [Auth]
+      summary: Read the state of a sign-in
+      operationId: claudeLoginState
+      parameters:
+        - name: run_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Current state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaudeLoginState"
+        "403":
+          description: Not the owner
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/claude-login/{run_id}/code:
+    post:
+      tags: [Auth]
+      summary: Send the code the sign-in page showed
+      operationId: claudeLoginCode
+      parameters:
+        - name: run_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+      responses:
+        "200":
+          description: Code accepted; the sign-in is being checked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaudeLoginState"
+        "400":
+          description: The code could not be sent (empty, or the sign-in is not waiting for one)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaudeLoginState"
+        "403":
+          description: Not the owner
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/claude-login/{run_id}/cancel:
+    post:
+      tags: [Auth]
+      summary: Cancel a sign-in
+      operationId: claudeLoginCancel
+      parameters:
+        - name: run_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Cancelled (or already gone)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "403":
+          description: Not the owner
+
   # ==========================================================================
   # Tests (test_api.py)
   # ==========================================================================
@@ -9956,6 +10060,24 @@ components:
         ok:
           type: boolean
           example: true
+
+    ClaudeLoginState:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        error:
+          type: string
+        id:
+          type: string
+        state:
+          type: string
+          enum: [starting, link, checking, done, failed, cancelled]
+        url:
+          type: string
+          description: The sign-in link; empty until the sign-in has printed it
+        message:
+          type: string
 
     OkMessage:
       type: object

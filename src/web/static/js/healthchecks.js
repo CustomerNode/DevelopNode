@@ -519,12 +519,91 @@ var _claudeLoggedIn = true; // assume ok until first poll says otherwise
 registerHealthCheck('claude-auth', {
     label: 'Not Logged In to Claude',
     icon: '<svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><line x1="12" y1="16" x2="12" y2="19"/></svg>',
-    message: 'DevelopNode requires an active Claude Code login. Click below to open the login flow, then come back here — it will reconnect automatically.',
+    message: 'DevelopNode requires an active Claude Code login. Sign in below, from this computer or your phone; it reconnects by itself.',
     test: function() { return _claudeLoggedIn; },
     action: {
         text: 'Log In to Claude',
-        onClick: function() {
-            fetch('/api/auth-login', { method: 'POST' });
+        onClick: function(ev) {
+            var wrap = ev && ev.target && ev.target.closest('.hb-action');
+            if (wrap) _claudeLoginFlow(wrap);
+            else fetch('/api/auth-login', { method: 'POST' });
         }
     }
 });
+
+/* Sign in from any device: the server runs Claude's login, this page shows
+ * its link and sends back the code the sign-in page gives. A server too old
+ * for the routes (404) falls back to the login window on the desktop. */
+function _claudeLoginFlow(wrap) {
+    var runId = null, timer = null;
+    function esc(t) { return String(t || '').replace(/[&<>"']/g, function(c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+    function draw(d) {
+        if (!d) return;
+        var msg = d.message ? '<div class="hb-login-msg" style="margin-top:10px;opacity:.85">' + esc(d.message) + '</div>' : '';
+        if (d.state === 'starting') {
+            wrap.innerHTML = '<div class="hb-login">Getting the sign-in link…</div>';
+        } else if (d.state === 'link' || d.state === 'checking') {
+            if (!wrap.querySelector('.hb-login-code')) {
+                wrap.innerHTML = '<div class="hb-login" style="display:flex;flex-direction:column;gap:10px;align-items:center;max-width:340px;margin:0 auto">'
+                    + '<a class="hb-btn hb-login-link" target="_blank" rel="noopener" href="' + esc(d.url) + '">1. Open the Claude sign-in page</a>'
+                    + '<input class="hb-login-code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="2. Paste the code it shows" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--border,#444);background:var(--bg-secondary,#111);color:inherit;font:inherit">'
+                    + '<button class="hb-btn hb-login-send">Finish sign-in</button>'
+                    + '<div class="hb-login-note"></div></div>';
+                wrap.querySelector('.hb-login-send').onclick = send;
+                wrap.querySelector('.hb-login-code').onkeydown = function(e) { if (e.key === 'Enter') send(); };
+            }
+            var btn = wrap.querySelector('.hb-login-send');
+            btn.disabled = d.state === 'checking';
+            btn.textContent = d.state === 'checking' ? 'Checking…' : 'Finish sign-in';
+            wrap.querySelector('.hb-login-note').innerHTML = msg;
+        } else if (d.state === 'done') {
+            wrap.innerHTML = '<div class="hb-login">Signed in. Reconnecting…</div>';
+            _recheckAuth();
+        } else {
+            wrap.innerHTML = '<div class="hb-login">' + esc(d.message || 'The sign-in stopped.') + '</div>'
+                + '<button class="hb-btn hb-login-again" style="margin-top:10px">Try again</button>';
+            wrap.querySelector('.hb-login-again').onclick = function() { _claudeLoginFlow(wrap); };
+        }
+    }
+    function poll() {
+        clearTimeout(timer);
+        if (!runId) return;
+        fetch('/api/claude-login/' + runId, { cache: 'no-store' })
+            .then(function(r) { return r.json(); })
+            .then(function(d) {
+                draw(d);
+                if (d.ok && (d.state === 'starting' || d.state === 'link' || d.state === 'checking')) timer = setTimeout(poll, 1000);
+            })
+            .catch(function() { timer = setTimeout(poll, 2000); });
+    }
+    function send() {
+        var box = wrap.querySelector('.hb-login-code');
+        var code = box ? box.value.trim() : '';
+        if (!code) { box && box.focus(); return; }
+        draw({ state: 'checking', url: '' });
+        fetch('/api/claude-login/' + runId + '/code', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: code })
+        }).then(function(r) { return r.json(); }).then(function(d) { draw(d); poll(); })
+          .catch(function() { poll(); });
+    }
+    draw({ state: 'starting' });
+    fetch('/api/claude-login/start', { method: 'POST' })
+        .then(function(r) {
+            if (r.status === 404) { fetch('/api/auth-login', { method: 'POST' }); return null; }
+            return r.json();
+        })
+        .then(function(d) {
+            if (!d) { wrap.innerHTML = '<div class="hb-login">The login window opened on the computer.</div>'; return; }
+            if (!d.ok) { draw({ state: 'failed', message: d.error }); return; }
+            runId = d.id; draw(d); poll();
+        })
+        .catch(function() { draw({ state: 'failed', message: 'Could not reach DevelopNode.' }); });
+}
+
+function _recheckAuth() {
+    fetch('/api/auth-status', { cache: 'no-store' })
+        .then(function(r) { return r.json(); })
+        .then(function(d) { _claudeLoggedIn = !!d.loggedIn; _currentFailId = null; _runHealthChecks(); })
+        .catch(function() {});
+}

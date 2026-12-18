@@ -17,9 +17,10 @@
   var bar = null, mast = null, pill = null, counts = null, moved = [], timer = null;
 
   // The session tiles' own status marks (session-verb.js GLYPH / the pickaxe picture with its colour filter).
-  var LABEL = { needs: 'Needs you', working: 'Working', standby: 'Standby', done: 'Done' };
+  var LABEL = { all: 'All', needs: 'Needs you', working: 'Working', standby: 'Standby', done: 'Done' };
   var _svg = function (g) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + g + '</svg>'; };
   var ICON = {
+    all: _svg('<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 10h16M4 15h16"/>'),
     needs: _svg('<circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v5.5"/><path d="M12 16.5h.01"/>'),
     working: '<img src="/static/svg/pickaxe.svg" alt="" style="filter:brightness(0) saturate(100%) invert(55%) sepia(78%) saturate(1000%) hue-rotate(215deg)">',
     standby: _svg('<circle cx="12" cy="12" r="9.5"/><path d="M10 9v6"/><path d="M14 9v6"/>'),
@@ -49,17 +50,18 @@
     counts = document.createElement('div');
     counts.className = 'vn-foot-counts';
     counts.setAttribute('aria-label', 'Sessions by status');
-    counts.innerHTML = ['needs', 'working', 'standby', 'done'].map(function (k) {
+    counts.innerHTML = ['all', 'needs', 'working', 'standby', 'done'].map(function (k) {
       return '<span class="vn-ct ' + k + '" data-ct="' + k + '" role="button" tabindex="0" aria-pressed="false" title="Show only ' + LABEL[k] +
         '"><span class="vn-ct-ic">' + ICON[k] + '</span><b>-</b></span>';
     }).join('');
     // Each count is a filter (the funnel's own status chips, app.js toggleSessionFilter): several may be on;
-    // turning the last one off shows every session again.
+    // turning the last one off shows every session again.  All drops every filter (app.js clearSessionFilters).
     var pick = function (e) {
       var ct = e.target.closest && e.target.closest('.vn-ct[data-ct]');
       if (!ct || typeof window.toggleSessionFilter !== 'function') return;
       e.preventDefault();
-      window.toggleSessionFilter(CHIP[ct.dataset.ct]);
+      if (ct.dataset.ct === 'all') { if (typeof window.clearSessionFilters === 'function') window.clearSessionFilters(); }
+      else window.toggleSessionFilter(CHIP[ct.dataset.ct]);
       syncCountFilters();
     };
     counts.addEventListener('click', pick);
@@ -191,6 +193,7 @@
     // A New session counts under Needs you, as the Needs-you filter shows it (session-verb.js filterBucket).
     var needs = (typeof c.needs === 'number' && c.new) ? c.needs + c.new : c.needs;
     set('needs', needs); set('working', c.working); set('standby', c.standby); set('done', c.done);
+    set('all', typeof c.done === 'number' ? (Number(needs) || 0) + c.working + c.standby + c.done : c.done);
     // While anything works, the count's pickaxe swings like the session boxes' (topbar.css, hairline-sync.js keeps
     // it in step with them).
     var wk = counts.querySelector('.vn-ct.working');
@@ -204,13 +207,20 @@
     if (!counts || typeof window._activeSessionFilters !== 'function') return;
     var cur; try { cur = window._activeSessionFilters(); } catch (_e) { return; }
     var any = false;
-    counts.querySelectorAll('.vn-ct[data-ct]').forEach(function (b) {
+    counts.querySelectorAll('.vn-ct[data-ct]:not(.all)').forEach(function (b) {
       var on = cur.has(CHIP[b.dataset.ct]);
       if (on) any = true;
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
       b.title = (on ? 'Showing only this · click to stop' : 'Show only ') + (on ? '' : LABEL[b.dataset.ct]);
     });
+    // All is lit while no filter at all is on (every session shows).
+    var all = counts.querySelector('.vn-ct.all'), none = cur.size === 0;
+    if (all) {
+      all.classList.toggle('on', none);
+      all.setAttribute('aria-pressed', none ? 'true' : 'false');
+      all.title = none ? 'Showing all sessions' : 'Show all sessions';
+    }
     counts.classList.toggle('filtering', any);
   }
 

@@ -485,15 +485,16 @@ function _hpCounts() {
   }
   return Object.assign(out, (typeof _localProjectCounts === 'function') ? _localProjectCounts() : {});
 }
-/** The picker's three count cells for one project (app.js _renderProjectOverlay). */
-function _hpCountCells(c) {
+/** The picker's three count cells for one project (app.js _renderProjectOverlay),
+ *  then All: every session of the project (its family when folded). */
+function _hpCountCells(c, total) {
   const groups = (typeof _PS_GROUPS !== 'undefined') ? _PS_GROUPS : ['needs', 'standby', 'working'];
   const label = (typeof _PS_LABEL !== 'undefined') ? _PS_LABEL : { needs: 'Needs you', standby: 'Standby', working: 'Working' };
   return '<span class="ps-cols">' + groups.map(g => {
     const n = c ? (c[g] || 0) : null;
     return n ? `<span class="ps-n vs-${g}" title="${n} ${label[g].toLowerCase()}">${n}</span>`
              : `<span class="ps-n zero">${n === null ? '' : '\u00b7'}</span>`;
-  }).join('') + '</span>';
+  }).join('') + `<span class="ps-n ps-all" title="${total || 0} in all">${total || 0}</span></span>`;
 }
 
 /** The projects as a tree: each sub-project under its parent, indented by
@@ -594,6 +595,13 @@ function _hpToggleFold(e, enc) {
   if (side) side.innerHTML = _hpSideHtml();
 }
 
+/** A project's session total for the All column: the open project's from the
+ *  list it shows (what All opens), any other's from the project list. */
+function _hpAllOf(enc, act, by) {
+  if (enc === act && typeof allSessions !== 'undefined' && allSessions.length) return allSessions.length;
+  return (by.get(enc) || {}).session_count || 0;
+}
+
 function _hpSideHtml() {
   const act = _hpActiveEnc();
   if (_hpFoldFor !== act) { _hpFoldFor = act; _hpFoldTaps = new Map(); }
@@ -602,7 +610,8 @@ function _hpSideHtml() {
   const groups = (typeof _PS_GROUPS !== 'undefined') ? _PS_GROUPS : ['needs', 'standby', 'working'];
   const label = (typeof _PS_LABEL !== 'undefined') ? _PS_LABEL : { needs: 'Needs you', standby: 'Standby', working: 'Working' };
   const head = '<div class="ps-head hd-ps-head" aria-hidden="true"><span></span>'
-    + groups.map(g => `<span title="${label[g]}">${typeof _psIcon === 'function' ? _psIcon(g) : ''}</span>`).join('') + '</div>';
+    + groups.map(g => `<span title="${label[g]}">${typeof _psIcon === 'function' ? _psIcon(g) : ''}</span>`).join('')
+    + '<span class="ps-all-h" title="All sessions">All</span></div>';
   const all = _hpProjects();
   const by = new Map(all.map(p => [p.encoded, p]));
   const kidsOf = enc => all.filter(p => p.parent === enc && p.encoded !== enc);
@@ -644,7 +653,7 @@ function _hpSideHtml() {
     return `<button type="button" class="hd-proj${p.encoded === sel ? ' on' : ''}${kid}" data-enc="${escHtml(p.encoded)}" data-depth="${depth}" onclick="_hpChoose(this.dataset.enc)" ondblclick="_hpOpenProject(this.dataset.enc)" oncontextmenu="_hpProjectMenu(event, this.dataset.enc)"${typeof _projectHoverText === 'function' ? ` title="${escHtml(_projectHoverText(p))}"` : ''}>`
       + _hpMono(name, depth ? 24 : 28)
       + `<span class="hd-pt"><span class="nm-line"><span class="nm">${escHtml(name)}</span>${fold}</span><span class="s">${p.session_count || 0} session${p.session_count === 1 ? '' : 's'}${last ? ' · ' + _hpAgo(last) : ''}</span>${fam.length && !open ? '<span class="s in">' + fam.length + ' sub-project' + (fam.length === 1 ? '' : 's') + ' inside</span>' : ''}</span>`
-      + _hpCountCells(c)
+      + _hpCountCells(c, (fam.length && !open ? [p.encoded].concat(fam) : [p.encoded]).reduce((n, enc) => n + _hpAllOf(enc, act, by), 0))
       + `</button>`;
   }).join('');
   return head + rows + `<button type="button" class="hd-proj hd-add" onclick="_hpAddProject()"><span class="hd-mono hd-mono-add">+</span><span class="hd-pt"><span class="nm">Add a project</span></span></button>`;
@@ -679,7 +688,8 @@ function _hpPaneHtml() {
   return `<div class="hd-hero${an}">${_hpMono(name, 40)}<div class="hd-ht"><h2 class="hd-name">${escHtml(name)}</h2>`
     + `<div class="hd-sub">${v.last ? 'Last active ' + _hpAgo(v.last) : (p ? (p.session_count || 0) + ' sessions' : '')}</div></div>`
     + `<button type="button" class="hd-open" id="hd-open" onclick="_hpOpenProject('${enc}')">Open <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg></button></div>`
-    + `<div class="hd-stats${an}"><div class="hd-stat hd-go${v.needs ? ' n' : ''}" role="button" tabindex="0" title="Open the sessions that need you" onclick="_hpOpenFiltered('${enc}','needs')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();_hpOpenFiltered('${enc}','needs')}"><div class="sm">Needs you</div><b>${v.needs}</b></div>`
+    + `<div class="hd-stats${an}"><div class="hd-stat hd-go hd-all" role="button" tabindex="0" title="Open all of its sessions, no filter" onclick="_hpOpenFiltered('${enc}', null)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();_hpOpenFiltered('${enc}', null)}"><div class="sm">All</div><b>${v.live ? allSessions.length : (p ? (p.session_count || 0) : '–')}</b></div>`
+    + `<div class="hd-stat hd-go${v.needs ? ' n' : ''}" role="button" tabindex="0" title="Open the sessions that need you" onclick="_hpOpenFiltered('${enc}','needs')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();_hpOpenFiltered('${enc}','needs')}"><div class="sm">Needs you</div><b>${v.needs}</b></div>`
     + `<div class="hd-stat hd-go w" role="button" tabindex="0" title="Open the sessions that are working" onclick="_hpOpenFiltered('${enc}','working')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();_hpOpenFiltered('${enc}','working')}"><div class="sm">Working</div><b>${v.working}</b></div>`
     + `<div class="hd-stat"><div class="sm">Active this week</div><b>${week}</b>${_hpSpark(v.daily)}</div></div>`
     + `<div class="hd-lists${an}" id="hp-attention"><div><div class="sm">Needs you</div>${needs}</div><div><div class="sm">Working</div>${run}</div></div>`;
@@ -710,7 +720,7 @@ function _hpOpenProject(enc) {
   if (typeof selectProjectFromOverlay === 'function') selectProjectFromOverlay(enc);
 }
 /** A count on the homepage (Needs you, Working): open the project's sessions
- *  with only that filter on.  The filter is written under the key the session
+ *  with only that filter on; All (chip null) opens them with no filter.  The filter is written under the key the session
  *  list will read once the project is open (another project turns All
  *  projects off, so its own folder name). */
 function _hpOpenFiltered(enc, chip) {
@@ -718,7 +728,7 @@ function _hpOpenFiltered(enc, chip) {
   const key = enc === _hpActiveEnc() && window.VNAllProjects ? VNAllProjects.settingsKey() : enc;
   try {
     const all = JSON.parse(localStorage.getItem('vnSessionFilters') || '{}') || {};
-    all[key] = [chip];
+    if (chip) all[key] = [chip]; else delete all[key];   // All: no filter
     localStorage.setItem('vnSessionFilters', JSON.stringify(all));
   } catch (e) { /* private mode: open unfiltered */ }
   if (typeof _resetSessionWindow === 'function') _resetSessionWindow();

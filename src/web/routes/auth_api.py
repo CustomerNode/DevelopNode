@@ -7,7 +7,7 @@ import subprocess
 import shutil
 import sys
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 
 bp = Blueprint('auth_api', __name__)
 
@@ -74,3 +74,51 @@ def api_auth_login():
         return jsonify({"ok": True})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# ---- Sign in from any device (the phone included) ----
+# The sign-in runs here, without a terminal; the browser that asked gets the
+# link and sends back the code the sign-in page shows.
+
+@bp.route("/api/claude-login/start", methods=["POST"])
+@local_only
+def api_claude_login_start():
+    from .. import claude_login
+    try:
+        run = claude_login.start()
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+    return jsonify({"ok": True, **run.public()})
+
+
+@bp.route("/api/claude-login/<run_id>", methods=["GET"])
+@local_only
+def api_claude_login_state(run_id):
+    from .. import claude_login
+    run = claude_login.get(run_id)
+    if run is None:
+        return jsonify({"ok": False, "error": "No such sign-in. Start it again."}), 404
+    return jsonify({"ok": True, **run.public()})
+
+
+@bp.route("/api/claude-login/<run_id>/code", methods=["POST"])
+@local_only
+def api_claude_login_code(run_id):
+    from .. import claude_login
+    run = claude_login.get(run_id)
+    if run is None:
+        return jsonify({"ok": False, "error": "No such sign-in. Start it again."}), 404
+    err = run.send_code((request.get_json(silent=True) or {}).get("code", ""))
+    if err:
+        return jsonify({"ok": False, "error": err, **run.public()}), 400
+    return jsonify({"ok": True, **run.public()})
+
+
+@bp.route("/api/claude-login/<run_id>/cancel", methods=["POST"])
+@local_only
+def api_claude_login_cancel(run_id):
+    from .. import claude_login
+    run = claude_login.get(run_id)
+    if run is not None:
+        run.cancel()
+    return jsonify({"ok": True})

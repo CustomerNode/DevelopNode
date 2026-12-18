@@ -166,6 +166,7 @@ html.vn-has-topbar .vn-foot-counts .needs { color: #f59e0b; }
 html.vn-has-topbar .vn-foot-counts .working { color: var(--accent, #8b7cf6); }
 html.vn-has-topbar .vn-foot-counts .standby { color: rgb(40, 190, 175); }
 html[data-theme="light"].vn-has-topbar .vn-foot-counts .standby { color: rgb(10, 135, 125); }
+html.vn-has-topbar .vn-foot-counts .all { color: var(--text-heading, var(--text-primary)); }
 html.vn-has-topbar .vn-foot-counts .done { color: var(--text-secondary); }
 html.vn-has-topbar .vn-foot-counts .done .vn-ct-ic { color: var(--text-faint, var(--text-muted)); }
 /* Each count is a filter: tap to show only that status, several at once; the others go quiet while any is on. */

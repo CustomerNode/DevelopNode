@@ -246,15 +246,25 @@ def test_home_is_a_project_chooser(browser):
         assert app.eval("() => document.querySelector('#hd-side .hd-proj.on').dataset.enc") == PROJECT
         app.page.wait_for_function("(e) => (document.querySelector('.hd-proj[data-enc=\"' + e + '\"] .ps-n.vs-needs') || {}).textContent === '2'",
                                    arg=other, timeout=5000)
-        # The same three counts as the project picker: Needs you, Standby, Working.
-        assert app.eval("(e) => Array.from(document.querySelectorAll('.hd-proj[data-enc=\"' + e + '\"] .ps-n')).map(n => n.textContent)", other) == ["2", "1", "1"]
-        assert app.eval("() => document.querySelectorAll('.hd-ps-head > span').length") == 4
+        # The same three counts as the project picker: Needs you, Standby, Working; then All, every session.
+        assert app.eval("(e) => Array.from(document.querySelectorAll('.hd-proj[data-enc=\"' + e + '\"] .ps-n')).map(n => n.textContent)", other) == ["2", "1", "1", "9"]
+        assert app.eval("() => document.querySelectorAll('.hd-ps-head > span').length") == 5
+        assert app.eval("() => document.querySelector('.hd-ps-head .ps-all-h').textContent") == "All"
         app.eval("(e) => document.querySelector('.hd-proj[data-enc=\"' + e + '\"]').click()", other)
         assert app.eval("() => document.querySelector('.hd-name').textContent") == "Other"
         assert app.eval("() => Array.from(document.querySelectorAll('#hd-pane .hd-lists .hd-r .t')).map(e => e.textContent)") == \
             ["Pick a pricing tier", "Approve the release", "Write the docs"]
         assert app.eval("() => document.querySelector('.hd-stat.n b').textContent") == "2"
         assert app.eval("() => document.querySelector('.hd-stat:last-child b').textContent") == "7"
+        # All, first of the stats: every session of the project, and it opens them with no filter on.
+        assert app.eval("() => document.querySelector('.hd-stat:first-child').classList.contains('hd-all')")
+        assert app.eval("() => document.querySelector('.hd-stat.hd-all b').textContent") == "9"
+        app.eval("(e) => { localStorage.setItem('vnSessionFilters', JSON.stringify({[e]: ['needs']})); window.__opened = null; "
+                 "const keep = window.selectProjectFromOverlay; window.selectProjectFromOverlay = (x) => { window.__opened = x; }; "
+                 "document.querySelector('.hd-stat.hd-all').click(); window.selectProjectFromOverlay = keep; }", other)
+        assert app.eval("() => window.__opened") == other
+        assert app.eval("(e) => (JSON.parse(localStorage.getItem('vnSessionFilters') || '{}'))[e] === undefined", other)
+        app.eval("(e) => _hpChoose(e)", other)
         # Choosing previews only: the open project has not changed.
         assert app.eval("() => localStorage.getItem('activeProject')") == PROJECT
         # A live update keeps the choice.

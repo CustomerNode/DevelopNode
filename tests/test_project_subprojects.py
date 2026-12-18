@@ -753,7 +753,7 @@ def test_home_screen_folds_open_only_down_to_the_open_project(browser):
         # its row carries Atlas's counts too (1+2 need you, 2+1 working).
         app.page.evaluate(show, "proj-alpha")
         assert rows() == ["Alpha >", "Beta", "Gamma"], rows()
-        cells = app.eval("""() => [...document.querySelectorAll(".hd-proj[data-enc='proj-alpha'] .ps-n")].map(n => +n.textContent || 0)""")
+        cells = app.eval("""() => [...document.querySelectorAll(".hd-proj[data-enc='proj-alpha'] .ps-n:not(.ps-all)")].map(n => +n.textContent || 0)""")
         want = app.eval("""() => { const c = _hpCounts(), a = c['proj-alpha'] || {}, t = c['proj-atlas'] || {};
           return ['needs', 'standby', 'working'].map(g => (a[g] || 0) + (t[g] || 0)); }""")
         assert cells == want and sum(want) > 0, (cells, want)

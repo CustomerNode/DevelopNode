@@ -29,6 +29,22 @@
     try { return (typeof liveSessionId !== 'undefined' && liveSessionId) || ''; } catch (e) { return ''; }
   }
 
+  // A summary's own request box (last-card.js, `.lm-ya`) on screen already
+  // shows the request, so the bar would say it a second time right above it.
+  // Newest first: once a box is above the screen, every older one is too.
+  function _requestBoxInView(container) {
+    var boxes = container.querySelectorAll('.lm .lm-ya:not([hidden])');
+    if (!boxes.length) return false;
+    var c = container.getBoundingClientRect();
+    for (var i = boxes.length - 1; i >= 0; i--) {
+      var r = boxes[i].getBoundingClientRect();
+      if (!r.height) continue;
+      if (r.bottom <= c.top) return false;
+      if (r.top < c.bottom) return true;
+    }
+    return false;
+  }
+
   // Ask the server for the session's newest prompt once, when the page holds none.
   function _fetchPrompt(sid, done) {
     if (!sid || _fetched[sid]) return;
@@ -120,11 +136,15 @@
         }
       }
 
-      if (pinned) { show(_getText(pinned), pinned); return; }
+      if (pinned) {
+        if (_requestBoxInView(container)) hide(); else show(_getText(pinned), pinned);
+        return;
+      }
       if (userMsgs.length) { hide(); return; }   // the prompt is on screen (or below it)
 
       // No prompt on the page: show the remembered one, or ask for it once.
       var text = sid && _lastPrompt[sid];
+      if (text && _requestBoxInView(container)) { hide(); return; }
       if (text) { show(text, 'remembered:' + sid + ':' + text); return; }
       hide();
       if (sid) _fetchPrompt(sid, handler);

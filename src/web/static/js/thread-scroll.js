@@ -451,17 +451,15 @@
     if (msgs > RERENDER_NODE_THRESHOLD) return;
     if (!msgs && !other) return;
     var card = msgs ? _cardJustLanded(records) : null;
-    if (card) { _showCardEnd(card); return; }
+    if (card) { _showCardTop(card); return; }
     _noteArrival(msgs);
   }
 
-  // ── An end-of-turn card lands at the bottom of the thread ───────────────
-  // The one exception to D: a newly arrived summary card scrolls the thread to
-  // its very end, ALWAYS, whatever the Auto scroll setting and wherever the
-  // reader is, so the card's last section (Review & respond, with its answer
-  // buttons) shows whole instead of as the folded bar at the bottom edge
-  // (hairline-fit.js). A card taller than the screen keeps its Summary one tap
-  // away in that bar at the top edge. Do not hold it back for a reader who
+  // ── An end-of-turn card is aligned by its title ─────────────────────────
+  // The one exception to D: a newly arrived summary card scrolls its title to
+  // the top, ALWAYS, whatever the Auto scroll setting and wherever the reader
+  // is, so the card is read from its first line, never from its last section.
+  // Do not hold it back for a reader who
   // scrolled away: with Auto scroll off the thread never follows the work, so
   // the reader is usually screens behind when the card lands. The only wait
   // is a finger on the glass: the jump happens the moment the swipe ends.
@@ -484,35 +482,42 @@
   // thread code): one landing, not two.
   var _landing = null;
 
-  function _showCardEnd(el) {
+  function _showCardTop(el) {
     if (!el || _landing === el) return;
     _landing = el;
     var waited = 0;
     (function start() {
       if (_driving && waited++ < 30) { setTimeout(start, 100); return; }
-      _settleCardEnd(el);
+      _settleCardTop(el);
     })();
   }
 
-  /** Public: land this `.msg` (holding a card): the thread goes to its end. */
+  /** Public: align this `.msg` (holding a card) by its title. */
   function landCard(el) {
     if (!_logEl || !el || !_logEl.contains(el)) return;
-    _showCardEnd(el);
+    _showCardTop(el);
   }
 
-  function _settleCardEnd(el) {
+  function _settleCardTop(el) {
     var landed = Date.now();
     var go = function () {
       // A scroll by the reader after the card landed wins over the settle passes.
       if (!_logEl || !el.isConnected || _driving || _lastDriveAt > landed || !_finalIsCard()) return;
-      scrollToBottom();
+      var t = _finalBoxScrollTop();
+      if (t == null) return;
+      _logEl.scrollTop = t;
+      _markSelf();
+      // No longer at the bottom: holdBottom() (composer redraw on the turn's
+      // end) must not pull the view back down to the card's last line.
+      if (!_tailInView()) _atBottom = false;
+      _clearNew();
+      _renderPill();
     };
     go();
-    // The card can still grow after it is drawn (fonts, pictures, the edge
-    // bars hairline-fit.js adds): settle again, and follow every change of
-    // its height for a short while. Clamped to the old bottom, the view
-    // otherwise stops short and Review & respond shows only as the folded
-    // bar at the bottom edge.
+    // The card, or what sits above it, can still change height after it is
+    // drawn (fonts, pictures, a collapsing reply above): settle again, and
+    // follow every change of its height for a short while, so its title stays
+    // at the top.
     try { requestAnimationFrame(go); } catch (e) { /* no rAF */ }
     setTimeout(go, 250);
     if (typeof ResizeObserver === 'function') {
@@ -527,13 +532,13 @@
   }
 
   /** Opening a session: when the thread ends on a summary card, show it
-   *  from its end (the render's own positioning ran before it grew). */
+   *  from its top (the render's own positioning ran before it grew). */
   function showFinalCard() {
     if (!_logEl || !_finalIsCard()) return;
     var boxes = _logEl.querySelectorAll('.msg');
     var el = boxes[boxes.length - 1];
     _landing = el;
-    _settleCardEnd(el);
+    _settleCardTop(el);
   }
 
   function _onScrollPassive() {
@@ -948,7 +953,11 @@
               _logEl.scrollTop - FINAL_BOX_TOP_PAD;
     // A summary card stops below the pinned "you asked" pill
     // (--vn-stick-top, last-card.css), so its Done line is not hidden.
-    if (box.querySelector && box.querySelector('.lm') && typeof getComputedStyle === 'function') {
+    // A summary that opens with its own request box (last-card.js, `.lm-ya`)
+    // leaves no room: the pill steps aside while that box is on screen
+    // (sticky-user-msg.js), so room for it would be an empty strip above the card.
+    var ya = box.querySelector ? box.querySelector('.lm .lm-ya') : null;
+    if (box.querySelector && box.querySelector('.lm') && !(ya && !ya.hidden) && typeof getComputedStyle === 'function') {
       try { top -= parseFloat(getComputedStyle(_logEl).getPropertyValue('--vn-stick-top')) || 0; } catch (e) { /* no styles (tests) */ }
     }
     var max = Math.max(0, _logEl.scrollHeight - _logEl.clientHeight);
@@ -970,14 +979,18 @@
    * is read from its start. A short one clamps to the bottom, which is the
    * same view. If the reader is already at or past that point, a second tap
    * goes all the way to the bottom, so the button can never get stuck.
-   * An end-of-turn summary card: always the very bottom, in one tap, so its
-   * Review & respond shows whole (the same place a landing card goes).
+   * An end-of-turn summary card is read from its top too: from anywhere
+   * inside it the jump goes back UP to its title; only when already at its
+   * top does a tap go on to the bottom.
    */
   function catchUp() {
     _setState(LIVE, 'catch-up');
     var target = _finalBoxScrollTop();
-    var pastTop = target != null && _logEl && _logEl.scrollTop >= target - 4;
-    if (target == null || !_logEl || _finalIsCard() || pastTop) {
+    var isCard = _finalIsCard();
+    var atCardTop = isCard && target != null && _logEl &&
+                    Math.abs(_logEl.scrollTop - target) <= 4;
+    var pastTop = !isCard && target != null && _logEl && _logEl.scrollTop >= target - 4;
+    if (target == null || !_logEl || atCardTop || pastTop) {
       scrollToBottom();
       return;
     }

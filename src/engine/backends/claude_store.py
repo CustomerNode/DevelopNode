@@ -1230,6 +1230,16 @@ class ClaudeJsonlStore(ChatStore):
                                     # drops the check's own run reads this desc.
                                     cmd = str(inp["command"])
                                     desc = cmd if len(cmd) <= 500 else cmd[:300] + " … " + cmd[-200:]
+                                elif "file_path" in inp or "notebook_path" in inp:
+                                    # The file an edit tool wrote, as the engine's
+                                    # live stream describes it (_extract_tool_desc).
+                                    # Falling through to "first key" lost the path
+                                    # whenever another key came first, so the
+                                    # summary check judged a turn without knowing
+                                    # which files it had changed.
+                                    desc = str(inp.get("file_path") or inp.get("notebook_path"))
+                                    if "content" in inp:
+                                        desc += f" (write {len(str(inp.get('content', '')))} chars)"
                                 elif "path" in inp:
                                     desc = str(inp["path"])
                                     if "content" in inp:

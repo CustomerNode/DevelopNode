@@ -14267,6 +14267,9 @@ header #git-badge-push svg, header #git-badge-pull svg, header #git-badge-sync s
 #project-overlay .ps-n.zero { color: var(--text-faint); opacity: .55; font-weight: 400; }
 #project-overlay .ps-n.vs-working { --vs: 138, 140, 255; }
 [data-theme="light"] #project-overlay .ps-n.vs-working { --vs: 90, 95, 225; }
+/* A count opens that project's sessions with only that filter on (openSessionsFiltered). */
+#project-overlay .project-item > .project-item-right .ps-n[data-chip] { cursor: pointer; border-radius: 6px; padding: 3px 0; }
+#project-overlay .project-item > .project-item-right .ps-n[data-chip]:hover { background: rgba(var(--vs, 120, 120, 120), .14); }
 #project-overlay .ps-pick { display: block; filter: brightness(0) saturate(100%) invert(55%) sepia(78%) saturate(1000%) hue-rotate(215deg); }
 #project-overlay .ps-cols-on .project-item-path { display: none; }
 #project-overlay .ps-cols-on .project-item-right { min-width: 0; }
@@ -15374,3 +15377,12 @@ html body #project-overlay .project-list.nesting .project-item.order-after::afte
 .pd-help .pd-ask { box-sizing: border-box; min-height: 64px; }
 .pd-bar .pd-status { flex: 1; min-width: 0; }
 .pd-card .pm-actions[hidden] { display: none; }
+
+/* The voice button follows the status control, clear of Send (voice.js setupVoiceButton). */
+.live-bar-row.vn-mic-left .bar-left-group { margin-right: 0; }
+.live-bar-row.vn-mic-left #live-voice-btn { margin-right: auto; }
+/* On a tablet the last buttons sat against the screen's edge, where touches
+   register poorly: keep them a finger's width in from the right. */
+@media (pointer: coarse) and (min-width: 700px) {
+  .live-bar-row { padding-right: 24px; }
+}

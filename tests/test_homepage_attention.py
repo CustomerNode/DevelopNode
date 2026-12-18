@@ -277,3 +277,67 @@ def test_home_is_a_project_chooser(browser):
         assert not app.errors, app.errors
     finally:
         app.close()
+
+
+@pytest.mark.slow
+def test_banner_totals_open_every_projects_matching_sessions_newest_first(browser):
+    """The "N need you" and "N working" totals in the Home banner open the All
+    projects view with only that filter on, sorted newest first."""
+    rows = _sessions(6, live=(1, 2))
+    app = _home(browser, rows)
+    try:
+        app.push_many("session_state", [
+            {"session_id": rows[1]["id"], "state": "waiting", "cwd": CWD},
+            {"session_id": rows[2]["id"], "state": "working", "cwd": CWD},
+        ])
+        app.page.wait_for_function("document.querySelector('.hd-banner .hb-n.hb-go') !== null"
+                                   " && document.querySelector('.hd-banner .hb-w.hb-go') !== null", timeout=5000)
+        assert app.eval("() => document.querySelector('.hd-banner .hb-n').tagName") == "BUTTON"
+        # Record where the tap goes instead of running a whole project switch.
+        app.eval("""() => { sortMode = 'name'; sortAsc = true; localStorage.setItem('sortMode', 'name');
+                    window._picked = []; selectProjectFromOverlay = (enc) => { window._picked.push(enc); }; }""")
+        for cls, chip in (("hb-n", "needs"), ("hb-w", "working")):
+            app.eval("(c) => document.querySelector('.hd-banner .' + c).click()", cls)
+            got = app.eval("""() => ({picked: window._picked.slice(-1)[0],
+                filt: JSON.parse(localStorage.getItem('vnSessionFilters'))[VNAllProjects.ALL],
+                sort: sortMode, asc: sortAsc, saved: localStorage.getItem('sortMode')})""")
+            assert got == {"picked": app.eval("() => VNAllProjects.ALL"), "filt": [chip],
+                           "sort": "date", "asc": False, "saved": "date"}, got
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_a_tab_on_old_code_turns_the_tap_into_a_reload_that_lands_filtered(browser):
+    """A tab whose code changed on disk while it was in use would draw the tap
+    with its old code (a count that only opened the project).  live-assets.js
+    turns that tap into a reload that lands on the asked-for list: All
+    projects, only the Needs you filter, newest first."""
+    stale = {"on": False}
+
+    def versions(req):
+        return 200, {"files": {"js/app.js": 9999999999}} if stale["on"] else {"files": {}}
+
+    rows = _sessions(4, live=(1,))
+    app = _home(browser, rows, routes={"/api/static-versions": versions})
+    try:
+        app.push("session_state", {"session_id": rows[1]["id"], "state": "waiting", "cwd": CWD})
+        app.page.wait_for_function("document.querySelector('.hd-banner .hb-n') !== null", timeout=5000)
+        app.eval("() => { localStorage.setItem('sortMode', 'name'); localStorage.removeItem('vnAllProjects'); }")
+        stale["on"] = True
+        # The test page loads its scripts without the ?v= a real page has.
+        app.eval("() => document.querySelector('script[src*=\"js/app.js\"]').setAttribute('src', '/static/js/app.js?v=1')")
+        app.page.evaluate("() => VNLiveAssets.check()")
+        assert app.eval("() => VNLiveAssets.stale()")
+        stale["on"] = False
+        app.eval("() => { window.__notReloaded = true; }")
+        with app.page.expect_navigation(timeout=10000):
+            app.eval("() => document.querySelector('.hd-banner .hb-n').click()")
+        app.page.wait_for_function("typeof VNAllProjects !== 'undefined'", timeout=10000)
+        got = app.eval("""() => ({reloaded: !window.__notReloaded, all: localStorage.getItem('vnAllProjects'),
+            filt: JSON.parse(localStorage.getItem('vnSessionFilters') || '{}')['__all__'],
+            sort: localStorage.getItem('sortMode'), asc: localStorage.getItem('sortAsc')})""")
+        assert got == {"reloaded": True, "all": "1", "filt": ["needs"], "sort": "date", "asc": "false"}, got
+    finally:
+        app.close()

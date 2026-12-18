@@ -640,6 +640,36 @@ class TestSetSessionModel:
             wait_for(lambda: mock_drive.await_count == 1, timeout=5)
         assert mock_drive.call_args.args[2] == os.path.normpath(str(proj))
 
+    @pytest.mark.skipif(os.name == "nt", reason="needs a directory link")
+    def test_transcript_from_another_machine_wakes_in_its_local_folder(self, session_manager, tmp_path):
+        """A transcript carried over from another machine records only that
+        machine's folders, under that machine's name for the project.  The
+        projects folder also files the same directory under the local
+        folder's name; a wake with no folder must land there, not in the
+        engine's own directory."""
+        import json as _json
+        from web.config import _encode_cwd
+        local = tmp_path / "work" / "acme_web"
+        local.mkdir(parents=True)
+        projects = tmp_path / "projects"
+        carried = projects / "Q--Users-sam-Documents-acme-web"
+        carried.mkdir(parents=True)
+        (projects / _encode_cwd(str(local))).symlink_to(carried, target_is_directory=True)
+        tx = carried / "sm-carried.jsonl"
+        tx.write_text("\n".join([
+            _json.dumps({"type": "user", "cwd": "Q:\\Users\\sam\\Documents\\acme_web"}),
+            _json.dumps({"type": "assistant", "cwd": "Q:\\Users\\sam\\Documents"}),
+        ]) + "\n", encoding="utf-8")
+        with patch.object(session_manager._store, 'find_session_path', return_value=tx):
+            assert session_manager._transcript_cwd("sm-carried") == str(local)
+        # A carried project with no local name stays unknown: never a guess.
+        lone = projects / "Q--Users-sam-Documents-other"
+        lone.mkdir()
+        tx2 = lone / "sm-lone.jsonl"
+        tx2.write_text(_json.dumps({"cwd": "Q:\\Users\\sam\\Documents\\other"}) + "\n", encoding="utf-8")
+        with patch.object(session_manager._store, 'find_session_path', return_value=tx2):
+            assert session_manager._transcript_cwd("sm-lone") == ""
+
     def test_transcript_cwd_skips_missing_dirs_and_no_transcript(self, session_manager, tmp_path):
         import json as _json
         from web.config import _encode_cwd

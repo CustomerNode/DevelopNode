@@ -2060,10 +2060,9 @@ function _autoScrollLiveLog(logEl, msgEl) {
     if (lastAsst && _isLastMessageEl(logEl, lastAsst)) target = lastAsst;
   }
 
-  // An end-of-turn summary card is shown from its end, so its Review & respond
-  // shows whole (the same rule as a card landing, thread-scroll.js).
-  const isCard = !!(target && target.querySelector && target.querySelector('.lm'));
-  if (target && !isCard && target.offsetHeight > logEl.clientHeight) {
+  // A tall message, end-of-turn summary cards included, is read from its top
+  // (the same rule as a card landing, thread-scroll.js).
+  if (target && target.offsetHeight > logEl.clientHeight) {
     // Message is taller than the viewport — position its first line near the
     // top edge. Compute the message's top relative to the log's scroll origin
     // via getBoundingClientRect so it's correct regardless of offsetParent.

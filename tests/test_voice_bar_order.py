@@ -50,8 +50,10 @@ def test_more_button_never_lands_inside_the_recording_buttons(browser, width):
         pg.wait_for_timeout(100)   # let the More button's observer run after the re-render
         order = _bar_order(pg)
         i = order.index
-        assert i("live-image-btn") < i("voice-listening") < i("voice-cancel-btn") \
-            < i("voice-insert-btn") < i("live-voice-btn"), order
+        # The voice group follows the status control; More comes after it,
+        # just before Send, never inside the capsule.
+        assert i("bar-left-group") < i("voice-listening") < i("voice-cancel-btn") \
+            < i("voice-insert-btn") < i("live-voice-btn") < i("live-image-btn"), order
         # The three recording buttons touch: one capsule, nothing between them
         boxes = pg.evaluate("""() => ['.voice-cancel-btn', '.voice-insert-btn', '#live-voice-btn']
             .map(s => document.querySelector(s).getBoundingClientRect()).map(r => [r.left, r.right])""")
@@ -60,3 +62,20 @@ def test_more_button_never_lands_inside_the_recording_buttons(browser, width):
         pg.evaluate("document.querySelector('.voice-insert-btn').click()")
         pg.wait_for_function("document.getElementById('live-input-ta').value === 'fix the header'")
         assert pg.evaluate("window.__sent") == 0
+
+
+
+@pytest.mark.parametrize("width", [1400, 1024, 390])
+def test_mic_sits_left_away_from_send(browser, width):
+    """The voice button follows the status control, with More between it and
+    Send, so a near miss on Send never starts a recording."""
+    pg = _open(browser, width, extra_init=REAL_FAKE_MIC)
+    pg.evaluate("() => { for (const id of ['vn-splash', 'health-blocker']) document.getElementById(id)?.remove(); }")
+    pg.wait_for_selector("#live-image-btn", state="attached")
+    pg.evaluate("() => { const t = document.getElementById('live-input-ta'); t.value = 'draft text'; t.dispatchEvent(new Event('input')); }")
+    order = _bar_order(pg)
+    i = order.index
+    assert i("bar-left-group") < i("live-voice-btn") < i("live-image-btn") < i("live-send-btn"), order
+    gap = pg.evaluate("""() => document.querySelector('.live-send-btn-send').getBoundingClientRect().left
+        - document.getElementById('live-voice-btn').getBoundingClientRect().right""")
+    assert gap > 60, gap

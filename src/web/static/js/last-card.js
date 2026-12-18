@@ -824,9 +824,11 @@
     // what was asked for is in place is otherwise left to be worked out from
     // the sentence.  Only the three known words are drawn.
     const stWord = typeof m.stands === 'string' && Object.prototype.hasOwnProperty.call(STANDS_WORDS, m.stands) ? STANDS_WORDS[m.stands] : '';
+    // The status line (Needs you, Check it · applied, Flag) leads; the
+    // request the summary answers sits right under it, above the path.
     h += '<div class="lm-head"><div class="lm-pillrow"><span class="lm-pill">' + t.icon + esc(m.pill || t.label) + '</span>' +
       (stWord ? '<span class="lm-stands">' + stWord + '</span>' : '') +
-      '<button type="button" class="lm-flag" title="Flag this summary as bad: this session redoes it, and a DevelopNode session fixes the summary rules" aria-haspopup="dialog">' + I.flag + 'Flag</button></div>' +
+      '<button type="button" class="lm-flag" title="Flag this summary as bad: this session redoes it, and a DevelopNode session fixes the summary rules" aria-haspopup="dialog">' + I.flag + 'Flag</button></div>' + _youAskedBox(m) +
       (ti ? pathH + '<h3 class="lm-headline lm-title' + (/^[BDEFHIKLMNPRbhiklmnpr]/.test(ti) ? ' stem' : '') + '">' + inl(ti) + '</h3><p class="lm-subtitle">' + inl(m.headline) + '</p>'
           : '<h3 class="lm-headline">' + inl(m.headline) + '</h3>' + (m.context ? '<p class="lm-context"><b>Working on</b> ' + inl(m.context) + '</p>' : '')) +
       // Explain more belongs to the top block, with no rule above it.
@@ -1697,7 +1699,7 @@
     if (!ms) return '';
     try { return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); } catch (_e) { return ''; }
   }
-  // ── A new card lands at the end of the thread (Review & respond whole). The scrolling
+  // ── A new card is aligned by its title when it arrives. The scrolling
   //    is ThreadScroll.landCard (thread-scroll.js). The TRIGGER is here as
   //    well, because this file reaches an open tab without a reload
   //    (live-assets.js) and the thread code does not: a tab left open can
@@ -1725,11 +1727,12 @@
   }
   function _landCard(msg, log) {
     if (window.ThreadScroll && typeof ThreadScroll.landCard === 'function') { ThreadScroll.landCard(msg); return; }
-    // Older thread code on this tab (no landCard): land it here, at the end
-    // of the thread, so Review & respond shows whole.
+    // Older thread code on this tab (no landCard): land it here, its title
+    // at the top of the thread's box.
     const go = () => {
       if (!msg.isConnected) return;
-      log.scrollTop = log.scrollHeight;
+      const top = msg.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop - 8;
+      log.scrollTop = Math.max(0, top);
     };
     go(); requestAnimationFrame(go); setTimeout(go, 250);
   }
@@ -1765,6 +1768,62 @@
     return '<div class="lm skim lm-plain">' + parts.map((p, i) => (i ? '<p>' : '<h3 class="lm-title">') + inl(p) + (i ? '</p>' : '</h3>')).join('') + '</div>';
   }
 
+  // ── The Short / Plain words / Full pick survives a redraw ─────────────
+  // A session's thread is drawn again on live updates (a new message, a status
+  // change), and every card used to come back on its first tab: someone reading
+  // Plain words was flipped back to Short.  The pick is kept per card (its JSON)
+  // and per switch on it, for this browser tab, and put back after each draw.
+  const _DEPTH_KEY = 'vnDepthPick';
+  let _depthPicks = null;
+  function _depthStore() {
+    if (_depthPicks) return _depthPicks;
+    try { _depthPicks = JSON.parse(sessionStorage.getItem(_DEPTH_KEY) || '{}') || {}; } catch (_e) { _depthPicks = {}; }
+    return _depthPicks;
+  }
+  function _depthHash(str) {
+    let h = 5381;
+    for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36) + ':' + str.length;
+  }
+  function _depthScope(el) {
+    return el.closest('.lm-depth-scope') || el.closest('.lm-answer');
+  }
+  function _depthScopeKey(scope) {
+    const card = scope && scope.closest('[data-card]');
+    const raw = card && card.getAttribute('data-card');
+    if (!raw) return '';
+    const name = scope.classList.contains('lm-depth-scope')
+      ? [...scope.classList].filter(c => c !== 'lm-depth-scope').sort().join('.') : 'answer';
+    return _depthHash(raw) + '|' + name;
+  }
+  function _depthRemember(btn) {
+    try {
+      const key = _depthScopeKey(_depthScope(btn));
+      if (!key) return;
+      const st = _depthStore();
+      delete st[key];
+      st[key] = btn.dataset.depth;
+      const keys = Object.keys(st);
+      for (let i = 0; i < keys.length - 300; i++) delete st[keys[i]];   // newest 300 picks
+      sessionStorage.setItem(_DEPTH_KEY, JSON.stringify(st));
+    } catch (_e) { /* never in the way */ }
+  }
+  function _depthRestore(root) {
+    try {
+      const st = _depthStore();
+      if (!root || !Object.keys(st).length) return;
+      root.querySelectorAll('.lm-depth-scope, .lm-answer').forEach(scope => {
+        const want = st[_depthScopeKey(scope)];
+        if (!want) return;
+        const btns = [...scope.querySelectorAll('.lm-depth-b')].filter(b => _depthScope(b) === scope);
+        if (!btns.some(b => b.dataset.depth === want)) return;
+        btns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.depth === want)));
+        [...scope.querySelectorAll('.lm-depth-p')].filter(p => _depthScope(p) === scope)
+          .forEach(p => { p.hidden = p.dataset.depth !== want; });
+      });
+    } catch (_e) { /* never in the way */ }
+  }
+
   function renderIn(container) {
     if (!container || !container.querySelectorAll) return;
     const fresh = !container.isConnected;
@@ -1798,6 +1857,7 @@
         _syncRecords(el);
       }
     });
+    _depthRestore(container);
     _syncCopySrc(container);
     _syncTiming();
     _tick();
@@ -1806,8 +1866,97 @@
     // "running for 0:00".  Start it again once the message is in the thread.
     if (fresh) { const again = () => { _syncTiming(); _tick(); }; setTimeout(again, 0); setTimeout(again, 400); setTimeout(again, 1500); }
     _hookSocket();
-    requestAnimationFrame(() => { _syncDone(); _syncAnswered(); _queueSoon(); _syncEarlier(); _syncRides(); });
+    requestAnimationFrame(() => { _syncDone(); _syncAnswered(); _queueSoon(); _syncEarlier(); _syncAsked(); _syncRides(); });
     _tabUse.observe(container);
+  }
+
+  // ── The request a summary answers, in a box that opens the summary ───
+  // A summary did not show the request it answers, so reading one meant
+  // scrolling back for it.  The box sits right under the status line: the
+  // session's short version of the request ("you_asked"), up to two lines.
+  // A summary without one shows the user's own words there instead (the
+  // message above it in the thread, else the card's This task line), so the
+  // box never depends on the session.  Opened, it shows the whole message.
+  function _youAskedBox(m) {
+    const own = typeof m.you_asked === 'string' ? m.you_asked.replace(/\s+/g, ' ').trim() : '';
+    const task = !own && m.zoom && typeof m.zoom.task === 'string' ? m.zoom.task.trim() : '';
+    const text = own || task;
+    // "own": no short version from the session, so _syncAsked() may put the
+    // user's message itself here.  Drawn hidden when there are no words yet.
+    return '<div class="lm-ya' + (own ? '' : ' own') + '" aria-expanded="false"' + (text ? '' : ' hidden') + '>' +
+      '<span class="lm-ya-top"><span class="lm-ya-txt"><span class="lm-ya-l">You asked</span><span class="lm-ya-s">' + esc(text) + '</span></span>' +
+      '<span class="lm-ya-chev" aria-hidden="true"></span></span>' +
+      '<span class="lm-ya-full"><span class="lm-ya-fl">Your full message</span><span class="lm-ya-ft"></span></span></div>';
+  }
+  /** The user's message a summary answers: the nearest bubble of theirs above
+   *  it.  Automated messages are not `.msg.user`, and a line a script posted
+   *  (`vn-event-msg`) is not the user's, so neither is taken. */
+  function _askedSource(card, known) {
+    const msg = card.closest('.msg');
+    if (!msg) return null;
+    if (known && known.isConnected && known.parentNode === msg.parentNode &&
+        (known.compareDocumentPosition(msg) & Node.DOCUMENT_POSITION_FOLLOWING)) return known;
+    for (let el = msg.previousElementSibling; el; el = el.previousElementSibling) {
+      const c = el.classList;
+      if (c && c.contains('msg') && c.contains('user') && !c.contains('vn-event-msg')) return el;
+    }
+    return null;
+  }
+  const _flat = s => String(s || '').replace(/\s+/g, ' ').trim();
+  // The line the composer adds for an attached picture or file ("Image:
+  // <saved path>") is an address on this machine, not something the user said.
+  const _ATTACHED = /^[ \t]*(Image|File): (?:\/|~|[A-Za-z]:[\\/])\S.*$/gm;
+  /** The user's message, two ways: `whole` names each attachment in place of
+   *  its address, `words` is only what they wrote.  The thread cuts a long
+   *  bubble, so the whole message is read from where the bubble keeps it. */
+  function _askedText(src) {
+    const body = src && src.querySelector('.msg-body');
+    const raw = src && typeof src._vnFullText === 'string' ? src._vnFullText
+      : body ? String(body.innerText || body.textContent || '') : '';
+    const text = raw.replace(/ /g, ' ');
+    return {whole: text.replace(_ATTACHED, (line, kind) => kind === 'Image' ? '(picture attached)' : '(file attached)').trim(),
+            words: text.replace(_ATTACHED, '').replace(/\n{3,}/g, '\n\n').trim()};
+  }
+  function _syncAsked() {
+    if (window.VNLastCard !== _api) return;
+    document.querySelectorAll('#live-log .lm[data-card] .lm-ya').forEach(box => {
+      const card = box.closest('.lm'), s = box.querySelector('.lm-ya-s'), ft = box.querySelector('.lm-ya-ft');
+      if (!card || !s || !ft) return;
+      const src = _askedSource(card, box._src), body = src && src.querySelector('.msg-body');
+      const kept = src && typeof src._vnFullText === 'string' ? src._vnFullText.length : -1;
+      const stamp = (body ? body.textContent.length : -1) + ':' + kept + ':' + box.clientWidth;
+      if (box._src === src && box._stamp === stamp) return;   // nothing it reads has changed
+      box._src = src; box._stamp = stamp;
+      const said = _askedText(src), full = said.whole;
+      const own = box.classList.contains('own');
+      if (own) {
+        // The words they wrote; a message that was only a picture keeps the
+        // card's This task line, and names the attachment when there is none.
+        if (box._task === undefined) box._task = s.textContent;
+        const line = said.words || box._task || full;
+        if (s.textContent !== line) s.textContent = line;
+      }
+      box.hidden = !s.textContent.trim();
+      // A second block for the whole message only when it says more than the short line.
+      const more = !own && !!full && _flat(full) !== _flat(s.textContent);
+      if (more) { if (ft.textContent !== full) ft.textContent = full; } else ft.textContent = '';
+      box.classList.toggle('has-full', more);
+      // Something to open: the whole message, or a short line cut at two lines.
+      const cut = box.classList.contains('open') ? box.classList.contains('can-open') && !more : s.scrollHeight - s.clientHeight > 2;
+      const can = more || cut;
+      box.classList.toggle('can-open', can);
+      if (can) { box.setAttribute('role', 'button'); box.tabIndex = 0; }
+      else { box.removeAttribute('role'); box.removeAttribute('tabindex'); box.classList.remove('open'); box.setAttribute('aria-expanded', 'false'); }
+    });
+  }
+  function _toggleAsked(box) {
+    if (!box || !box.classList.contains('can-open')) return;
+    // Selecting words in the open box (to copy them) is not a tap to close it.
+    const sel = typeof window.getSelection === 'function' ? window.getSelection() : null;
+    if (box.classList.contains('open') && sel && !sel.isCollapsed && sel.anchorNode && box.contains(sel.anchorNode)) return;
+    const open = box.classList.toggle('open');
+    box.setAttribute('aria-expanded', String(open));
+    _syncRides();   // the full-screen handle sits below the box, whatever its height
   }
 
   // ── Full screen: a large handle beside every summary ─────────────────
@@ -1839,6 +1988,12 @@
       const box = card.closest('#live-log') || card.parentElement;
       const room = box ? box.getBoundingClientRect().right - card.getBoundingClientRect().right : 0;
       r.classList.toggle('in', room < _RIDE_ROOM);
+      // Inside the summary the handle sits below the request box, never over
+      // it: its usual place is 52px down, so it moves down by however far the
+      // box's lower edge, plus a 12px gap, reaches past that.
+      const ya = card.querySelector('.lm-head > .lm-ya:not([hidden])');
+      const deep = ya ? Math.round(ya.getBoundingClientRect().bottom - card.getBoundingClientRect().top) - 40 : 0;
+      r.style.setProperty('--lm-ya', Math.max(0, deep) + 'px');
     });
     const log = document.getElementById('live-log');
     if (log && typeof ResizeObserver === 'function' && (!_rideObs || _rideObs.el !== log)) {
@@ -1897,7 +2052,7 @@
     ql.href = '/static/css/quiet-chat.css?v=' + Date.now();
     document.head.appendChild(ql);
   }
-  if (typeof window.addEventListener === 'function') window.addEventListener('resize', () => { clearTimeout(_syncRides._t); _syncRides._t = setTimeout(_syncRides, 150); });
+  if (typeof window.addEventListener === 'function') window.addEventListener('resize', () => { clearTimeout(_syncRides._t); _syncRides._t = setTimeout(() => { _syncAsked(); _syncRides(); }, 150); });
 
   // ── Also handled: queued messages the session sent and handled since the
   //    user last sent something directly.  One line under "Just
@@ -3738,6 +3893,9 @@
     if (window.VNLastCard !== _api || (e.key !== 'Enter' && e.key !== ' ')) return;
     const dvo = e.target && e.target.closest && e.target.closest('.lm-dvopen');
     if (dvo && dvo === e.target) { e.preventDefault(); _openDeliverable(dvo); }
+    // So is the request box that opens a summary.
+    const yab = e.target && e.target.classList && e.target.classList.contains('lm-ya') ? e.target : null;
+    if (yab && yab.classList.contains('can-open')) { e.preventDefault(); _toggleAsked(yab); }
   });
 
   // A summary's picture that no longer loads (a session deleted, moved or
@@ -3845,6 +4003,8 @@
     if (sk) { _stickJump(root, !!e.target.closest('.jump')); return; }
     const flb = e.target.closest('.lm-flag');
     if (flb) { if (!flb.disabled) _openFlag(root, flb); return; }
+    const yab = e.target.closest('.lm-ya');
+    if (yab) { _toggleAsked(yab); return; }
     const em = e.target.closest('.lm-emore');
     if (em) {
       const w = em.closest('.lm-earlier'), open = !w.classList.contains('open');
@@ -4393,6 +4553,7 @@
     if (db) {
       // A tab the person switched to counts as a choice; the one the card opened on, never.
       if (db.getAttribute('aria-pressed') !== 'true') _tabUse.note('tab', db);
+      _depthRemember(db);
       const dd = db.closest('.lm-depth-scope') || db.closest('.dd') || db.parentElement.parentElement;
       dd.querySelectorAll('.lm-depth-b').forEach(b => b.setAttribute('aria-pressed', String(b === db)));
       dd.querySelectorAll('.lm-depth-p').forEach(p => { p.hidden = p.dataset.depth !== db.dataset.depth; });
@@ -4448,12 +4609,13 @@
 /* A tab whose live-assets.js only reloads stale code while hidden never
    reloads if its window stays on screen all day.  Such a tab picks up this
    file through live-assets.js; bring the newer live-assets.js along, which
-   also reloads a stale tab after a minute with no input and nothing to lose.
+   also reloads a stale tab after a minute with no input and nothing to lose,
+   and turns a project switch on a stale tab into a reload onto the new code.
    Does nothing on a page that already runs it. */
 (function () {
   function bring() {
     try {
-      if (!document.head || !window.VNLiveAssets || window.VNLiveAssets.idleReload) return;
+      if (!document.head || !window.VNLiveAssets || window.VNLiveAssets.switchReload) return;
       if (document.querySelector('script[data-vn-live-assets-upgrade]')) return;
       const s = document.createElement('script');
       s.src = '/static/js/live-assets.js?v=' + Date.now();

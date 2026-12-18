@@ -2024,7 +2024,9 @@ class SessionManager:
         encoding matches that directory name (one transcript can hold cwd
         lines across many folders, with exactly one matching its project
         directory).  Only an
-        existing directory is returned.
+        existing directory is returned.  When no recorded folder exists on
+        this machine (a transcript carried over from another one), the answer
+        is the local folder the project directory is also filed under.
         """
         try:
             path = self._store.find_session_path(session_id)
@@ -2050,7 +2052,13 @@ class SessionManager:
                         return cwd
         except OSError:
             return ""
-        return ""
+        # A transcript carried over from another machine records no folder
+        # that exists here; its project directory's local name still does.
+        try:
+            from shared.paths import folder_of_project_dir
+            return folder_of_project_dir(path.parent)
+        except Exception:
+            return ""
 
     @classmethod
     def _cli_model_id(cls, model: Optional[str]) -> str:

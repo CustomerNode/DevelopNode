@@ -151,7 +151,11 @@ def session_own_cwd(session_id: str) -> str:
                         first = cwd
         except OSError:
             return ""
-        return first
+        if first:
+            return first
+        # Nothing this name or this transcript records exists here (a
+        # transcript carried over from another machine): the same directory
+        # may be filed under a second, local name, so keep looking.
     return ""
 
 

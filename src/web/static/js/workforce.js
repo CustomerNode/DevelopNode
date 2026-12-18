@@ -34,13 +34,22 @@ function setViewMode(mode) {
   }
   // Skip transition if same mode, or if project-switch loader is covering everything
   const _skipTransition = (viewMode === mode) || !!document.getElementById('project-switch-loader');
-  if (!_skipTransition) {
+  // A switch still fading out has not drawn yet: this one replaces it, so the
+  // earlier switch cannot land after it and put its view back on screen.
+  if (!_skipTransition || _vtPending) {
     return _viewTransition(viewMode, mode);
   }
   _setViewModeImmediate(mode, viewMode);
 }
 
+// The fade-out not yet drawn: its timer and the view still on screen.
+let _vtPending = null;
+
 function _viewTransition(prevMode, mode) {
+  if (_vtPending) {
+    clearTimeout(_vtPending.timer);
+    prevMode = _vtPending.from;
+  }
   // Set viewMode immediately to prevent double-triggers during animation
   viewMode = mode;
   // Fade out all view containers, then switch, then fade in
@@ -54,7 +63,8 @@ function _viewTransition(prevMode, mode) {
     el.style.opacity = '0';
   }
 
-  setTimeout(() => {
+  const timer = setTimeout(() => {
+    _vtPending = null;
     _setViewModeImmediate(mode, prevMode);
 
     // Gather the NOW-visible containers and fade them in
@@ -75,6 +85,7 @@ function _viewTransition(prevMode, mode) {
       }
     }, 250);
   }, 150);
+  _vtPending = { timer, from: prevMode };
 }
 
 // --- Per-project, per-view state persistence ---

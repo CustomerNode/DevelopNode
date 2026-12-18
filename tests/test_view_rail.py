@@ -188,6 +188,27 @@ def test_a_phone_has_no_view_button(browser):
         app.close()
 
 
+def test_a_second_switch_during_the_fade_is_the_one_that_stays(browser):
+    """A view switch draws after a short fade; a second switch inside it must
+    win, not be overwritten when the first one's fade ends."""
+    app = _app(browser)
+    try:
+        page = app.page
+        seen = page.evaluate("""async () => {
+            const wait = ms => new Promise(r => setTimeout(r, ms));
+            setViewMode('homepage');
+            await wait(60);
+            setViewMode('workplace');                 // inside the first switch's fade
+            const seen = [];
+            for (let i = 0; i < 12; i++) { seen.push(viewMode); await wait(25); }
+            return seen;
+        }""")
+        assert set(seen) == {"workplace"}, seen
+        assert app.eval("() => document.getElementById('homepage-container')?.style.display") == "none"
+    finally:
+        app.close()
+
+
 def test_every_place_to_go_opens_from_it_and_is_ticked(browser):
     """The menu is the one list of places: each entry opens its view and ticks it."""
     app = _app(browser)

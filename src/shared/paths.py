@@ -62,6 +62,85 @@ def encode_cwd(cwd: str) -> str:
 _WINDOWS_PATH_LIMIT = 248
 
 
+def resolve_encoded_segments(root, parts):
+    """Find the real directory under ``root`` whose encoding is ``parts``.
+
+    ``parts`` is the encoded project name split on "-".  At each level the
+    actual child directories are listed and matched by their own encoding, so
+    a name is found however many "-" it encodes to and whatever mix of
+    ``-`` / ``_`` / ``.`` it really contains.  The fixed four-segment lookahead
+    in the web's ``_decode_project`` cannot do that: ``my_long_project_name_here`` (five
+    segments) or ``a_b-c`` (mixed separators) decoded to a path that does not
+    exist.  Backtracks when a shorter match at one level strands the rest.
+    """
+    def walk(path, i, budget):
+        if i >= len(parts):
+            return path.rstrip("/") or "/"
+        if budget[0] <= 0:
+            return None
+        budget[0] -= 1
+        try:
+            children = {}
+            with os.scandir(path) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir():
+                            children.setdefault(encode_cwd(entry.name), []).append(entry.name)
+                    except OSError:
+                        continue
+        except OSError:
+            return None
+        for k in range(len(parts) - i, 0, -1):
+            for name in children.get("-".join(parts[i:i + k]), ()):
+                found = walk(path + name + "/", i + k, budget)
+                if found:
+                    return found
+        return None
+
+    # The budget bounds directory listings so a pathological tree cannot stall
+    # a request; a real project path needs one listing per path component.
+    return walk(root if root.endswith("/") else root + "/", 0, [200])
+
+
+def folder_of_project_dir(project_dir: Path) -> str:
+    """The folder on THIS machine that a project directory belongs to, or ''.
+
+    A transcript carried over from another machine records only that
+    machine's folders, and its project directory keeps that machine's name
+    for it, so neither names a folder that exists here.  What does is a
+    second name for the same directory: the projects folder holds a link to
+    it under the encoding of the local folder.  Every name the directory has
+    is tried, its own first, and the first that is the encoding of an existing
+    folder wins.
+    """
+    try:
+        project_dir = Path(project_dir)
+        real = project_dir.resolve()
+        names = [project_dir.name]
+        for entry in sorted(project_dir.parent.iterdir()):
+            try:
+                if entry.name not in names and entry.resolve() == real:
+                    names.append(entry.name)
+            except OSError:
+                continue
+    except OSError:
+        return ""
+    for name in names:
+        if "--" in name:
+            drive, rest = name.split("--", 1)
+            root, parts = drive + ":/", rest.split("-")
+        elif name.startswith("-"):
+            root, parts = "/", name.lstrip("-").split("-")
+        else:
+            continue
+        if not os.path.isdir(root):
+            continue
+        found = resolve_encoded_segments(root, parts)
+        if found and os.path.isdir(found) and encode_cwd(found) == name:
+            return found
+    return ""
+
+
 def long_path(path: Path) -> Path:
     r"""``path`` in a form Windows opens at any length (``\\?\C:\...``).
 

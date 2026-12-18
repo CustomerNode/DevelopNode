@@ -23,7 +23,9 @@
  * So no change to any file of the page can leave an open tab running old
  * code, whether or not anyone remembered to list it.  The versions come from
  * one request (GET /api/static-versions); a server without that route is
- * checked file by file, named watches only.  A file's loaded version is read
+ * checked file by file, named watches only.  The same answer carries the page
+ * template's version: a newer one than the first seen reloads the tab by the
+ * same rules as a 'reload' script.  A file's loaded version is read
  * when it is checked, not when it is watched: a script tag below this one
  * does not exist yet when this file runs.
  *
@@ -40,6 +42,7 @@
   'use strict';
 
   const CHECK_MS = 30000;
+  const _upgrade = !!(document.currentScript && document.currentScript.hasAttribute('data-vn-live-assets-upgrade'));
   const _watches = [];
 
   function _loadedVersion(sel, attr) {
@@ -86,12 +89,24 @@
     });
   }
 
+  // The page template's version (templates/index.html) in the first answer
+  // that carried one.  A newer one later means the markup changed: the tab
+  // reloads by the same rules as a changed 'reload' script.
+  let _page = 0;
+
   /** {path: mtime} for every page file, or null when the server predates it. */
   async function _allVersions() {
     try {
       const r = await fetch('/api/static-versions', { cache: 'no-store' });
       if (!r.ok) return null;
       const j = await r.json();
+      if (j && typeof j.page === 'number' && j.page > 0) {
+        if (!_page) _page = j.page;
+        else if (j.page > _page && !_stale) {
+          console.info('[live-assets] the page changed: this tab reloads the next time it is out of view');
+          _stale = true;
+        }
+      }
       return j && j.files ? j.files : null;
     } catch (_e) { return null; }
   }
@@ -131,6 +146,66 @@
     try { location.reload(); } catch (_e) { /* nothing else to do */ }
   }
   setInterval(_reloadIfStale, 5000);
+
+  // A tab on old code that is in use never goes idle, so a tap on a project
+  // or a count would be drawn by the old code (a count that once opened the
+  // whole project kept doing so).  A project switch replaces the whole
+  // screen anyway, so a stale tab makes it a reload instead: what the tap
+  // asked for (the project or All projects, and the count's status filter,
+  // newest first) is saved where the page reads it as it loads, then the tab
+  // reloads onto the new code.  Same order of the counts as the page:
+  // Needs you, Standby, Working (_PS_GROUPS in app.js).
+  const _COUNT_CHIPS = ['needs', 'standby', 'working'];
+  const _ALL = '__all__';
+  function _switchIntent(t) {
+    if (!t || !t.closest) return null;
+    const go = t.closest('.hd-banner .hb-n, .hd-banner .hb-w');
+    if (go) return { enc: _ALL, chip: go.classList.contains('hb-n') ? 'needs' : 'working' };
+    const row = t.closest('#project-list .project-item[data-encoded]');
+    if (!row || row.classList.contains('project-item-add')) return null;
+    // Rename, delete and the fold arrows are not a switch.
+    const btn = t.closest('button, input, label, .project-fold, .ap-fold');
+    if (btn && row.contains(btn)) return null;
+    if (row.closest('.ap-sub')) return null;
+    let chip = null;
+    const n = t.closest('.ps-n');
+    if (n && !n.classList.contains('zero') && n.closest('.project-item-right') && n.closest('.project-item') === row) {
+      chip = n.dataset.chip || _COUNT_CHIPS[Array.prototype.indexOf.call(n.parentElement.children, n)] || null;
+    }
+    return { enc: row.dataset.encoded, chip };
+  }
+  document.addEventListener('click', e => {
+    if (!_stale || !_safeToReload()) return;
+    try {
+      if (window.VNAllProjects && VNAllProjects.choosing && VNAllProjects.choosing()) return;
+      // eslint-disable-next-line no-undef
+      if (typeof _projEditing !== 'undefined' && _projEditing) return;
+    } catch (_e) { /* page globals missing: judge by the tap alone */ }
+    const want = _switchIntent(e.target);
+    if (!want || !want.enc) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    try {
+      if (want.enc === _ALL) localStorage.setItem('vnAllProjects', '1');
+      else { localStorage.removeItem('vnAllProjects'); localStorage.setItem('activeProject', want.enc); }
+      if (want.chip) {
+        let all = {};
+        try { all = JSON.parse(localStorage.getItem('vnSessionFilters') || '{}') || {}; } catch (_e) { all = {}; }
+        all[want.enc] = [want.chip];
+        localStorage.setItem('vnSessionFilters', JSON.stringify(all));
+        localStorage.setItem('sortMode', 'date');
+        localStorage.setItem('sortAsc', 'false');
+        localStorage.setItem('wfSort', 'recent');
+      }
+      // Land on the sessions list, not Home or a session of the old project.
+      const u = new URL(location.href);
+      u.hash = '';
+      u.searchParams.delete('chat');
+      history.replaceState(history.state, '', u.pathname + u.search);
+    } catch (_e) { /* private mode: the reload still brings the new code */ }
+    _stale = false;
+    try { location.reload(); } catch (_e) { /* nothing else to do */ }
+  }, true);
 
   async function check() {
     if (document.visibilityState === 'hidden') return;
@@ -225,5 +300,7 @@
   window.addEventListener('focus', check);
   setInterval(check, CHECK_MS);
 
-  window.VNLiveAssets = { check, watch, redrawCards, stale: () => _stale, idleReload: true };
+  window.VNLiveAssets = { check, watch, redrawCards, stale: () => _stale, idleReload: true, switchReload: true };
+  // Brought into an open tab by last-card.js: look at once, not in 30 s.
+  if (_upgrade) setTimeout(check, 0);
 })();

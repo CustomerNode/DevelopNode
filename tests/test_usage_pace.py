@@ -161,3 +161,32 @@ def test_start_refuses_a_folder_that_is_not_a_project_with_sessions(client):
     r = client.post("/api/usage-pace/start", json={"cwd": "/etc", "task": "x"})
     assert r.status_code == 400
     assert client.post("/api/usage-pace/start", json={"cwd": "/etc"}).status_code == 400
+
+
+def test_stop_all_stops_what_runs_and_reports_only_what_stopped(tmp_path, monkeypatch):
+    from web import create_app
+    app = create_app(testing=True)
+    sm = app.session_manager
+    sm.get_all_states.return_value = [
+        {"session_id": "working", "state": "working"},
+        {"session_id": "asleep", "state": "stopped"},
+        {"session_id": "gone", "state": "idle"},
+        {"session_id": "refused", "state": "idle"},
+        {"session_id": "broken", "state": "idle"},
+        {"state": "idle"},
+    ]
+
+    def close(sid):
+        if sid == "broken":
+            raise RuntimeError("engine did not answer")
+        return {"working": {"ok": True},
+                "gone": {"ok": False, "error": "Session not found"},
+                "refused": {"ok": False, "error": "busy"}}[sid]
+
+    sm.close_session.side_effect = close
+    r = app.test_client().post("/api/usage-pace/stop-all").get_json()
+    # A session already stopped is never asked again; one the engine could not
+    # stop is not reported as stopped, so no tab marks it slept.
+    assert r == {"ok": True, "closed": ["working", "gone"]}
+    assert [c.args[0] for c in sm.close_session.call_args_list] == [
+        "working", "gone", "refused", "broken"]

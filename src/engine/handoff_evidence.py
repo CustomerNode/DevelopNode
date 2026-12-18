@@ -1210,7 +1210,8 @@ def count_problems(card: dict, facts: TurnFacts) -> list:
     if not counts:
         return []
     from engine import handoff_rules   # local: handoff_rules imports this module
-    text = " ".join(t for _p, t in handoff_rules._strings(card)).lower()
+    # Not the request box: it repeats what was asked, number included, and proves nothing delivered.
+    text = " ".join(t for _p, t in handoff_rules._strings(card) if not _p.startswith("you_asked")).lower()
     out = []
     for n, phrase in counts:
         words = [w for w, v in _NUM_WORDS.items() if v == n]
@@ -1279,8 +1280,20 @@ def stands_problems(card: dict, facts: TurnFacts) -> list:
             "Say applied or partly, or say in the card why those are not the user's."]
 
 
+def you_asked_problems(card: dict, facts: TurnFacts) -> list:
+    """Every card carries the user's request in one short line, for the box
+    that opens the summary.  Without it the box shows the user's own words,
+    so a missing line is recorded here and nothing is refused for it."""
+    value = card.get("you_asked")
+    if isinstance(value, str) and value.strip():
+        return []
+    return ["The card does not say what the user asked. Add \"you_asked\": their request this turn in one short "
+            "line, drawn in the box that opens the summary."]
+
+
 QUALITY_RULES = (("each thing asked for", item_problems), ("count delivered", count_problems),
-                 ("fixed is shown", repeat_fix_problems), ("where it stands", stands_problems))
+                 ("fixed is shown", repeat_fix_problems), ("where it stands", stands_problems),
+                 ("what was asked", you_asked_problems))
 
 
 def quality_mode() -> str:
@@ -2386,7 +2399,9 @@ def _changed_files(a) -> bool:
     if _DRAFT_FILE.search(detail):
         return False
     if a.tool in _EDIT_TOOLS:
-        return not re.search(r"(?:file_path|notebook_path):\s*/tmp/", detail)
+        # Both forms a reader has given an edit's target: the bare path, and
+        # the older "file_path: <path>".
+        return not re.match(r"\s*(?:(?:file_path|notebook_path):\s*)?/tmp/", detail)
     if a.tool == "Bash":
         if _TEMP_ONLY.match(detail) and "cd /home" not in detail and "cd ~" not in detail:
             return False

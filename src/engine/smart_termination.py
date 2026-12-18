@@ -629,6 +629,9 @@ def _review(message: str, *, continued: bool, sendbacks: int,
     # What this turn wrote into the repository, through the Publish scan: not
     # polish either, so it keeps going back past MAX_SENDBACKS like the add-ons.
     scanned = turn_scan_problems(facts)
+    # Tests before done and the independent check on a risky change: a claim
+    # of finished work with neither behind it is not polish either.
+    gated = turn_gate_problems(facts, full_card, session_id) if not err else []
     if sendbacks >= MAX_SENDBACKS:
         # The polish rules have had their two tries; only a summary the user
         # cannot use at all goes back again.
@@ -639,7 +642,7 @@ def _review(message: str, *, continued: bool, sendbacks: int,
         bad = (unusable_problems(card, err) + tab_problems(full_card, err, freeform=fs, facts=facts)
                + unproven_claims(card, facts) + false_working(card, facts)
                + _ff.unproven_claims(card, ff_value, facts, fs)
-               + _ff.stray_unproven_claims(card, facts, fs) + unchecked + addons + scanned
+               + _ff.stray_unproven_claims(card, facts, fs) + unchecked + addons + scanned + gated
                + locked_handover(card, facts))
         if not bad:
             return None
@@ -657,13 +660,14 @@ def _review(message: str, *, continued: bool, sendbacks: int,
     zoom = zoom_problems(card) if not err else []
     expl = (explained_problems(card) + depth_problems(card)) if not err else []
     ffp = _ff.freeform_problems(card, ff_value, fs, facts) if not err else []
-    if not zoom and not expl and not ffp and not unchecked and not addons and not scanned:
+    if not zoom and not expl and not ffp and not unchecked and not addons and not scanned and not gated:
         return reason
     note = "\n\n".join(([("Zoom levels:\n" + "\n".join("- " + z for z in zoom))] if zoom else [])
                        + (["Short / Plain words / Full:\n" + "\n".join("- " + x for x in expl)] if expl else [])
                        + (["Freeform:\n" + "\n".join("- " + x for x in ffp)] if ffp else [])
                        + (["This project's own checks:\n" + "\n".join("- " + a for a in addons)] if addons else [])
                        + (["Publish scan of what this turn wrote:\n" + "\n".join("- " + a for a in scanned)] if scanned else [])
+                       + (["Before this change may be called finished:\n" + "\n".join("- " + g for g in gated)] if gated else [])
                        + (["Self-check:\n" + "\n".join("- " + u for u in unchecked)] if unchecked else []))
     if reason:
         return reason + "\n\n" + note
@@ -709,6 +713,30 @@ def turn_scan_problems(facts) -> list:
         return ts.problems(facts)
     except Exception:   # noqa: BLE001 - the scan never traps a turn
         return []
+
+
+def turn_gate_problems(facts, card, session_id: str = "") -> list:
+    """What must be true before a turn may call a change to this repository
+    finished: the tests that guard its files passed (``src/engine/turn_tests.py``)
+    and, for a change graded risky, a reviewer that did not write it read it
+    (``src/engine/risk_review.py``).  Each is off unless its preference turns it
+    on, is loaded as it is on disk now, and fails open by itself.  Never raises."""
+    out = []
+    for name in ("turn_tests", "risk_review"):
+        try:
+            import importlib
+            mod = importlib.import_module("engine." + name)
+            mtime = os.stat(mod.__file__).st_mtime_ns
+            if getattr(mod, "_vn_mtime", None) != mtime:
+                try:
+                    mod = importlib.reload(mod)
+                except Exception:   # noqa: BLE001 - keep the running copy
+                    pass
+                mod._vn_mtime = mtime
+            out += [str(p) for p in (mod.problems(facts, card, session_id=session_id) or [])]
+        except Exception:   # noqa: BLE001 - a gate never traps a turn
+            continue
+    return out
 
 
 def addon_problems(card, message: str, facts=None) -> list:

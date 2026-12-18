@@ -75,6 +75,18 @@ async function _processVoiceTranscript(rawTranscript, context = {}) {
   return text;
 }
 
+// Names the recognizer mishears, written the way they are spelled
+// (src/web/static/js/voice-words.js). Called only on FINAL dictated words, where
+// they go into the box or are sent: never on live captions, never on what was
+// typed before the mic. A fault here keeps the words as heard; it must never
+// lose them.
+function _voiceWordsFix(said) {
+  try {
+    const out = (said && window.VNVoiceWords) ? window.VNVoiceWords.fix(said) : null;
+    return (out && typeof out.text === 'string') ? out.text : said;
+  } catch (_) { return said; }
+}
+
 /** Stop any active voice capture cleanly (called on session switch, etc.) */
 function _stopActiveVoice() {
   if (_activeRecognition) {
@@ -177,6 +189,20 @@ function setupVoiceButton(textarea, button, onSubmit) {
     button.parentNode.insertBefore(listenCue, cancelBtn);
   }
 
+  // The voice button follows the status control, well clear of Send, so a
+  // near miss on Send never starts a recording. Its
+  // recording buttons (Listening, X, pause) travel with it; Send stays last.
+  // Without voice support the button IS Send, so it stays where it is.
+  const _row = button.parentNode;
+  const _left = _row && _row.classList && _row.classList.contains('live-bar-row')
+    && _row.querySelector(':scope > .bar-left-group');
+  if (_left && _hasVoiceSupport()) {
+    _row.classList.add('vn-mic-left');
+    let _at = _left;
+    for (const el of [listenCue, cancelBtn, insertBtn, button]) { _at.after(el); _at = el; }
+    _row.appendChild(sendBtn);
+  }
+
   insertBtn.onclick = (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -208,8 +234,10 @@ function setupVoiceButton(textarea, button, onSubmit) {
       try { _activeSpeechNode.cancel(); } catch (_) {}
       _activeSpeechNode = null;
     }
-    // Clear the textarea entirely (discard composed message)
-    textarea.value = '';
+    // Discard only what was dictated: the text typed before the mic was tapped
+    // stays (the recognition's onend puts it back; this keeps the box from
+    // flashing empty in between).
+    if (textarea._vnTypedBeforeMic != null) textarea.value = textarea._vnTypedBeforeMic;
     textarea.dispatchEvent(new Event('input'));
     textarea.focus();
     updateIcon();
@@ -255,7 +283,27 @@ function setupVoiceButton(textarea, button, onSubmit) {
   };
 
   textarea.addEventListener('input', updateIcon);
+  // The arrow appears only once the box has text. iPad keyboard dictation and
+  // some suggestion inserts change the text without an 'input' event, so the
+  // arrow stayed hidden until a typed space fired one. Re-check on the other
+  // events those inserts do fire, and on a light poll while the box has focus
+  // (only redrawing when "has text" actually flips).
+  let _lastHas = null;
+  const _recheck = () => {
+    if (!textarea.isConnected) { clearInterval(textarea._vnTextPoll); return; }
+    const has = textarea.value.trim().length > 0;
+    if (has !== _lastHas) { _lastHas = has; updateIcon(); }
+  };
+  ['keyup', 'change', 'compositionend', 'paste', 'cut', 'focus', 'blur'].forEach((ev) =>
+    textarea.addEventListener(ev, () => setTimeout(_recheck, 0)));
+  textarea.addEventListener('focus', () => {
+    clearInterval(textarea._vnTextPoll);
+    textarea._vnTextPoll = setInterval(_recheck, 250);
+  });
+  textarea.addEventListener('blur', () => { clearInterval(textarea._vnTextPoll); setTimeout(_recheck, 0); });
   updateIcon();
+  _lastHas = textarea.value.trim().length > 0;
+  if (document.activeElement === textarea) textarea._vnTextPoll = setInterval(_recheck, 250);
 
   button.onclick = () => {
     // Stop an active SpeechNode capture (manual click while recording)
@@ -316,6 +364,7 @@ function setupVoiceButton(textarea, button, onSubmit) {
     // Preserve any existing text so voice appends to it
     const existingText = textarea.value;
     let finalTranscript = existingText ? existingText + ' ' : '';
+    textarea._vnTypedBeforeMic = existingText;
     let silenceTimer = null;
     let restartCount = 0;
     const MAX_RESTARTS = 5;
@@ -403,9 +452,10 @@ function setupVoiceButton(textarea, button, onSubmit) {
       if (_activeRecognition === recognition) _activeRecognition = null;
       _shipTrail(recognition._discarded ? 'outcome: cancelled' : recognition._noSend ? 'outcome: kept in box'
         : finalTranscript.trim() ? 'outcome: sent (' + finalTranscript.trim().split(/\s+/).length + ' words)' : 'outcome: nothing heard');
-      // If the user hit the cancel (X) button, discard everything
+      // Cancel (X) discards only what was dictated: the text typed before the
+      // mic was tapped goes back in the box.
       if (recognition._discarded) {
-        textarea.value = '';
+        textarea.value = existingText;
         textarea.dispatchEvent(new Event('input'));
         updateIcon();
         textarea.focus();
@@ -416,6 +466,9 @@ function setupVoiceButton(textarea, button, onSubmit) {
       // (no processors) or as the pipeline's continuation (processors
       // registered). `text` is the value AFTER post-processing.
       const commitTranscript = (text) => {
+        // Fix misheard names in the dictated words only; the typed text in front stays as typed.
+        const _typed = (existingText && text.startsWith(existingText + ' ')) ? existingText.length + 1 : 0;
+        text = text.slice(0, _typed) + _voiceWordsFix(text.slice(_typed));
         textarea.value = text;
         textarea.dispatchEvent(new Event('input'));
         updateIcon();
@@ -439,6 +492,10 @@ function setupVoiceButton(textarea, button, onSubmit) {
         }
       };
 
+      // Nothing new was said (a mic tapped by mistake, then silence): what you
+      // typed stays in the box, unsent. Sending it here emptied the box of a
+      // half-written message.
+      if (existingText.trim() && finalTranscript.trim() === existingText.trim()) recognition._noSend = true;
       // Decouple raw recognition from the committed/submitted value: the
       // final transcript passes through the post-processing pipeline first.
       // Fast path — with no processors registered, commit synchronously so
@@ -530,6 +587,7 @@ function _startSpeechNodeCapture(textarea, button, onSubmit, updateIcon, engine)
   } catch (_) {}
 
   const existingText = textarea.value ? textarea.value.replace(/\s+$/, '') : '';
+  textarea._vnTypedBeforeMic = textarea.value;
   // Bias SpeechNode toward the ACTIVE project's vocabulary: capture the current
   // project dir once (so partials + the final all learn from the same codebase).
   const snCwd = (typeof _currentProjectDir === 'function') ? (_currentProjectDir() || '') : '';
@@ -901,7 +959,20 @@ function _startSpeechNodeCapture(textarea, button, onSubmit, updateIcon, engine)
       }
       let t = (text || '').trim();
       if (!t) t = (controller._lastFullText || '').trim();   // best available transcript
+      t = _voiceWordsFix(t);   // misheard names, in the dictated words only (typed text is joined below)
       const joined = (existingText ? (existingText + ' ' + t) : t).trim();
+      // Nothing new was said (a mic tapped by mistake, then silence): leave what
+      // you typed in the box, unsent. Sending it emptied a half-written message.
+      if (!t && existingText.trim()) {
+        _shipTrail('outcome: nothing new, typed text kept');
+        try { _snCaptionHide(); } catch (_) {}
+        const liveTa = (textarea.id && document.getElementById(textarea.id)) || textarea;
+        if (!liveTa.value.trim()) { liveTa.value = existingText; try { liveTa.dispatchEvent(new Event('input')); } catch (_) {} }
+        updateIcon();
+        _refreshBarSoon();
+        try { if (typeof showToast === 'function') showToast("Didn't hear anything. Your text is still in the box."); } catch (_) {}
+        return;
+      }
       if (joined && controller._noSend) {
         _shipTrail('outcome: kept in box (' + joined.split(/\s+/).length + ' words)');
         // Pause: put the words in the CURRENT live box (the bar may have re-rendered)

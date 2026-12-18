@@ -629,6 +629,12 @@
     if (!row || row.hasAttribute('data-no-more') || row.querySelector('#live-image-btn')) return;
     var voice = row.querySelector('#live-voice-btn');
     var btn = makeButton();
+    // When the voice button follows the status control, More sits just before Send.
+    if (row.classList.contains('vn-mic-left') && row.querySelector('.live-send-btn-send')) {
+      row.insertBefore(btn, row.querySelector('.live-send-btn-send'));
+      if (_chip && _chip.classList.contains('vn-more-menu')) btn.classList.add('is-open');
+      return;
+    }
     // While recording, the Listening cue, cancel (X) and pause sit immediately
     // before the voice button and are drawn as one fused capsule, so this button
     // must go before the WHOLE group. Inserting before the mic, or only before the

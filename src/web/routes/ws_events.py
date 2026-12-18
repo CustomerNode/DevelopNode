@@ -255,13 +255,18 @@ def _with_tone_note(text: str) -> str:
         return text
 
 
-def _with_card_template(text: str, session_id: str = "", cwd: str = "") -> str:
+def _with_card_template(text: str, session_id: str = "", cwd: str = "", new_session: bool = False) -> str:
     """Append this turn's summary skeleton to an outgoing user message as a
     hidden note (engine/handoff_check.py ``template_note``), so the session
     does not spend a round trip fetching it.  Off unless both Smart
     termination and ``summary_template_with_message`` are on; given 1.5
     seconds, after which the message goes without it (the session fetches the
-    skeleton itself, as before).  Never fails a send."""
+    skeleton itself, as before).  Never fails a send.
+
+    ``new_session``: the message launches a session whose Freeform switch is
+    captured only when the engine starts it, after this note is built, so the
+    note uses what that capture will record (the configured default, off while
+    the emergency disable is set) instead of looking up a record not yet made."""
     if not text:
         return text
     try:
@@ -275,7 +280,10 @@ def _with_card_template(text: str, session_id: str = "", cwd: str = "") -> str:
 
         def work():
             try:
-                on = _ff.lookup(session_id) is True and not _ff.emergency_disabled()
+                if new_session:
+                    on = _ff.config_default() and not _ff.emergency_disabled()
+                else:
+                    on = _ff.lookup(session_id) is True and not _ff.emergency_disabled()
                 box["note"] = handoff_check.template_note(session_id, text, cwd, freeform=on)
             except Exception as e:   # the note is a convenience
                 box["error"] = e
@@ -868,7 +876,8 @@ def register_ws_events(socketio, app):
         if prompt and session_type not in ('planner', 'title') and _is_tailnet_turn(data):
             prompt = _with_mobile_preamble(prompt)
         if prompt and session_type not in ('planner', 'title'):
-            _note = _with_card_template(_typed, session_id if resume else "", cwd)
+            _note = _with_card_template(_typed, session_id if resume else "", cwd,
+                                        new_session=not resume)
             prompt += _note[len(_typed):]
 
         # Build extra_args from thinking_level — maps to the --effort CLI flag.

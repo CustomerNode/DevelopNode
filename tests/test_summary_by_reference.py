@@ -261,3 +261,28 @@ def test_the_web_adds_the_template_only_when_switched_on(monkeypatch):
     monkeypatch.setattr(hc, "template_note", lambda *a, **k: 1 / 0)
     assert ws_events._with_card_template(typed) == typed   # never fails a send
     assert ws_events._with_card_template("") == ""
+
+
+def test_a_new_sessions_first_template_carries_freeform(monkeypatch):
+    """The first message of a new session is built before the engine records
+    the session's Freeform switch, so the note follows what that record will
+    say (the configured default), not a lookup that finds nothing yet."""
+    from shared import config as shared_config
+    from shared import freeform as ff
+    from web.routes import ws_events
+    seen = []
+    monkeypatch.setattr(hc, "template_note",
+                        lambda sid, text, cwd="", freeform=False: seen.append(freeform) or "⟦VN-NOTE⟧x")
+    monkeypatch.setattr(ff, "lookup", lambda sid: None)   # nothing captured yet
+    base = {"smart_termination": True, "summary_template_with_message": True}
+    for cfg, new, want in [
+        ({**base, "freeform_default": True}, True, True),
+        ({**base, "freeform_default": False}, True, False),
+        ({**base, "freeform_default": True, "freeform_emergency_disable": True}, True, False),
+        ({**base, "freeform_default": True}, False, False),   # a resume with no record stays off
+    ]:
+        monkeypatch.setattr(shared_config, "get_kanban_config", lambda c=cfg: c)
+        monkeypatch.setattr(ff, "_config", lambda c=cfg: c)
+        seen.clear()
+        ws_events._with_card_template("fix it", "", "", new_session=new)
+        assert seen == [want], (cfg, new)

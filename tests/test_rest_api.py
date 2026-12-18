@@ -766,6 +766,44 @@ class TestDeleteSession:
         assert not folder.exists()
 
 
+class TestDeleteAll:
+    """DELETE /api/delete-all"""
+
+    def test_removes_every_session_and_its_folder(self, client, populated_project,
+                                                  fake_project):
+        folder = fake_project / "sess-002"
+        folder.mkdir()
+        (folder / "data.txt").write_text("x")
+
+        resp = client.delete("/api/delete-all")
+        assert resp.status_code == 200
+        assert resp.get_json() == {"ok": True, "deleted": 3}
+        assert list(fake_project.glob("*.jsonl")) == []
+        assert not folder.exists()
+
+    def test_a_live_session_is_closed_before_its_file_goes(self, app, client,
+                                                           populated_project):
+        sm = app.session_manager
+        sm.has_session.side_effect = lambda sid: sid == "sess-001"
+
+        client.delete("/api/delete-all")
+        sm.close_session_sync.assert_called_once_with("sess-001")
+        sm.remove_session.assert_called_once_with("sess-001")
+
+    def test_a_session_that_will_not_close_is_still_deleted(self, app, client,
+                                                            populated_project,
+                                                            fake_project):
+        sm = app.session_manager
+        sm.has_session.return_value = True
+        sm.close_session_sync.side_effect = RuntimeError("engine gone")
+
+        assert client.delete("/api/delete-all").get_json()["deleted"] == 3
+        assert list(fake_project.glob("*.jsonl")) == []
+
+    def test_nothing_to_delete_is_not_an_error(self, client, fake_project):
+        assert client.delete("/api/delete-all").get_json() == {"ok": True, "deleted": 0}
+
+
 class TestDeleteEmpty:
     """DELETE /api/delete-empty"""
 

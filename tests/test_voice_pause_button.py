@@ -156,3 +156,47 @@ def test_speechnode_panel_send_still_sends(page):
     page.wait_for_function("window.submits.length === 1")
     assert page.evaluate("window.submits") == ["hello from speechnode"]
 
+
+
+# A mic tapped by mistake must never cost the words already typed in the box.
+
+def test_cancel_puts_back_what_was_typed_before_the_mic(page):
+    page.fill("#live-input-ta", "half written message")
+    page.click("#live-voice-btn")
+    page.evaluate("window._rec.say('oops')")
+    page.click(".voice-cancel-btn")
+    page.wait_for_timeout(50)
+    assert page.input_value("#live-input-ta") == "half written message"
+    assert page.evaluate("window.submits") == []
+
+
+def test_mic_tap_with_nothing_said_keeps_typed_text_unsent(page):
+    page.fill("#live-input-ta", "half written message")
+    page.click("#live-voice-btn")
+    page.click("#live-voice-btn")   # stop without saying anything
+    page.wait_for_function("!document.querySelector('#live-voice-btn').classList.contains('recording')")
+    page.wait_for_timeout(50)
+    assert page.input_value("#live-input-ta").strip() == "half written message"
+    assert page.evaluate("window.submits") == []
+
+
+def test_speechnode_hearing_nothing_keeps_typed_text_unsent(page):
+    page.evaluate("""() => { window.useSpeechNode = true;
+        window.SpeechNode.transcribeBlob = () => Promise.resolve({ ok: true, text: '' }); }""")
+    page.fill("#live-input-ta", "half written message")
+    page.click("#live-voice-btn")
+    page.wait_for_selector("#sn-live-caption.show .sn-cap-stop")
+    page.click("#sn-live-caption .sn-cap-stop")
+    page.wait_for_timeout(400)
+    assert page.input_value("#live-input-ta") == "half written message"
+    assert page.evaluate("window.submits") == []
+
+
+def test_arrow_appears_when_text_arrives_without_an_input_event(page):
+    """Keyboard dictation can fill the box without an 'input' event: the
+    arrow must still appear, with no extra keystroke needed."""
+    page.focus("#live-input-ta")
+    page.evaluate("document.getElementById('live-input-ta').value = 'words from dictation'")
+    page.wait_for_function("getComputedStyle(document.querySelector('.live-send-btn-send')).display !== 'none'", timeout=2000)
+    page.click(".live-send-btn-send")
+    assert page.evaluate("window.submits") == ["words from dictation"]

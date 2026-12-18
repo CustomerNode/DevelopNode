@@ -1740,6 +1740,7 @@ def format_problems(card: dict) -> list[str]:
                    "\"detail\": \"optional: what it was waiting on, shown behind Details\"}.")
     out += finding_problems(card)
     out += stands_format_problems(card)
+    out += you_asked_format_problems(card)
     out += offer_info_problems(card)
     out += plain_choice_problems(card)
     out += choice_explain_problems(card)
@@ -1888,6 +1889,29 @@ def stands_format_problems(card: dict) -> list[str]:
                 "on a card that says what is left (needs_you, blocked or working)."]
     if value == "partly" and not left:
         return ["\"stands\" says partly: say what is not in place under status.remaining."]
+    return []
+
+
+# What the user asked, drawn in a box above everything else in the summary:
+# one short line, the request cleaned up.  A summary otherwise never shows
+# the request it answers.  It is the user's request, not the session's
+# prose, so the phrase groups and the 120 words leave it alone; it has its
+# own cap because the box holds two lines on a phone.
+YOU_ASKED_MAX_CHARS = 90
+YOU_ASKED_HELP = ("\"you_asked\" is one line: what the user asked this turn, cleaned up and shortened (at most "
+                  f"{YOU_ASKED_MAX_CHARS} characters).")
+
+
+def you_asked_format_problems(card: dict) -> list[str]:
+    value = card.get("you_asked")
+    if value is None:
+        return []   # a summary without it shows the user's own words (last-card.js)
+    if not isinstance(value, str) or not value.strip() or "\n" in value.strip():
+        return [YOU_ASKED_HELP]
+    n = len(value.strip())
+    if n > YOU_ASKED_MAX_CHARS:
+        return [f"\"you_asked\" is {n} characters (limit {YOU_ASKED_MAX_CHARS}). It is drawn in a two-line box "
+                "above everything else in the summary; keep the request itself and drop the rest."]
     return []
 
 
@@ -2988,7 +3012,9 @@ def word_table(card: dict) -> list:
         # behind the info button), drawn in Review & respond; outside the 120.
         # same_set_because: never drawn, kept only for debugging the variant
         # rule (handoff_evidence.refine_variants_problems).
-        if where.startswith(("deliverable", "asks", "zoom", "explained", "full_answer", "same_set_because",
+        # you_asked: the request in the box that opens the summary, capped in
+        # characters by you_asked_format_problems.
+        if where.startswith(("deliverable", "asks", "you_asked", "zoom", "explained", "full_answer", "same_set_because",
                              "finding.answer", "finding.explained", "finding.full_answer",
                              "offer_info", "approval", "needs.stages", "needs.stage", "back_to.detail")
                             + _addon_keys()):
@@ -3140,7 +3166,7 @@ def _checks(card: dict, prose: str) -> list[tuple[str, str, str, str]]:
         # things behave.  Neither is the session talking about its own work,
         # so only the writing-style check applies there.
         quoted = where.startswith(("deliverable", "compare"))
-        if where.startswith("asks"):
+        if where.startswith(("asks", "you_asked")):
             continue   # the user's own words ("fix the open issues you left")
         # A finding is, by definition, something noticed and not acted on
         # (finding_problems); its words for that are not unfinished work.
@@ -3170,7 +3196,7 @@ def label_problems(card: dict, prose: str) -> list[tuple[str, str]]:
     if prose.strip():
         texts.insert(0, ("text above the card", prose))
     for where, text in texts:
-        if where.startswith(("deliverable", "asks")):
+        if where.startswith(("deliverable", "asks", "you_asked")):
             continue  # text for someone else, or the user's own words
         for m in _LABEL.finditer(_norm(text)):
             out.append((where, m.group(0).strip()))
@@ -3191,6 +3217,7 @@ has read nothing else in this session.
 ```handoff
 {"type": "done | needs_you | working | blocked | deliverable | explain",
  "stands": "applied | partly | proposed",
+ "you_asked": "the user's request this turn, short and clear",
  "path": ["the way to the thing, broad to specific", "..."],
  "title": "the thing itself, a short name, drawn big",
  "headline": "one sentence under the title: what happened to it",
@@ -3551,6 +3578,13 @@ the sentence whether anything was changed: "applied" when what the user asked fo
 now; "partly" when some of it is, with what is not under status.remaining; "proposed" when \
 nothing of the user's was changed and this is a plan or an answer. Every card but a working \
 card carries it.
+
+"you_asked" is the request this summary answers, drawn in a small box above everything else \
+so the user never scrolls back for it: one line, at most 90 characters (aim for 70), their \
+request cleaned up and shortened, a paraphrase when that reads clearer, with no "the user \
+asked" in front. Tapping the box shows their whole message, so leave the detail out. After an \
+automated message it is still the request of theirs you are working on. It is not counted in \
+the card's words.
 
 A message the user sends while you work (a queued message) arrives as their \
 next message the moment you stop, and your stop is not checked while one is \

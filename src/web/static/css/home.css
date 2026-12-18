@@ -34,6 +34,11 @@
 .hd-banner .hb-line { position: relative; font-size: 15px; color: rgba(255, 255, 255, .7); }
 .hd-banner .hb-n { color: #ffb156; font-weight: 600; }
 .hd-banner .hb-w { color: #b3b5ff; font-weight: 600; }
+/* The two totals open those sessions across projects: text that reads as a link. */
+.hd-banner .hb-go { font: inherit; font-weight: 600; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; border-radius: 4px;
+  text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 4px; transition: text-decoration-color .15s; }
+.hd-banner .hb-go:hover { text-decoration-color: currentColor; }
+.hd-banner .hb-go:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .hd-banner .hb-big { position: absolute; right: -10px; bottom: -34px; width: 260px; height: 204px; color: rgba(255, 255, 255, .06); }
 .hd-banner .hb-big circle { fill: rgba(139, 143, 247, .35); }
 

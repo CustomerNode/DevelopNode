@@ -131,3 +131,49 @@ def test_over_the_cap_empties_the_trash_then_removes_the_quietest(root):
 def test_disk_reading_has_a_percent(tmp_path):
     r = dc.disk_reading(tmp_path)
     assert r["known"] and 0 <= r["percent"] <= 100 and r["total"] > 0
+
+
+# ── the route ────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def disk_client(root, monkeypatch):
+    from web import create_app
+    from web.routes import disk_api
+    monkeypatch.setattr(disk_api, "_CLAUDE_PROJECTS", root)
+    for name in ("old-quiet", "old-busy", "new-quiet"):     # all old enough to pick
+        f = root / "-home-x-alpha" / f"{name}.jsonl"
+        os.utime(f, (NOW - 40 * DAY, NOW - 40 * DAY))
+    app = create_app(testing=True)
+    app.session_manager.get_all_states.return_value = [
+        {"session_id": "old-busy", "state": "working"}]
+    return app.test_client()
+
+
+def _left(root):
+    return sorted(f.stem for f in (root / "-home-x-alpha").glob("*.jsonl"))
+
+
+def test_the_delete_route_counts_on_a_dry_run_and_deletes_nothing(disk_client, root):
+    r = disk_client.post("/api/disk/delete", json={"inactive_days": 30, "dry_run": True}).get_json()
+    assert r["dry_run"] is True and r["count"] == 2 and r["bytes"] > 0
+    assert _left(root) == ["new-quiet", "old-busy", "old-quiet"]
+
+
+def test_the_delete_route_never_deletes_a_running_or_pinned_session(disk_client, root):
+    r = disk_client.post("/api/disk/delete", json={"inactive_days": 30}).get_json()
+    assert r["ok"] is True
+    assert _left(root) == ["old-busy"]
+    assert (root / "-home-x-beta" / "pinned-old.jsonl").exists()
+
+
+def test_the_delete_route_deletes_only_the_sessions_named(disk_client, root):
+    disk_client.post("/api/disk/delete", json={"ids": [
+        {"id": "old-quiet", "project": "-home-x-alpha"},
+        {"id": "old-busy", "project": "-home-x-alpha"},       # running: refused
+        {"id": "new-quiet", "project": "-home-x-other"}]})    # wrong project
+    assert _left(root) == ["new-quiet", "old-busy"]
+
+
+def test_the_delete_route_with_no_rule_deletes_nothing(disk_client, root):
+    assert disk_client.post("/api/disk/delete", json={}).get_json()["ok"] is True
+    assert _left(root) == ["new-quiet", "old-busy", "old-quiet"]

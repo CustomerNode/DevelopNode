@@ -190,7 +190,7 @@ def watch(monkeypatch, tmp_path):
 
 def test_the_stop_records_what_the_checks_would_say(watch):
     facts = _facts("make the 10 charts for the board deck")
-    card = dict(DONE, stands="applied")
+    card = dict(DONE, stands="applied", you_asked="Make the charts for the board deck")
     st._watch_quality(_msg(card), facts, "session-one")
     st._watch_quality(_msg(card), facts, "session-one")          # the same summary is recorded once
     rows = [json.loads(ln) for ln in watch.read_text("utf-8").splitlines()]
@@ -199,7 +199,8 @@ def test_the_stop_records_what_the_checks_would_say(watch):
 
 
 def test_a_clean_summary_is_recorded_with_no_findings(watch):
-    st._watch_quality(_msg(dict(DONE, stands="applied")), _facts("fix the export button on the orders page"), "session-one")
+    clean = dict(DONE, stands="applied", you_asked="Fix the export button on the orders page")
+    st._watch_quality(_msg(clean), _facts("fix the export button on the orders page"), "session-one")
     rows = [json.loads(ln) for ln in watch.read_text("utf-8").splitlines()]
     assert len(rows) == 1 and rows[0]["findings"] == []
 

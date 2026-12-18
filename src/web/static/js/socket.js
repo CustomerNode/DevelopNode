@@ -2269,14 +2269,14 @@ socket.on('session_log', (data) => {
     if (liveAutoScroll) {
         // Top-align the most-recent AI message if it's taller than the viewport
         // so the user starts reading from its first line; otherwise scroll to
-        // bottom as usual.  A summary card always goes to the bottom.
+        // bottom as usual.  A tall summary card is read from its top too.
         if (typeof _autoScrollLiveLog === 'function') _autoScrollLiveLog(logEl, _expandedAsstEl);
         else logEl.scrollTop = logEl.scrollHeight;
     }
     // A fresh render is the thread itself, not news for the jump button.
     if (window.ThreadScroll) ThreadScroll.positioned();
-    // A thread ending on a summary card keeps to its end while the card
-    // finishes growing, so Review & respond shows whole (thread-scroll.js).
+    // A thread ending on a summary card keeps its title at the top while the
+    // card finishes growing (thread-scroll.js).
     if (liveAutoScroll && window.ThreadScroll && typeof ThreadScroll.showFinalCard === 'function') ThreadScroll.showFinalCard();
 
     // Performance: measure session switch time (from get_session_log emit to render complete)

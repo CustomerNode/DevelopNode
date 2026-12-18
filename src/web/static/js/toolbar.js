@@ -735,6 +735,13 @@ function _hpOpenFiltered(enc, chip) {
   _hpOpenProject(enc);
   if (typeof filterSessions === 'function') filterSessions();
 }
+/** A total in the Home banner (Needs you, Working): every project's sessions
+ *  in the All projects view, with only that filter on, newest first. */
+function _hpOpenAllFiltered(chip) {
+  if (!window.VNAllProjects || typeof openSessionsFiltered !== 'function') return;
+  _hpSel = null;
+  openSessionsFiltered(VNAllProjects.ALL, chip);
+}
 /** A session of another project: switch to it, then open the session. */
 async function _hpOpenOther(enc, sid) {
   _hpSel = null;
@@ -808,8 +815,10 @@ function _hpBannerHtml() {
   const h = new Date().getHours();
   const greet = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
   const n = _hpProjects().length;
-  const line = (needs ? `<span class="hb-n">${needs} need you</span>` : 'Nothing needs you')
-    + ' · ' + (working ? `<span class="hb-w">${working} working</span>` : 'nothing running')
+  // Each total opens every project's matching sessions (_hpOpenAllFiltered).
+  const go = (cls, chip, text, tip) => `<button type="button" class="${cls} hb-go" title="${tip}" onclick="_hpOpenAllFiltered('${chip}')">${text}</button>`;
+  const line = (needs ? go('hb-n', 'needs', `${needs} need you`, 'Open every project\'s sessions that need you, newest first') : 'Nothing needs you')
+    + ' · ' + (working ? go('hb-w', 'working', `${working} working`, 'Open every project\'s working sessions, newest first') : 'nothing running')
     + ` · ${n} project${n === 1 ? '' : 's'}`;
   return _HP_MARK.replace('hb-mark', 'hb-mark hb-big')
     + `<div class="hb-lock">${_HP_MARK}<span>DEVELOPNODE<sup>TM</sup></span></div>`

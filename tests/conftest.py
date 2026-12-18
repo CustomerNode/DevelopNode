@@ -107,6 +107,36 @@ _use_memory_for_temp()
 
 
 # ---------------------------------------------------------------------------
+# Tests that run page code outside a browser need Node.
+#
+# Several hundred tests run the app's JavaScript under ``node`` and skip when
+# it is not on PATH, so on a machine without Node none of them ran and nothing
+# said so.  Playwright ships a Node binary of its own; when the machine has
+# none, that folder goes at the END of PATH, so an installed Node always wins.
+# ---------------------------------------------------------------------------
+def _node_from_playwright() -> str:
+    import importlib.util
+    import shutil
+    if shutil.which("node"):
+        return ""
+    try:
+        spec = importlib.util.find_spec("playwright")
+    except (ImportError, ValueError):
+        return ""
+    if spec is None or not spec.origin:
+        return ""
+    driver = Path(spec.origin).resolve().parent / "driver"
+    if not (driver / ("node.exe" if os.name == "nt" else "node")).is_file():
+        return ""
+    os.environ["PATH"] = os.pathsep.join(
+        p for p in (os.environ.get("PATH", ""), str(driver)) if p)
+    return str(driver)
+
+
+_node_from_playwright()
+
+
+# ---------------------------------------------------------------------------
 # The engine's boot hang dump never fires inside a test run.
 #
 # Importing the engine (src/engine/daemon_server.py) arms faulthandler to dump every
@@ -552,6 +582,12 @@ os.environ["VIBENODE_RECORDS"] = "0"
 # working tree; the suite's made-up turns must not.  tests/test_turn_scan.py
 # turns it on against its own repository.
 os.environ["VIBENODE_TURN_SCAN"] = "0"
+# Tests before done and the independent check on a risky change read this
+# machine's preferences and this repository's real working tree; a made-up turn
+# must be judged by neither.  tests/test_turn_tests.py and
+# tests/test_risk_review.py turn each on against their own repositories.
+os.environ["VIBENODE_TURN_TESTS"] = "0"
+os.environ["VIBENODE_RISK_REVIEW"] = "0"
 # The Publish gate's wait for edits in progress and its rerun of failed tests
 # read this repository's real working tree and start real pytest runs; off
 # here, and tests/test_publish_smart.py turns each on against its own fakes.

@@ -677,7 +677,7 @@ function _renderProjectOverlay(fromStatus) {
   const _pc = _cols ? Object.assign({}, window._projectStatusCounts || {}, _localProjectCounts()) : {};
   const _colsHtml = c => '<span class="ps-cols">' + _PS_GROUPS.map(g => {
     const n = c ? (c[g] || 0) : null;
-    return n ? `<span class="ps-n vs-${g}" title="${n} ${_PS_LABEL[g].toLowerCase()}">${n}</span>`
+    return n ? `<span class="ps-n vs-${g}" data-chip="${g}" title="Open the ${n} ${_PS_LABEL[g].toLowerCase()}, newest first">${n}</span>`
              : `<span class="ps-n zero">${n === null ? '' : '·'}</span>`;
   }).join('') + '</span>';
   const _allCounts = {};
@@ -787,6 +787,15 @@ function _renderProjectOverlay(fromStatus) {
     };
   });
 
+  // A count in a row (Needs you, Standby, Working) opens that row's sessions
+  // with only that filter on, newest first; the rest of the row opens them all.
+  list.querySelectorAll('.project-item > .project-item-right .ps-n[data-chip]').forEach(n => {
+    n.onclick = e => {
+      e.stopPropagation();
+      if (_projEditing) return;
+      openSessionsFiltered(n.closest('.project-item').dataset.encoded, n.dataset.chip);
+    };
+  });
   // Event delegation for project items
   const _allItem = list.querySelector('.project-item-all');
   if (_allItem) _allItem.onclick = () => selectProjectFromOverlay(VNAllProjects.ALL);
@@ -1486,6 +1495,34 @@ function _closeChoiceOverlay() {
   list.querySelectorAll('.project-picking-spin').forEach(s => s.remove());
   const overlay = document.getElementById('project-overlay');
   if (overlay) overlay.classList.remove('show');
+}
+
+/** Open a project's sessions (or All projects', VNAllProjects.ALL) with only
+ *  one status filter on, newest first: the Home banner's totals and the
+ *  counts in the Projects window.  Sort is one setting for the whole app, so
+ *  it stays on date afterwards. */
+function openSessionsFiltered(encoded, chip) {
+  if (!encoded) return;
+  const toAll = !!(window.VNAllProjects && encoded === VNAllProjects.ALL);
+  try {
+    const all = _readAllSessionFilters();
+    all[encoded] = [chip];
+    localStorage.setItem(_SESSION_FILTERS_KEY, JSON.stringify(all));
+  } catch (e) { /* private mode: open unfiltered */ }
+  sortMode = 'date'; sortAsc = false;
+  localStorage.setItem('sortMode', 'date');
+  localStorage.setItem('sortAsc', 'false');
+  if (typeof wfSort !== 'undefined') { wfSort = 'recent'; localStorage.setItem('wfSort', 'recent'); }
+  if (typeof _resetSessionWindow === 'function') _resetSessionWindow();
+  const inAll = !!(window.VNAllProjects && VNAllProjects.on());
+  const here = toAll ? inAll : (!inAll && encoded === localStorage.getItem('activeProject'));
+  if (here) {
+    if (typeof closeProjectOverlay === 'function') closeProjectOverlay();
+    if (typeof setViewMode === 'function') setViewMode('sessions');
+    filterSessions();
+  } else {
+    selectProjectFromOverlay(encoded);
+  }
 }
 
 async function selectProjectFromOverlay(encoded) {

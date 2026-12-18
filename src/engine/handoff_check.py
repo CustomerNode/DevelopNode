@@ -608,12 +608,17 @@ def skeleton(kind: str, facts=None, freeform: bool = False) -> dict:
         if split == "matrix":
             needs["matrix_page"] = "<the live page every axis switches: http://127.0.0.1:<port>/... or /static/...>"
     card["needs"] = needs
+    head = {"type": card["type"]}
     if kind != "working":
         # Right after the type: where the user's things stand (handoff_rules.STANDS).
-        stands = ("<applied | partly | proposed: applied = what the user asked for is in place now; partly = some "
-                  "of it is, and status.remaining says what is not; proposed = nothing of the user's was changed, "
-                  "this is a plan or an answer>")
-        card = {"type": card["type"], "stands": stands, **{k: v for k, v in card.items() if k != "type"}}
+        head["stands"] = ("<applied | partly | proposed: applied = what the user asked for is in place now; partly = "
+                          "some of it is, and status.remaining says what is not; proposed = nothing of the user's "
+                          "was changed, this is a plan or an answer>")
+    # Then the request this summary answers, for the box that opens it
+    # (handoff_rules.you_asked_format_problems); on every card, a working one too.
+    head["you_asked"] = (f"<at most {rules.YOU_ASKED_MAX_CHARS} characters, aim for 70: what the user asked this turn, "
+                         "cleaned up and shortened; drawn in a box above the summary; not counted>")
+    card = {**head, **{k: v for k, v in card.items() if k != "type"}}
     if isinstance(open_choice, dict):
         card["_open_choice"] = ("The user has not answered this earlier choice; ask it again with its buttons or "
                                 "carry it in back_to, then DELETE this key: "
@@ -631,7 +636,7 @@ Do NOT save it to a file: pipe it straight into the check, so there is nothing o
   {{ ...the card... }}
   CARD
 Counted toward the {limit}: headline, context, answer, status, verified, links, validate, needs.
-Not counted: explained, full_answer, asks, zoom, what_was_done, checked, deliverable.
+Not counted: explained, full_answer, asks, you_asked, zoom, what_was_done, checked, deliverable.
 AIM BELOW THE LIMITS, you cannot count while you write: about {target} words in all, headline {target_headline}, answer {target_answer},
 every other counted line under {target_line}; the limits ({limit} / {max_headline} / {max_answer} / {max_line}) are where it is sent back.
 Write for the reviewer, in the user's words: no engine, hook, cache, module, config, regex, reload (except "reload the tab");
@@ -707,7 +712,8 @@ def start_text(kind: str, facts=None, limit: int = 120, freeform: bool = False) 
     if freeform and kind != "working":
         from engine import freeform_rules as ff
         pre += ff.PREAMBLE_LINE
-    return pre + project_guides(getattr(facts, "cwd", "") if facts else "") + _split_hint(kind) \
+    return pre + project_guides(getattr(facts, "cwd", "") if facts else "") \
+        + gate_guides(getattr(facts, "cwd", "") if facts else "") + _split_hint(kind) \
         + asked_text(facts) + own_misses_text(getattr(facts, "session_id", "") if facts else "") \
         + json.dumps(card, indent=1, ensure_ascii=False)
 
@@ -727,6 +733,38 @@ def project_guides(cwd: str) -> str:
     for name, text in found:
         parts.append(f"--- {name} ---\n{text}")
     return "\n".join(parts) + "\n"
+
+
+def gate_guides(cwd: str) -> str:
+    """What a turn that changes this repository's code must do before its card
+    may say the work is finished (``turn_tests``, ``risk_review``), said before
+    the first draft so no session learns it by being sent back.  Nothing for a
+    session of another project, or while both are off."""
+    try:
+        from engine import risk_review, turn_tests
+        root = os.path.realpath(turn_tests.ROOT)
+        here = os.path.realpath(cwd) if cwd else ""
+        if not here or (here != root and not here.startswith(root + os.sep)):
+            return ""
+        parts = []
+        if turn_tests.mode() == "enforce":
+            parts.append(
+                "IF THIS TURN CHANGED CODE IN THIS REPOSITORY: before a card that says the work is finished, run\n"
+                + turn_tests.command() + "\n"
+                "It runs the tests that guard the files you changed, writes the API-docs entries new routes "
+                "lack, and holds only the failures your files cause against you. A finished card without that "
+                "run, or with an edit after it, is sent back.")
+        if risk_review.mode() == "enforce":
+            areas = ", ".join(what for what, _pattern in risk_review.PROTECTED)
+            parts.append(
+                f"A RISKY CHANGE (it touches {areas}; a hunk beside a PERF-CRITICAL marker; "
+                f"{risk_review.MAX_FILES} or more code files; {risk_review.MAX_LINES} or more lines) also needs ONE "
+                "fresh reviewer after your edits: an agent whose description starts \"Independent review\", given "
+                "the files and what the change must do, not your conclusion. Then a \"verified\" line whose check "
+                "starts \"Independent review:\".")
+        return "\n".join(parts) + "\n" if parts else ""
+    except Exception:   # noqa: BLE001 - guidance never fails a skeleton
+        return ""
 
 
 def _freeform_for_skeleton() -> bool:

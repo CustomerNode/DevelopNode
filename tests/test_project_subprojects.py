@@ -814,3 +814,35 @@ def test_deleting_a_project_asks_twice(browser):
         assert _wait(app, lambda: calls == [1]), calls
     finally:
         app.close()
+
+
+def test_a_count_opens_that_rows_sessions_with_that_filter_newest_first(browser):
+    """Tapping a count in the Projects window (Needs you, Standby, Working)
+    opens that project's sessions, or All projects', with only that filter on,
+    sorted newest first; the rest of the row still opens the project as is."""
+    app, _ = _app(browser)
+    try:
+        _open(app)
+        cell = ROWS + '[data-name="Alpha"] > .project-item-right .ps-n[data-chip="working"]'
+        assert _wait(app, lambda: app.eval("s => !!document.querySelector(s)", cell))
+        app.eval("() => { sortMode = 'name'; localStorage.setItem('sortMode', 'name'); }")
+        app.page.click(cell)
+        got = app.eval("""() => ({picked: window.__picked, sort: sortMode, saved: localStorage.getItem('sortMode'),
+            filt: JSON.parse(localStorage.getItem('vnSessionFilters') || '{}')['proj-alpha']})""")
+        assert got == {"picked": "proj-alpha", "sort": "date", "saved": "date", "filt": ["working"]}, got
+        # All projects' own Needs you total.
+        _open(app)
+        allcell = '#project-list .project-item-all > .project-item-right .ps-n[data-chip="needs"]'
+        assert _wait(app, lambda: app.eval("s => !!document.querySelector(s)", allcell))
+        app.page.click(allcell)
+        all_key = app.eval("() => VNAllProjects.ALL")
+        assert app.eval("() => window.__picked") == all_key
+        assert app.eval("k => JSON.parse(localStorage.getItem('vnSessionFilters'))[k]", all_key) == ["needs"]
+        # A tap beside the counts opens the project with no filter written.
+        _open(app)
+        app.page.click(ROWS + '[data-name="Beta"] .project-item-name')
+        assert app.eval("() => window.__picked") == "proj-beta"
+        assert "proj-beta" not in app.eval("() => JSON.parse(localStorage.getItem('vnSessionFilters') || '{}')")
+        assert not app.errors, app.errors
+    finally:
+        app.close()

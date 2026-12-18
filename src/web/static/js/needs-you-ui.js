@@ -10,7 +10,8 @@
  *
  * The inbox slides in from the right over whatever is open (full screen on a
  * phone).  Close, Escape or the dimmed backdrop puts focus back where it was.
- * It lists every waiting session of every project, longest wait first, beside
+ * It lists every waiting session of every project, newest first (the arrow in
+ * its header flips it to oldest first, remembered per device), beside
  * the chosen one's question and its answers (on a phone: the list, then the
  * item).  The answers are drawn with the summary card's own markup
  * (`.lm` with the session id in `data-sid`, `.lm-row.reply` with the reply
@@ -53,6 +54,7 @@
   const FIRST_LOAD_MS = 2500;               // after the page's own loading
   const LS_SEEN = 'vnBriefSeenAt';
   const LS_AUTOMATION = 'vnBriefAutomation';
+  const LS_ORDER = 'vnInboxOrder';          // 'oldest' flips the list; anything else is newest first
 
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g,
     c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -67,6 +69,7 @@
     done: svg('<circle cx="12" cy="12" r="9.5"/><polyline points="16.5 9 10.5 15 7.5 12"/>'),
     fwd: svg('<path d="M5 12h14M13 6l6 6-6 6"/>'),
     chev: svg('<polyline points="9 6 15 12 9 18"/>'),
+    sort: svg('<path d="M7 4v16"/><polyline points="3 8 7 4 11 8"/><path d="M17 20V4"/><polyline points="13 16 17 20 21 16"/>'),
   };
   // The sidebar's own verb pictures (session-verb.js GLYPH).
   const GLYPH = {
@@ -104,13 +107,18 @@
   const gone = new Map();          // sid -> ms answered here; hidden until it asks again
   let loadedOnce = false;
 
-  /** What is still waiting, longest wait first (the server's order; kept here
-   *  too so a list from any source reads the same way). */
+  /** Newest first unless this device flipped it to oldest first. */
+  function oldestFirst() { try { return localStorage.getItem(LS_ORDER) === 'oldest'; } catch (_e) { return false; } }
+  function setOldestFirst(on) {
+    try { if (on) localStorage.setItem(LS_ORDER, 'oldest'); else localStorage.removeItem(LS_ORDER); } catch (_e) {}
+  }
+  /** What is still waiting, in this device's order (newest first by default). */
   function _keep(list) {
+    const dir = oldestFirst() ? 1 : -1;
     return (list || []).filter(it => {
       const at = gone.get(it.session_id);
       return !(at && (Number(it.waiting_since) || 0) * 1000 <= at);
-    }).sort((a, b) => (Number(a.waiting_since) || 0) - (Number(b.waiting_since) || 0));
+    }).sort((a, b) => dir * ((Number(a.waiting_since) || 0) - (Number(b.waiting_since) || 0)));
   }
   function refresh() {
     if (!window.VNNeedsYou) return Promise.resolve([]);
@@ -197,6 +205,7 @@
       '<aside class="vni-panel" role="dialog" aria-modal="true" aria-labelledby="vni-title" tabindex="-1">' +
       '<div class="vni-head">' + ICON.inbox.replace('<svg', '<svg class="vni-lead"') +
       '<b id="vni-title">Needs you</b><span class="vni-sub"></span><span class="vni-sp"></span>' +
+      '<button type="button" class="vni-ord" data-vni="order">' + ICON.sort + '<span></span></button>' +
       '<button type="button" class="vni-x" data-vni="close" aria-label="Close" title="Close">' + ICON.x + '</button></div>' +
       '<div class="vni-body"></div></aside>';
     document.body.appendChild(wrap);
@@ -261,6 +270,12 @@
     const projects = new Set(items.map(i => i.project)).size;
     wrap.querySelector('.vni-sub').textContent = items.length
       ? items.length + ' across ' + projects + (projects === 1 ? ' project' : ' projects') : '';
+    const ord = wrap.querySelector('.vni-ord'), old = oldestFirst();
+    ord.hidden = items.length < 2;
+    ord.classList.toggle('old', old);
+    ord.querySelector('span').textContent = old ? 'Oldest first' : 'Newest first';
+    ord.title = old ? 'Showing oldest first. Tap for newest first' : 'Showing newest first. Tap for oldest first';
+    ord.setAttribute('aria-label', ord.title);
     if (!items.length) {
       wrap.querySelector('.vni-panel').classList.remove('vni-detail');
       body.innerHTML = '<div class="vni-empty">' + ICON.done + '<h3>' + (loadedOnce ? 'Nothing needs you' : 'Looking across your projects…') + '</h3>' +
@@ -382,6 +397,14 @@
       const a = act.getAttribute('data-vni');
       if (a === 'close') { close(); return; }
       if (a === 'list') { detail = false; drawPanel(); return; }
+      if (a === 'order') {
+        setOldestFirst(!oldestFirst());
+        items = _keep(items);
+        drawPanel();
+        const l = wrap.querySelector('.vni-list');
+        if (l) l.scrollTop = 0;
+        return;
+      }
       if (!it) return;
       if (a === 'open' || a === 'talk') { openSession(it); return; }
       if (a === 'standby') { hold(it, 'standby'); return; }

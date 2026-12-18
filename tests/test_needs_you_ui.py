@@ -31,7 +31,7 @@ def _item(sid, title, wait_min, *, project=OTHER, pname="Ledgerline", kind="deci
 
 
 ITEMS = [
-    # Out of order on purpose: the page lists the longest wait first.
+    # Out of order on purpose: the page lists the newest first.
     _item("bbbb0002-aaaa-4aaa-8aaa-000000000002", "Late-fee wording", 180,
           ask="Which late-fee line goes on overdue invoices?",
           replies=[{"key": "A", "label": "Friendly reminder", "reply": "Use the friendly reminder", "recommended": True},
@@ -43,7 +43,8 @@ ITEMS = [
     _item("bbbb0003-aaaa-4aaa-8aaa-000000000003", "Route export speed", 120, project=PROJECT,
           pname="Test proj", kind="review", ask="A 500-stop export now takes 6 seconds, down from 41."),
 ]
-ORDER = ["Invoice numbering", "Late-fee wording", "Route export speed"]
+ORDER = ["Route export speed", "Late-fee wording", "Invoice numbering"]        # newest first
+OLDEST = ORDER[::-1]
 
 
 @pytest.fixture(scope="module")
@@ -125,7 +126,7 @@ def test_the_button_and_the_row_show_the_count(browser, phone):
         app.close()
 
 
-def test_the_inbox_opens_lists_longest_wait_first_and_closes_back_to_its_button(browser):
+def test_the_inbox_opens_lists_newest_first_and_closes_back_to_its_button(browser):
     app = _app(browser, _Server(ITEMS))
     try:
         app.eval("() => document.getElementById('vn-inbox-btn').focus()")
@@ -138,7 +139,7 @@ def test_the_inbox_opens_lists_longest_wait_first_and_closes_back_to_its_button(
           sub: document.querySelector('#vn-inbox .vni-sub').textContent})""")
         assert got["open"], got
         assert got["rows"] == ORDER, got
-        assert got["on"] == "Invoice numbering" and got["title"] == "Invoice numbering", got
+        assert got["on"] == "Route export speed" and got["title"] == "Route export speed", got
         assert got["sub"] == "3 across 2 projects", got
         app.page.keyboard.press("Escape")
         app.advance(100)
@@ -161,7 +162,8 @@ def test_an_answer_goes_to_that_session_and_the_item_leaves(browser):
     app = _app(browser, _Server(ITEMS))
     sid = ITEMS[1]["session_id"]        # Invoice numbering, in another project
     try:
-        app.eval("() => VNInbox.open()")
+        app.eval("() => localStorage.setItem('vnInboxOrder', 'oldest')")
+        app.eval("(sid) => VNInbox.open(sid)", sid)
         app.advance(200)
         app.eval("() => { window.__emits.length = 0; }")
         app.page.click("#vn-inbox .vni-card .lm-row.reply:nth-child(2)")
@@ -177,7 +179,7 @@ def test_an_answer_goes_to_that_session_and_the_item_leaves(browser):
           on: document.querySelector('#vn-inbox .vni-row.on .vni-t').textContent,
           said: (document.querySelector('#vn-inbox .vni-said') || {}).textContent || '',
           badge: document.querySelector('#vn-inbox-btn .vni-bdg').textContent})""")
-        assert got["rows"] == ORDER[1:], got
+        assert got["rows"] == OLDEST[1:], got
         assert got["on"] == "Late-fee wording", got
         assert "Invoice numbering" in got["said"], got
         assert got["badge"] == "2", got
@@ -195,7 +197,7 @@ def test_standby_is_saved_in_the_sessions_own_project(browser):
     server = _Server(ITEMS)
     app = _app(browser, server)
     try:
-        app.eval("() => VNInbox.open()")
+        app.eval("(sid) => VNInbox.open(sid)", ITEMS[1]["session_id"])
         app.advance(200)
         app.page.click("#vn-inbox .vni-chip.vni-sb")
         app.advance(300)
@@ -283,5 +285,45 @@ def test_nothing_covers_the_composer_buttons(browser, phone):
         assert got["btns"] >= 1, got
         assert not got["hits"], got
         assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+def test_the_arrow_flips_the_order_and_this_device_keeps_it(browser):
+    app = _app(browser, _Server(ITEMS))
+    try:
+        app.eval("() => VNInbox.open()")
+        app.advance(200)
+        rows = "() => [...document.querySelectorAll('#vn-inbox .vni-row .vni-t')].map(x => x.textContent)"
+        label = "() => document.querySelector('#vn-inbox .vni-ord').textContent"
+        assert app.eval(rows) == ORDER
+        assert app.eval(label) == "Newest first"
+        app.page.click("#vn-inbox .vni-ord")
+        app.advance(100)
+        assert app.eval(rows) == OLDEST
+        assert app.eval(label) == "Oldest first"
+        assert app.eval("() => localStorage.getItem('vnInboxOrder')") == "oldest"
+        # Closed and opened again, and after a new read of the queue: still oldest first.
+        app.page.keyboard.press("Escape")
+        app.advance(100)
+        app.eval("() => VNInbox.open()")
+        app.advance(300)
+        assert app.eval(rows) == OLDEST
+        # Back to newest first.
+        app.page.click("#vn-inbox .vni-ord")
+        app.advance(100)
+        assert app.eval(rows) == ORDER
+        assert app.eval("() => localStorage.getItem('vnInboxOrder')") is None
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+def test_the_arrow_hides_with_fewer_than_two_waiting(browser):
+    app = _app(browser, _Server(ITEMS[:1]))
+    try:
+        app.eval("() => VNInbox.open()")
+        app.advance(200)
+        assert app.eval("() => document.querySelector('#vn-inbox .vni-ord').hidden")
     finally:
         app.close()

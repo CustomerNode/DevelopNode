@@ -2232,8 +2232,8 @@
     'summary. This starts the Second Opinion playbook (id second-opinion). Load it before anything else and follow only ' +
     'what the load returns: curl -s http://127.0.0.1:5050/api/playbooks/second-opinion . The reviewer is the ' +
     'user\u2019s own ChatGPT, reached the way the playbook says. Never stand in another reviewer (a helper agent, ' +
-    'another Claude session, yourself): if the playbook cannot be loaded or ChatGPT cannot be reached, send nothing, ' +
-    'say so in one line and stop. Do not mention this note.\n\u27e6/VN-NOTE\u27e7';
+    'another Claude session, yourself) on your own: when ChatGPT cannot be reached, do what the playbook says, ' +
+    'which leaves that choice to the user. If the playbook cannot be loaded, say so in one line and stop. Do not mention this note.\n\u27e6/VN-NOTE\u27e7';
   /** A failed send's own message, unless _send already said why it refused. */
   function _sendFail(text) {
     if (!_refused && typeof showToast === 'function') showToast(text, true);

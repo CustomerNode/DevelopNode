@@ -411,6 +411,114 @@ def test_chatgpt_login_twice_does_not_open_a_second_window(chatgpt):
     assert chatgpt.gpt.launches == []
 
 
+# /api/chatgpt/login/view and /input: signing in from another device
+
+class RemotePage:
+    """A login page that records what is relayed to it."""
+    def __init__(self, ctx, fail_typing=None):
+        self.ctx, self.did, self.viewport_size, self.fail_typing = ctx, [], None, fail_typing
+        self.mouse = types.SimpleNamespace(click=lambda x, y: self.did.append(("click", x, y)))
+        self.keyboard = types.SimpleNamespace(type=self._type, press=lambda k: self.did.append(("key", k)))
+        self.visited = []
+
+    def _type(self, text):
+        if self.fail_typing:
+            raise RuntimeError(f"could not type {text}")
+        self.did.append(("text", text))
+
+    def goto(self, url, **kw):
+        self.visited.append(url)
+
+    def is_closed(self):
+        return False
+
+    def set_viewport_size(self, size):
+        self.viewport_size = dict(size)
+
+    def screenshot(self, **kw):
+        return b"JPEG-" + str(len(self.did)).encode()
+
+
+def _open_login(chatgpt, **page_kw):
+    """A login window that stays open until the session cookie appears."""
+    ctx = chatgpt.gpt.ctx
+    ctx.pages = [RemotePage(ctx, **page_kw)]
+    assert chatgpt.client.post("/api/chatgpt/login").get_json()["ok"] is True
+    assert _wait(chatgpt.gpt.cg._login_active.is_set)
+    return ctx.pages[0]
+
+
+def _finish_login(chatgpt):
+    chatgpt.gpt.ctx._cookies = [{"name": "__Secure-next-auth.session-token", "value": "x"}]
+    assert chatgpt.gpt.ctx.closed.wait(6), "the window did not close itself once logged in"
+    assert _wait(lambda: not chatgpt.gpt.cg._login_active.is_set())
+
+
+def test_the_login_window_can_be_seen_and_used_from_another_device(chatgpt):
+    page = _open_login(chatgpt)
+    try:
+        assert chatgpt.client.get("/api/chatgpt/login/view").status_code in (200, 204)   # marks a viewer
+        for body in ({"type": "click", "x": 200, "y": 300}, {"type": "text", "text": "someone@example.com"},
+                     {"type": "key", "key": "Enter"}):
+            assert chatgpt.client.post("/api/chatgpt/login/input", json=body).get_json() == {"ok": True}
+        assert _wait(lambda: len(page.did) == 3, 5)
+        assert page.did == [("click", 200.0, 300.0), ("text", "someone@example.com"), ("key", "Enter")]
+        assert _wait(lambda: chatgpt.client.get("/api/chatgpt/login/view").status_code == 200, 5)
+        resp = chatgpt.client.get("/api/chatgpt/login/view")
+        assert resp.mimetype == "image/jpeg" and resp.data.startswith(b"JPEG-")
+        assert resp.headers["Cache-Control"] == "no-store" and resp.headers["X-View-Size"] == "430x820"
+        assert page.viewport_size == {"width": 430, "height": 820}, "drawn at phone width for the viewer"
+    finally:
+        _finish_login(chatgpt)
+    # closed: nothing left to see or to type into, and nothing kept
+    assert chatgpt.client.get("/api/chatgpt/login/view").status_code == 410
+    assert chatgpt.client.post("/api/chatgpt/login/input", json={"type": "key", "key": "Enter"}).status_code == 400
+    assert chatgpt.gpt.cg._login_shot["jpeg"] is None and chatgpt.gpt.cg._login_cmds.empty()
+
+
+def test_the_newest_page_gets_the_input_because_google_signs_in_in_a_popup(chatgpt):
+    first = _open_login(chatgpt)
+    try:
+        popup = RemotePage(chatgpt.gpt.ctx)
+        chatgpt.gpt.ctx.pages.append(popup)
+        chatgpt.client.get("/api/chatgpt/login/view")
+        chatgpt.client.post("/api/chatgpt/login/input", json={"type": "text", "text": "abc"})
+        assert _wait(lambda: popup.did == [("text", "abc")], 5) and first.did == []
+    finally:
+        _finish_login(chatgpt)
+
+
+@pytest.mark.parametrize("body", [
+    {"type": "key", "key": "F12"}, {"type": "click", "x": 9999, "y": 5}, {"type": "click", "x": "left", "y": 5},
+    {"type": "text", "text": ""}, {"type": "text", "text": "x" * 501}, {"type": "run", "text": "x"}, {}])
+def test_only_taps_typing_and_four_keys_reach_the_login_window(chatgpt, body):
+    page = _open_login(chatgpt)
+    try:
+        resp = chatgpt.client.post("/api/chatgpt/login/input", json=body)
+        assert resp.status_code == 400 and resp.get_json()["ok"] is False
+        assert page.did == [] and chatgpt.gpt.cg._login_cmds.empty()
+    finally:
+        _finish_login(chatgpt)
+
+
+def test_what_is_typed_is_never_written_to_the_log(chatgpt, caplog):
+    _open_login(chatgpt, fail_typing=True)
+    try:
+        with caplog.at_level("DEBUG"):
+            chatgpt.client.get("/api/chatgpt/login/view")
+            chatgpt.client.post("/api/chatgpt/login/input", json={"type": "text", "text": "made-up-passphrase-77"})
+            assert _wait(lambda: "remote sign-in" in caplog.text, 5)
+        assert "made-up-passphrase-77" not in caplog.text
+    finally:
+        _finish_login(chatgpt)
+
+
+@pytest.mark.parametrize("how", NOT_THE_OWNER)
+def test_the_login_window_is_refused_to_anyone_but_the_owner(chatgpt, how):
+    _refused(chatgpt.client.get("/api/chatgpt/login/view", **how))
+    _refused(chatgpt.client.post("/api/chatgpt/login/input", json={"type": "key", "key": "Enter"}, **how))
+
+
 # ── Mobile Command on / off: a fake tailscale CLI ───────────────────────────
 
 class FakeTailscale:

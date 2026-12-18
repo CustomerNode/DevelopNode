@@ -8271,6 +8271,96 @@ paths:
                     type: string
                     nullable: true
 
+  /api/chatgpt/login/view:
+    get:
+      tags: [ChatGPT]
+      summary: Get a picture of the open ChatGPT login window (owner only)
+      description: >
+        Lets the owner sign in to ChatGPT from another device. Local or
+        paired-owner requests only.
+      operationId: chatgptLoginView
+      responses:
+        "200":
+          description: JPEG snapshot of the login window
+          headers:
+            X-View-Size:
+              description: Viewport size as WIDTHxHEIGHT
+              schema:
+                type: string
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        "204":
+          description: The window is open but has nothing drawn yet
+        "403":
+          description: Not the owner (local_only)
+        "410":
+          description: The login window is closed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  open:
+                    type: boolean
+
+  /api/chatgpt/login/input:
+    post:
+      tags: [ChatGPT]
+      summary: Send a tap, typed text or a key to the open ChatGPT login window (owner only)
+      description: >
+        The body may contain a password; it is forwarded and never logged.
+        Local or paired-owner requests only.
+      operationId: chatgptLoginInput
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                type:
+                  type: string
+                  enum: [click, text, key]
+                x:
+                  type: number
+                  description: Tap x position (click only)
+                y:
+                  type: number
+                  description: Tap y position (click only)
+                text:
+                  type: string
+                  description: Text to type (text only)
+                key:
+                  type: string
+                  description: Named key to press (key only)
+      responses:
+        "200":
+          description: Input queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+        "400":
+          description: Window not open or invalid input
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  error:
+                    type: string
+        "403":
+          description: Not the owner (local_only)
+
   /api/chatgpt/ask:
     post:
       tags: [ChatGPT]

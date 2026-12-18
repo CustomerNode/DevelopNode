@@ -3,7 +3,7 @@ id: second-opinion
 name: Second Opinion
 department: compose
 source: vibenode
-version: 1.3.0
+version: 1.4.0
 depends_on: []
 type: prompt-template
 playbook: true
@@ -57,11 +57,16 @@ For every kind other than code: the work goes in under "The work (<kind>)" in pl
 1. **Check the bridge before building anything, and get it signed in.** `curl -s http://127.0.0.1:5050/api/chatgpt/status` answers `{ok, logged_in, busy, error}`. When `busy` is true, ask again after a few seconds, three times at most. Still busy, `ok` false, or no answer: stop and report it verbatim. When `logged_in` is false, do the sign-in work for the user instead of sending them to a page:
    - **Open the sign-in window:** `curl -s -X POST http://127.0.0.1:5050/api/chatgpt/login`. A Chrome window opens on the computer at ChatGPT. Signing in there is the one thing the user does by hand; the window closes by itself the moment the sign-in is saved, and the sign-in is kept for later runs.
    - **Say so at once, in one short line:** the sign-in window is open on the computer, and the second opinion carries on by itself once they are signed in.
-   - **Wait for it,** in the foreground, as one command, nine minutes at most: `sleep 5; for i in $(seq 105); do s=$(curl -s http://127.0.0.1:5050/api/chatgpt/status); case "$s" in *'"logged_in":true'*) echo SIGNED_IN; break;; *'"busy":false'*) echo WINDOW_CLOSED; break;; esac; sleep 5; done; echo "$s"`.
+   - **Wait three minutes for it,** in the foreground, as one command: `sleep 5; for i in $(seq 35); do s=$(curl -s http://127.0.0.1:5050/api/chatgpt/status); case "$s" in *'"logged_in":true'*) echo SIGNED_IN; break;; *'"busy":false'*) echo WINDOW_CLOSED; break;; esac; sleep 5; done; echo "$s"`. A user at the computer sees the window appear and signs in within that time.
    - **Signed in:** go on to step 2 without asking anything.
-   - **Not signed in** (the window was closed, or its ten minutes ran out, which is what happens when the user is away from the computer): send nothing and end the turn on one thing for the user to do, "Sign in to ChatGPT at the computer", with one answer, "I'm at the computer: open the sign-in window", which starts this step again. Say that nothing was sent. Do not open the window a second time in the same turn.
+   - **Not signed in yet:** the user is probably away from the computer. Leave the window open (it stays up for ten minutes), send nothing, and end the turn on one thing for the user to do, "Sign in to ChatGPT", with the page to do it on, `/chatgpt`: that page shows the sign-in window and passes on taps and typing, so it works from a phone. Give three answers: "I'm signed in: carry on" (recommended), "Open the sign-in window again", and "Use a separate Claude session instead". Say that nothing was sent.
+   - **On "I'm signed in" or "Open the sign-in window again":** ask the status again. Signed in: go on to step 2. Not signed in and not busy: open the window once more and end on the same three answers.
 
    Never type, click or read anything in that window, never ask the user for a password or a code, and never copy a sign-in from another browser or profile.
+
+   **When ChatGPT cannot be reached** for any other reason (the bridge fails or stays busy here, or the send in step 7 fails), do not stop on a bare error and do not pick another reviewer yourself: report the raw error and end on one choice, "Try ChatGPT again" (recommended) or "Use a separate Claude session instead". A message that may already have arrived is never sent twice: "try again" after a failed send starts by asking the user to confirm the chat shows no new message.
+
+   **A separate Claude session, only when the user picks it.** Build the same message (steps 2 to 6). Start one fresh helper agent whose whole brief is that message plus: it reviews read-only, may open any file in the project and run checks that change nothing, changes no file, and answers in the form the message asks for. It gets this session's account only as the message carries it, marked as claims. Handle its answer as a reply (steps 9 to 11). One round, no later rounds. Every part of the report and the choice says in plain words that the review came from a separate Claude session and not from ChatGPT: the same maker's AI, so it shares this session's blind spots. Never offer it while ChatGPT is reachable, and never choose it for the user.
 2. **Collect the change.** List the files this session edited or created in the task from its own tool calls, never from `git status` alone: a shared working folder also holds other sessions' changes. Take the diff of exactly those files against the last commit before the task's changes: `git diff HEAD -- <file> …`, or against the commit before the task's first one when the task already committed. A file git does not track yet goes in whole, marked new. Where a file also holds another session's uncommitted edits, keep only the hunks this session made and say so. In a folder that is not a git repository, build before and after from this session's own edits and say there is no commit to compare with.
 3. **Collect the code around the change.** A hunk alone hides what the lines must keep true. For each hunk, take from the file as it is now the whole function, method or rule block that encloses it (`git diff -W HEAD -- <file>` shows it; for a hunk outside any function, the 30 lines either side). Then, for each function whose behaviour or signature changed, search the project for what calls it and what it calls, and take one line each: the file, the line and the signature. Nothing else that is unchanged goes in. Mark every piece with its file and line range and the word "unchanged".
 4. **Collect what a reviewer cannot guess.** Four short parts, each in this session's words and marked as such where it is not the user's:
@@ -143,7 +148,7 @@ For every kind other than code: the work goes in under "The work (<kind>)" in pl
 ## Standing Criteria
 
 - The message names the kind of work in its first line and carries that kind's own context and questions; a document, plan or design is never sent under the code layout.
-- The reviewer is the user's own ChatGPT and nothing else: a helper agent, another Claude session or this session never stands in. When ChatGPT cannot be reached the run stops and says so.
+- The reviewer is the user's own ChatGPT. A separate Claude session reviews only when ChatGPT cannot be reached and the user picked it from the choice offered; the report then says so in every part. This session never picks a stand-in and never reviews its own work.
 - Nothing is sent before the bridge reports signed in, and no round's message is sent twice.
 - The message holds only the user's request, the bar for done, the doubt, the project's rules for the changed files, the setting, this session's own changes, the code around them, the evidence and this session's account; it is read against the never-send list as the last step before every send.
 - Unchanged code is sent only as the functions enclosing a hunk, one-line callers and callees, and what the other AI asked to see, each marked unchanged with its file and lines.
@@ -170,8 +175,8 @@ How a reader proves a run did what it reports:
 - This session produced nothing in the task that fits a kind in the table (no change, document, design, plan, findings, data or choice): say so and ask what the user wants a second opinion on; send nothing until they answer.
 - The code around the change, or a file the other AI asks to see, belongs to a project the user has said must not leave the machine: leave it out, list it, and say the review was made without it.
 - The change includes something on the never-send list, or what is left after leaving it out no longer shows the change: say what was held back and ask before sending.
-- The bridge stays busy or fails: one line to the user with the raw error, and nothing sent again.
-- The sign-in window closed or timed out without a sign-in: nothing is sent; the user gets one thing to do and one answer that opens the window again.
+- The bridge stays busy or fails: the raw error, nothing sent again, and one choice: try ChatGPT again or a separate Claude session.
+- No sign-in within three minutes: nothing is sent; the user gets the page to sign in on, from any device, and three answers: carry on, open the window again, or a separate Claude session.
 - The chat to continue is not an `https://chatgpt.com/` address, or round 1 returned no chat address: do not open a second chat for a later round; finish with what there is and say why.
 - An agreed point needs a decision about what the product does, or a change the project's rules reserve for the user: give it its own line in the decision instead of folding it into the agreed points.
 - Verification fails after applying points and the fix is not clear: stop the loop, report the raw failure, and send nothing further.

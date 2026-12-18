@@ -313,7 +313,11 @@ function _buildDashboard() {
       + (_c3.standby && _c3.standby !== '-' ? _n(_c3.standby, 'Standby', '') : '') + _n(_c3.done, 'Done', '')
     : _n(working, 'Working', 'work') + _n(question, 'Waiting on you', 'wait') + _n(idle, 'Idle', '') + _n(sleeping, 'Sleeping', '');
   const _key = s => s.effective_ts || s.last_activity_ts || s.sort_ts || 0;
-  const waiting = polled ? allSessions.filter(s => runningIds.has(s.id) && sessionKinds[s.id] === 'question')
+  // The same sessions the Needs you count above counts (session-verb.js).
+  const isWaiting = s => (window.SessionVerb && window.SessionVerb.shown)
+    ? window.SessionVerb.shown(window.SessionVerb.display(s.id)) === 'needs'
+    : runningIds.has(s.id) && sessionKinds[s.id] === 'question';
+  const waiting = polled ? allSessions.filter(isWaiting)
     .sort((a, b) => _key(b) - _key(a)).slice(0, 4) : [];
   const waitingHtml = waiting.map(s => {
     const sid = String(s.id).replace(/[^A-Za-z0-9_-]/g, '');
@@ -732,6 +736,8 @@ function _hpOpenFiltered(enc, chip) {
     localStorage.setItem('vnSessionFilters', JSON.stringify(all));
   } catch (e) { /* private mode: open unfiltered */ }
   if (typeof _resetSessionWindow === 'function') _resetSessionWindow();
+  // A count (Needs you, Working) opens its newest session beside the list.
+  if (chip && typeof _requestFilterOpenFirst === 'function') _requestFilterOpenFirst();
   _hpOpenProject(enc);
   if (typeof filterSessions === 'function') filterSessions();
 }

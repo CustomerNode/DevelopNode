@@ -1528,6 +1528,7 @@ function openSessionsFiltered(encoded, chip) {
     all[encoded] = [chip];
     localStorage.setItem(_SESSION_FILTERS_KEY, JSON.stringify(all));
   } catch (e) { /* private mode: open unfiltered */ }
+  if (chip && typeof _requestFilterOpenFirst === 'function') _requestFilterOpenFirst();
   sortMode = 'date'; sortAsc = false;
   localStorage.setItem('sortMode', 'date');
   localStorage.setItem('sortAsc', 'false');
@@ -3645,6 +3646,12 @@ function clearSessionFilters() {
 // Only a live change does this: turning a filter on/off, switching project or
 // the first draw never moves you.  Nor does it while you are typing.
 let _afPrev = null;
+// One exception: tapping a count on Home or in the project picker ("1 Needs
+// you") asks to go to those sessions, so the newest one opens beside the list
+// (openSessionsFiltered / _hpOpenFiltered set this).  It waits for the
+// project's list to arrive and lapses after 15 s, so it never fires later.
+let _afOpenFirst = 0;
+function _requestFilterOpenFirst() { _afOpenFirst = Date.now() + 15000; }
 function _filterAutoFocus(sorted) {
   const chips = _activeSessionFilters();
   const proj = (window.VNAllProjects ? VNAllProjects.settingsKey() : (localStorage.getItem('activeProject') || ''));
@@ -3652,6 +3659,17 @@ function _filterAutoFocus(sorted) {
   const ids = sorted.map(s => s.id);
   const prev = _afPrev;
   _afPrev = {key, ids: new Set(ids)};
+  if (_afOpenFirst) {
+    if (Date.now() > _afOpenFirst || !chips.size) { _afOpenFirst = 0; }
+    else if (ids.length) {
+      _afOpenFirst = 0;
+      // Already showing one of them: stay on it.
+      if (activeId && ids.includes(activeId)) return;
+      const first = ids[0];
+      setTimeout(() => { if (typeof openInGUI === 'function') openInGUI(first); }, 0);
+      return;
+    }
+  }
   if (!chips.size || !prev || prev.key !== key) return;
   if (activeId) return;  // a session is open: never switch away from it or close it
   const cameIn = prev.ids.size === 0 && ids.length > 0;

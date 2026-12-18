@@ -3,7 +3,7 @@ id: second-opinion
 name: Second Opinion
 department: compose
 source: vibenode
-version: 1.2.0
+version: 1.2.1
 depends_on: []
 type: prompt-template
 playbook: true
@@ -136,6 +136,7 @@ For every kind other than code: the work goes in under "The work (<kind>)" in pl
 ## Standing Criteria
 
 - The message names the kind of work in its first line and carries that kind's own context and questions; a document, plan or design is never sent under the code layout.
+- The reviewer is the user's own ChatGPT and nothing else: a helper agent, another Claude session or this session never stands in. When ChatGPT cannot be reached the run stops and says so.
 - Nothing is sent before the bridge reports signed in, and no round's message is sent twice.
 - The message holds only the user's request, the bar for done, the doubt, the project's rules for the changed files, the setting, this session's own changes, the code around them, the evidence and this session's account; it is read against the never-send list as the last step before every send.
 - Unchanged code is sent only as the functions enclosing a hunk, one-line callers and callees, and what the other AI asked to see, each marked unchanged with its file and lines.

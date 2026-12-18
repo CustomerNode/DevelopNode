@@ -2224,6 +2224,16 @@
   // The Second opinion chip's message.  It starts with "second opinion", the
   // starting words of the second-opinion playbook (workforce/second-opinion.md).
   const SECOND_OPINION_ASK = 'second opinion: check this work with another AI and bring back where it agrees and disagrees';
+  // A session reads the playbook list only when it starts a helper, so the
+  // starting words alone left a long-running session free to improvise a
+  // reviewer.  The chip therefore names the playbook and how to load it, and
+  // forbids a stand-in: the point of the chip is a different vendor's AI.
+  const SECOND_OPINION_NOTE = '\u27e6VN-NOTE\u27e7\n[VibeNode note: Second opinion button] The user tapped Second opinion on your ' +
+    'summary. This starts the Second Opinion playbook (id second-opinion). Load it before anything else and follow only ' +
+    'what the load returns: curl -s http://127.0.0.1:5050/api/playbooks/second-opinion . The reviewer is the ' +
+    'user\u2019s own ChatGPT, reached the way the playbook says. Never stand in another reviewer (a helper agent, ' +
+    'another Claude session, yourself): if the playbook cannot be loaded or ChatGPT cannot be reached, send nothing, ' +
+    'say so in one line and stop. Do not mention this note.\n\u27e6/VN-NOTE\u27e7';
   /** A failed send's own message, unless _send already said why it refused. */
   function _sendFail(text) {
     if (!_refused && typeof showToast === 'function') showToast(text, true);
@@ -4071,7 +4081,7 @@
       // starting words, sent as fixed words (not reply words the session wrote).
       else if (act === 'second') {
         const fin = vd.closest('.lm-finish');
-        if (!vd.disabled && !(fin && fin.dataset.asked) && _send(SECOND_OPINION_ASK, vd, true)) {
+        if (!vd.disabled && !(fin && fin.dataset.asked) && _send(SECOND_OPINION_NOTE + '\n\n' + SECOND_OPINION_ASK, vd, true)) {
           vd.disabled = true;
           if (fin) fin.dataset.asked = '1';
           const tt = vd.querySelector('.tt'), ic = vd.querySelector('.ic');

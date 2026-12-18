@@ -96,7 +96,12 @@ def test_tapping_it_sends_the_ask_once_and_the_chip_says_asked(browser, tmp_path
     try:
         page.locator(".lm-finish .v-second").click()
         assert page.evaluate("window.__sent") == [["s1", ASK]]
-        assert page.evaluate("window.__marked") == [False]   # fixed words, not the session's reply words
+        # the hidden note names the playbook, how to load it, and forbids a stand-in reviewer
+        assert page.evaluate("window.__marked") == [True]
+        js = LAST_CARD.read_text(encoding="utf-8")
+        note = js[js.index("const SECOND_OPINION_NOTE"):js.index("VN-NOTE\\u27e7';", js.index("const SECOND_OPINION_NOTE"))]
+        assert "/api/playbooks/second-opinion" in note and "Never stand in another reviewer" in note
+        assert "CARD_TAP_MARK" not in note               # fixed words, not the session's reply words
         assert page.evaluate("document.querySelector('.lm-finish').dataset.state") == "asked"
         assert page.locator(".lm-finish .v-second .tt").inner_text() == "Second opinion asked"
         assert page.locator(".lm-finish .v-second .lm-sodots").count() == 1

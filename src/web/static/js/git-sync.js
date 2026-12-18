@@ -850,12 +850,13 @@ function _testFailureReport(lines, d, mode) {
   }
   const failText = failLines.join('\n');
   const logPath = d.log_path || '';
-  // Same command the Publish gate runs (src/web/routes/test_api.py), including the
-  // parallel workers, so "passes for the fix session" means "passes Publish".
+  // Same tests the Publish gate runs (src/web/routes/test_api.py).  A plain run of
+  // the whole tests/ folder picks its own parallel workers (tests/conftest.py), so
+  // "passes for the fix session" means "passes Publish".
   const cmd = 'python -m pytest --tb=short -q --no-header'
     + (mode === 'fast' ? ' --ignore-glob=tests/test_code_pipeline*.py --timeout=60'
                        : ' --ignore-glob=tests/test_code_pipeline*.py --timeout=120')
-    + ' -n 8 --dist loadfile tests/';
+    + ' tests/';
 
   let prompt = 'TEST FAILURES ARE BLOCKING PUBLISH\n\n';
   prompt += 'The DevelopNode pre-publish test run (' + mode + ' mode) failed. Fix the failures so the developer can publish.\n\n';

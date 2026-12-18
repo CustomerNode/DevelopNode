@@ -2124,8 +2124,9 @@ def migrate_status():
         repo = _get_repo()
         project_id = _get_project_id()
 
-        tasks = repo.get_tasks_by_status(project_id, None)
-        task_count = len(tasks) if tasks else 0
+        # Every column of the board: asking for status None matched no row.
+        board = repo.get_board(project_id) or {}
+        task_count = sum(len(ts or []) for ts in (board.get("tasks") or {}).values())
         tags = repo.get_all_tags(project_id) if hasattr(repo, 'get_all_tags') else []
 
         return jsonify({

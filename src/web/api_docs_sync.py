@@ -52,7 +52,15 @@ def _routes(app) -> dict:
 
 
 def documented(spec_text: str) -> dict:
-    """``{openapi path: set of UPPER methods}`` read from the file's own lines."""
+    """``{openapi path: set of UPPER methods}``: what YAML itself reads (so a
+    quoted path key counts), else the file's own lines."""
+    try:
+        import yaml
+        paths = (yaml.safe_load(spec_text) or {}).get("paths") or {}
+        return {str(k): {m.upper() for m in (v or {}) if str(m).lower() in _VERBS}
+                for k, v in paths.items() if isinstance(v, dict) or v is None}
+    except Exception:   # noqa: BLE001 - a file YAML cannot read: the lines decide
+        pass
     out, current = {}, None
     in_paths = False
     for line in spec_text.splitlines():
@@ -121,8 +129,10 @@ def _summary(view, rule: str, method: str) -> str:
     if not first:
         words = [w for w in re.split(r"[/_\-]", _PARAM.sub("", rule)) if w and w != "api"]
         first = (method.capitalize() + " " + " ".join(words)).strip()
-    first = re.sub(r"\s+", " ", first)[:110]
-    return first.replace('"', "'")
+    first = re.sub(r"\s+", " ", first)
+    if len(first) > 110:
+        first = first[:110].rsplit(" ", 1)[0]
+    return first
 
 
 def _operation_id(endpoint: str, method: str, multi: bool) -> str:
@@ -140,26 +150,49 @@ def _params(rule: str) -> list:
     return out
 
 
+def _quote(text: str) -> str:
+    """A YAML single-quoted scalar: no escapes inside, a quote is doubled, so a
+    backslash in a docstring stays a backslash."""
+    return "'" + text.replace("'", "''") + "'"
+
+
 def method_block(rule: str, method: str, rec: dict, tag: str) -> str:
     """One method's entry, indented as the file indents them."""
     multi = len(rec["methods"]) > 1
     lines = [f"    {method.lower()}:",
              f"      tags: [{tag}]",
-             f"      summary: \"{_summary(rec['view'], rule, method)}\"",
+             "      summary: " + _quote(_summary(rec['view'], rule, method)),
              f"      operationId: {_operation_id(rec['endpoint'], method, multi)}"]
     params = _params(rule)
     if params:
         lines.append("      parameters:")
-        for raw, kind, _name in params:
-            lines += [f"        - name: \"{raw}\"", "          in: path", "          required: true",
+        for _raw, kind, name in params:
+            lines += [f"        - name: {name}", "          in: path", "          required: true",
                       "          schema:", f"            type: {kind}"]
     lines += ["      responses:", "        \"200\":", "          description: OK"]
     return "\n".join(lines)
 
 
-def apply(spec_text: str, app) -> tuple:
+def rules_in(app, files) -> set:
+    """The rules whose view function is defined in one of ``files`` (paths
+    relative to ``src/`` or absolute)."""
+    want = set()
+    for f in files or ():
+        p = Path(f)
+        want.add(str((p if p.is_absolute() else ROOT / "src" / p).resolve()))
+    out = set()
+    for rule, rec in _routes(app).items():
+        code = getattr(rec["view"], "__code__", None)
+        if code is not None and str(Path(code.co_filename).resolve()) in want:
+            out.add(rule)
+    return out
+
+
+def apply(spec_text: str, app, only=None) -> tuple:
     """``(new text, [what was added])``.  Text in, text out: nothing else moves."""
     lacking = missing(app, spec_text)
+    if only is not None:
+        lacking = {r: m for r, m in lacking.items() if r in only}
     if not lacking:
         return spec_text, []
     routes = _routes(app)
@@ -182,7 +215,10 @@ def apply(spec_text: str, app) -> tuple:
         path = to_openapi(rule)
         if path not in have:
             continue
-        start = next(i for i, ln in enumerate(lines) if ln == f"  {path}:")
+        start = next((i for i, ln in enumerate(lines)
+                      if ln.rstrip() in (f"  {path}:", f"  '{path}':", f'  "{path}":')), None)
+        if start is None:
+            continue                     # left for the final check to report
         tag = tags.get(path) or tag_for(path, tags)
         block = [method_block(rule, m, routes[rule], tag) for m in lacking.pop(rule)]
         at = path_end(start)
@@ -218,11 +254,16 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Add the API-docs entries that routes are missing.")
     ap.add_argument("--write", action="store_true", help="add the entries (default: only list them)")
     ap.add_argument("--spec", default=str(SPEC))
+    ap.add_argument("--only", action="append", default=None,
+                    help="only routes defined in this file (relative to src/); repeatable")
     args = ap.parse_args(argv)
     spec = Path(args.spec)
     text = spec.read_text(encoding="utf-8")
     app = build_app()
+    only = rules_in(app, args.only) if args.only else None
     lacking = missing(app, text)
+    if only is not None:
+        lacking = {r: m for r, m in lacking.items() if r in only}
     if not lacking:
         print("API docs: every route and method has an entry.")
         return 0
@@ -231,10 +272,15 @@ def main(argv=None) -> int:
             print(f"missing: {', '.join(methods)} {to_openapi(rule)}")
         print(f"{sum(len(m) for m in lacking.values())} entr(y/ies) missing. Add them with --write.")
         return 1
-    new_text, added = apply(text, app)
+    # Read the file again just before writing: another session may have
+    # changed it while the app was built.
+    text = spec.read_text(encoding="utf-8")
+    new_text, added = apply(text, app, only)
     import yaml
     yaml.safe_load(new_text)            # never write a file that no longer parses
     still = missing(app, new_text)
+    if only is not None:
+        still = {r: m for r, m in still.items() if r in only}
     if still:
         print("API docs: could not place " + ", ".join(sorted(still)), file=sys.stderr)
         return 2

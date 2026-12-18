@@ -189,14 +189,16 @@ function setupVoiceButton(textarea, button, onSubmit) {
     button.parentNode.insertBefore(listenCue, cancelBtn);
   }
 
-  // The voice button follows the status control, well clear of Send, so a
-  // near miss on Send never starts a recording. Its
-  // recording buttons (Listening, X, pause) travel with it; Send stays last.
-  // Without voice support the button IS Send, so it stays where it is.
+  // On a phone or tablet the voice button follows the status control, well
+  // clear of Send, so a near miss of a finger on Send never starts a
+  // recording. Its recording buttons (Listening, X, pause) travel with it;
+  // Send stays last. A computer keeps the mic on the right, beside Send: a
+  // mouse does not miss. Without voice support the button IS Send, so it
+  // stays where it is.
   const _row = button.parentNode;
   const _left = _row && _row.classList && _row.classList.contains('live-bar-row')
     && _row.querySelector(':scope > .bar-left-group');
-  if (_left && _hasVoiceSupport()) {
+  if (_left && _hasVoiceSupport() && _isPhoneLike()) {
     _row.classList.add('vn-mic-left');
     let _at = _left;
     for (const el of [listenCue, cancelBtn, insertBtn, button]) { _at.after(el); _at = el; }

@@ -1,0 +1,201 @@
+/* The "Needs you" inbox across projects and the morning brief (js/needs-you-ui.js).
+   Amber is the app's Needs-you colour (session-status.css .vs-needs); every other colour
+   comes from the theme, so dark and light both follow it. */
+:root { --vni-you: 240, 166, 40; --vni-amber: #ff9f2e; --vni-on-amber: #111; --vni-bt: 255, 255, 255; }
+[data-theme="light"] { --vni-you: 190, 115, 0; --vni-amber: #c76a00; --vni-on-amber: #fff; --vni-bt: 0, 0, 0; }
+
+/* ── The button: on the rail (desktop), in the top bar (phone) ── */
+.vni-btn {
+  position: relative; flex: none; box-sizing: border-box; width: 36px; height: 36px; padding: 0; margin: 0;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer; border-radius: 10px;
+  border: 1px solid rgba(var(--vni-bt), .10); background: transparent; color: var(--text-muted);
+  transition: background .15s, border-color .15s, color .15s;
+}
+.vni-btn svg { width: 16px; height: 16px; }
+.vni-btn:hover { color: var(--text-heading); background: rgba(var(--vni-bt), .06); }
+.vni-btn.has { color: var(--vni-amber); border-color: rgba(var(--vni-you), .38); background: rgba(var(--vni-you), .09); }
+.vni-btn.has:hover, .vni-btn.has.on { background: rgba(var(--vni-you), .17); color: var(--vni-amber); }
+.vni-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vni-bdg {
+  position: absolute; top: -5px; right: -6px; min-width: 17px; height: 17px; padding: 0 4px; box-sizing: border-box;
+  border-radius: 9px; background: var(--vni-amber); color: var(--vni-on-amber);
+  font: 700 10.5px/17px var(--font-sans, Inter, system-ui, sans-serif); text-align: center; font-variant-numeric: tabular-nums;
+}
+.vni-bdg[hidden] { display: none; }
+@media (min-width: 701px) {
+  /* Right under the logo on the rail; the rest of the rail stays at the bottom. */
+  html[data-finish="hairline"] header .vni-btn { order: 0; margin: 4px 0 auto; }
+  html[data-finish="hairline"] header:has(.vni-btn) .hdr-brand { margin-bottom: 8px; }
+}
+@media (max-width: 700px) {
+  header .vni-btn { width: 34px; height: 34px; }
+}
+
+/* ── The row at the top of the session list ── */
+.vni-entry {
+  box-sizing: border-box; display: flex; align-items: center; gap: 9px; width: calc(100% - 24px); margin: 10px 12px 8px;
+  min-height: 38px; padding: 0 11px; border-radius: 10px; cursor: pointer; text-align: left;
+  border: 1px solid rgba(var(--vni-you), .4); background: rgba(var(--vni-you), .08);
+  font: 600 13px var(--font-sans, Inter, system-ui, sans-serif); color: var(--text-heading);
+}
+.vni-entry[hidden] { display: none; }
+.vni-entry:hover { background: rgba(var(--vni-you), .15); }
+.vni-entry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vni-entry > svg:first-child { width: 15px; height: 15px; color: var(--vni-amber); flex: none; }
+.vni-entry-n { white-space: nowrap; }
+.vni-entry-q { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; color: var(--text-muted); }
+.vni-entry-ch { margin-left: auto; width: 12px; height: 12px; flex: none; color: var(--text-faint); }
+.sidebar.collapsed .vni-entry { display: none; }
+
+/* ── The inbox: a panel from the right, over whatever is open ── */
+.vni { position: fixed; inset: 0; z-index: 900; }
+.vni[hidden] { display: none; }
+.vni-scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, .45); animation: vni-fade .2s ease-out both; }
+[data-theme="light"] .vni-scrim { background: rgba(20, 20, 40, .22); }
+@keyframes vni-fade { from { opacity: 0; } }
+.vni-panel {
+  position: absolute; top: 0; right: 0; bottom: 0; width: min(880px, 94vw); display: flex; flex-direction: column; outline: none;
+  background: var(--hl-base, var(--bg-body)); color: var(--text-primary); border-left: 1px solid rgba(var(--vni-bt), .1);
+  box-shadow: -20px 0 50px rgba(0, 0, 0, .25); animation: vni-slide .26s cubic-bezier(.2, .7, .2, 1) both;
+  font-family: var(--font-sans, Inter, system-ui, sans-serif);
+}
+@keyframes vni-slide { from { transform: translateX(40px); opacity: 0; } }
+.vni-head { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 0 10px 0 20px; border-bottom: 1px solid rgba(var(--vni-bt), .08); flex: none; }
+.vni-lead { width: 17px; height: 17px; color: var(--vni-amber); flex: none; }
+.vni-head b { font: 700 16px var(--font-sans, Inter, system-ui, sans-serif); color: var(--text-heading); white-space: nowrap; }
+.vni-sub { font-size: 12.5px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.vni-sp { flex: 1; }
+.vni-x { all: unset; box-sizing: border-box; cursor: pointer; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 9px; color: var(--text-muted); flex: none; }
+.vni-x:hover { background: rgba(var(--vni-bt), .07); color: var(--text-heading); }
+.vni-x:focus-visible, .vni-back:focus-visible, .vni-chip:focus-visible, .vni-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.vni-x svg { width: 16px; height: 16px; }
+
+.vni-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 290px minmax(0, 1fr); }
+.vni-list { min-width: 0; overflow: auto; border-right: 1px solid rgba(var(--vni-bt), .08); }
+.vni-row {
+  all: unset; box-sizing: border-box; display: block; width: 100%; position: relative; cursor: pointer;
+  padding: 12px 16px 12px 18px; border-bottom: 1px solid rgba(var(--vni-bt), .06); transition: background .15s;
+}
+.vni-row:hover { background: rgba(var(--vni-bt), .025); }
+.vni-row.on { background: rgba(var(--vni-bt), .05); }
+.vni-row.on::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent); }
+.vni-l1 { display: flex; align-items: center; gap: 9px; }
+.vni-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #ff9500; }
+.vni-dot.fin { background: #9b8cff; }
+.vni-t { flex: 1; min-width: 0; font: 500 14px var(--font-sans, Inter, system-ui, sans-serif); color: var(--text-heading); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vni-row.on .vni-t { font-weight: 600; }
+.vni-w { flex: none; font-size: 11.5px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.vni-l2 { display: block; margin: 3px 0 0 16px; font-size: 12.5px; line-height: 1.4; color: var(--text-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vni-l2:empty { display: none; }
+.vni-l3 { display: flex; align-items: center; gap: 6px; margin: 4px 0 0 16px; font-size: 11.5px; color: var(--text-faint); white-space: nowrap; overflow: hidden; }
+.vni-kg { width: 13px; height: 13px; flex: none; color: var(--text-faint); }
+
+.vni-det { min-width: 0; display: flex; flex-direction: column; overflow: auto; }
+.vni-dh { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 14px 8px 20px; border-bottom: 1px solid rgba(var(--vni-bt), .08); flex: none; }
+.vni-m { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text-faint); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vni-back {
+  all: unset; box-sizing: border-box; cursor: pointer; display: none; align-items: center; gap: 5px; height: 34px; padding: 0 12px 0 6px; margin-left: -6px;
+  border-radius: 9px; font: 500 13.5px var(--font-sans, Inter, system-ui, sans-serif); color: var(--text-secondary); white-space: nowrap;
+}
+.vni-back:hover { background: rgba(var(--vni-bt), .06); color: var(--text-heading); }
+.vni-back svg { width: 14px; height: 14px; }
+.vni-cbody { padding: 16px 18px 14px; animation: vni-in .22s ease-out both; }
+@keyframes vni-in { from { opacity: 0; transform: translateY(6px); } }
+.vni-card.lm.skim { margin: 0; }
+.vni-note { margin: 8px 0 0; font-size: 13px; color: var(--text-muted); }
+.vni-foot { padding: 0 18px 16px; }
+.vni-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.vni-chip {
+  all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 14px; border-radius: 999px;
+  border: 1px solid rgba(var(--vni-bt), .16); font: 600 12.5px var(--font-sans, Inter, system-ui, sans-serif); color: var(--text-secondary); white-space: nowrap;
+}
+.vni-chip:hover { border-color: rgba(var(--vni-bt), .34); color: var(--text-heading); }
+.vni-chip svg { width: 14px; height: 14px; flex: none; }
+.vni-chip.vni-sb svg { color: rgb(40, 190, 175); }
+.vni-chip.vni-ok svg { color: rgb(63, 185, 120); }
+.vni-said { display: flex; align-items: center; gap: 8px; min-height: 30px; margin-top: 8px; font-size: 12.5px; color: var(--text-muted); }
+.vni-said svg { width: 14px; height: 14px; flex: none; color: rgb(63, 185, 120); }
+.vni-said span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vni-empty { grid-column: 1 / -1; align-self: start; padding: 72px 24px; text-align: center; color: var(--text-faint); }
+.vni-empty > svg { width: 34px; height: 34px; color: var(--text-faint); }
+.vni-empty h3 { margin: 14px 0 6px; font: 700 22px/1.2 var(--font-sans, Inter, system-ui, sans-serif); color: var(--text-heading); }
+.vni-empty p { margin: 0; font-size: 13.5px; }
+.vni-empty .vni-said { justify-content: center; }
+
+/* ── The brief: a sheet over Home ── */
+.vnb { position: fixed; inset: 0; z-index: 905; font-family: var(--font-sans, Inter, system-ui, sans-serif); }
+.vnb-scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, .5); animation: vni-fade .2s ease-out both; }
+[data-theme="light"] .vnb-scrim { background: rgba(20, 20, 40, .24); }
+.vnb-sheet {
+  position: absolute; left: 50%; top: 50%; width: min(600px, calc(100vw - 48px)); max-height: 88vh; overflow: auto; box-sizing: border-box;
+  transform: translate(-50%, -50%); padding: 28px 30px 22px; border-radius: 20px; outline: none; color: var(--text-primary);
+  background: var(--bg-dropdown); border: 1px solid rgba(var(--vni-bt), .1); box-shadow: 0 30px 80px rgba(0, 0, 0, .4);
+  animation: vnb-pop .28s cubic-bezier(.2, .7, .2, 1) both;
+}
+@keyframes vnb-pop { from { opacity: 0; transform: translate(-50%, -46%) scale(.98); } }
+.vnb-sheet h3 { margin: 0 0 4px; font: 700 26px/1.15 var(--font-sans, Inter, system-ui, sans-serif); letter-spacing: -.02em; color: var(--text-heading); }
+.vnb-since { font-size: 13.5px; color: var(--text-muted); }
+.vnb-nums { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; gap: 6px 40px; margin-top: 20px; }
+.vnb-nums b { display: block; font: 600 30px/1 var(--font-sans, Inter, system-ui, sans-serif); letter-spacing: -.02em; color: var(--text-heading); font-variant-numeric: tabular-nums; }
+.vnb-nums b.n { color: var(--vni-amber); }
+.vnb-nums b + span { display: block; margin-top: 6px; font-size: 12.5px; color: var(--text-faint); }
+.vnb-fin { all: unset; cursor: pointer; display: block; }
+.vnb-fin span { text-decoration: underline; text-decoration-color: rgba(var(--vni-bt), .25); text-underline-offset: 3px; }
+.vnb-fin:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+.vnb-flist { margin-top: 14px; border-top: 1px solid rgba(var(--vni-bt), .08); }
+.vnb-flist[hidden] { display: none; }
+.vnb-f { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid rgba(var(--vni-bt), .05); font-size: 13px; }
+.vnb-f svg { width: 15px; height: 15px; color: rgb(63, 185, 120); }
+.vnb-f .t { color: var(--text-primary); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vnb-f .t i { font-style: normal; color: var(--text-faint); }
+.vnb-f .d { font-size: 11.5px; color: var(--text-faint); white-space: nowrap; }
+.vnb-top {
+  all: unset; box-sizing: border-box; cursor: pointer; display: block; width: 100%; margin-top: 18px; padding: 16px 18px; border-radius: 14px;
+  border: 1px solid rgba(var(--vni-you), .4); background: rgba(var(--vni-you), .07);
+}
+.vnb-top:hover { background: rgba(var(--vni-you), .12); }
+.vnb-top:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vnb-top .k { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-faint); }
+.vnb-top .q { display: block; margin-top: 6px; font: 600 15.5px/1.35 var(--font-sans, Inter, system-ui, sans-serif); color: var(--text-heading); }
+.vnb-meta { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 14px; font-size: 12.5px; color: var(--text-faint); }
+.vnb-meta b { font-weight: 600; color: var(--text-secondary); }
+.vnb-acts { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-top: 20px; }
+.vnb-later, .vnb-go {
+  all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 18px;
+  border-radius: 10px; font: 600 13.5px var(--font-sans, Inter, system-ui, sans-serif); white-space: nowrap;
+}
+.vnb-later { border: 1px solid rgba(var(--vni-bt), .18); color: var(--text-secondary); }
+.vnb-later:hover { border-color: rgba(var(--vni-bt), .36); color: var(--text-heading); }
+.vnb-go { background: var(--accent); color: #fff; }
+.vnb-go:hover { filter: brightness(1.1); }
+.vnb-go svg { width: 14px; height: 14px; }
+.vnb-later:focus-visible, .vnb-go:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ── Phone: the inbox fills the screen, list then item; the brief is a sheet from the bottom ── */
+@media (max-width: 700px) {
+  .vni-panel { width: 100vw; border-left: 0; box-shadow: none; animation-name: vni-up;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); box-sizing: border-box; }
+  @keyframes vni-up { from { transform: translateY(40px); opacity: 0; } }
+  .vni-head { padding-left: 16px; }
+  .vni-body { display: block; overflow: auto; }
+  .vni-list { border-right: 0; overflow: visible; padding: 0 12px; }
+  .vni-row { padding: 13px 4px 13px 6px; }
+  .vni-row.on { background: none; }
+  .vni-row.on::before { display: none; }
+  .vni-row.on .vni-t { font-weight: 500; }
+  .vni-panel:not(.vni-detail) .vni-det { display: none; }
+  .vni-panel.vni-detail .vni-list { display: none; }
+  .vni-panel.vni-detail .vni-head { display: none; }
+  .vni-det { overflow: visible; padding: 8px 14px 0; }
+  .vni-dh { padding: 0 0 10px; flex-wrap: wrap; border-bottom: 0; }
+  .vni-back { display: inline-flex; }
+  .vni-m { flex-basis: 100%; white-space: normal; padding-top: 2px; }
+  .vni-cbody { padding: 4px 0 14px; }
+  .vni-foot { padding: 0 2px 16px; }
+  .vnb-sheet { left: 0; right: 0; top: auto; bottom: 0; width: auto; max-height: 90vh; transform: none; border-radius: 22px 22px 0 0;
+    padding: 22px 20px calc(18px + env(safe-area-inset-bottom)); animation-name: vnb-up; }
+  @keyframes vnb-up { from { transform: translateY(60px); opacity: 0; } }
+  .vnb-nums { grid-template-columns: repeat(3, auto); gap: 6px 28px; }
+  .vnb-acts { flex-direction: column-reverse; align-items: stretch; }
+}
+@media (prefers-reduced-motion: reduce) { .vni-scrim, .vni-panel, .vni-cbody, .vnb-scrim, .vnb-sheet { animation: none !important; } }

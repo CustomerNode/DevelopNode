@@ -103,6 +103,22 @@ def test_the_route_counts_each_project(app, projects):
     }
 
 
+def test_a_working_session_held_without_a_folder_is_working(app, projects):
+    """The engine can hold a resumed session with no folder (its transcript
+    names only another machine's folders).  Its live state still belongs to
+    the project its transcript lives in, so a running session is Working,
+    not Needs you; a folderless state with no transcript here counts nowhere."""
+    a = projects("C--Users-test-alpha", {"helper": "Still on it."})
+    projects("C--Users-test-beta", {})
+    app.session_manager = _FakeEngine([
+        {"session_id": "helper", "state": "working", "cwd": ""},
+        {"session_id": "stray", "state": "working", "cwd": ""},
+    ])
+    data = app.test_client().get("/api/project-status?projects=C--Users-test-alpha,C--Users-test-beta").get_json()
+    assert data[a.name] == {"needs": 0, "standby": 0, "working": 1}
+    assert data["C--Users-test-beta"] == {"needs": 0, "standby": 0, "working": 0}
+
+
 def test_no_projects_named_is_an_empty_answer(app, projects):
     app.session_manager = _FakeEngine([])
     assert app.test_client().get("/api/project-status").get_json() == {}

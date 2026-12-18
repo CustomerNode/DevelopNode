@@ -2014,8 +2014,10 @@ def discover_workforce():
                             "frontmatter": frontmatter,
                             "already_imported": False,
                         })
-                # Also scan any loose .md files
-                discovered.extend(_scan_md_files(pack_dir, 'skill_pack', pack_name=pack_name, prefix=pack_name))
+                # Also scan any loose .md files (the root SKILL.md is the pack itself)
+                root_path = str(root_skill.resolve())
+                discovered.extend(a for a in _scan_md_files(pack_dir, 'skill_pack', pack_name=pack_name, prefix=pack_name)
+                                  if a["path"] != root_path)
 
     # 4. Plugins: ~/.claude/plugins/*/  (with agents/ and skills/ subdirs)
     plugins_dir = home / '.claude' / 'plugins'
@@ -2374,10 +2376,17 @@ def uninstall_pack():
         return jsonify({"ok": False, "error": "Missing pack_id"}), 400
 
     safe_id = re.sub(r'[^a-zA-Z0-9_-]', '', pack_id)
+    # An id that loses characters to sanitising names no installed pack, and an
+    # empty one would match every asset and make the clone folder ~/.claude/skills.
+    if not safe_id or safe_id != pack_id:
+        return jsonify({"ok": False, "error": "Invalid pack_id"}), 400
     assets_deleted = 0
     dir_deleted = False
+    source_line = re.compile(r'^source:\s*(\S+)\s*$', re.M)
 
-    # 1. Remove imported .md files from src/features/workforce/ that have source: pack_id
+    # 1. Remove imported .md files from src/features/workforce/ whose source line
+    # names this pack exactly ("zebra" must not take "zebra-extra"); the file-name
+    # prefix counts only for a file with no source line at all.
     if os.path.isdir(_WORKFORCE_DIR):
         for fname in os.listdir(_WORKFORCE_DIR):
             if not fname.endswith('.md'):
@@ -2386,7 +2395,8 @@ def uninstall_pack():
             try:
                 with open(fpath, 'r', encoding='utf-8') as f:
                     head = f.read(500)
-                if f'source: {safe_id}' in head or fname.startswith(safe_id + '-'):
+                m = source_line.search(head)
+                if (m.group(1) == safe_id) if m else fname.startswith(safe_id + '-'):
                     os.remove(fpath)
                     assets_deleted += 1
             except Exception:

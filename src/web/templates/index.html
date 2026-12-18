@@ -883,6 +883,7 @@ html[data-theme="light"] .vn-splash .vns-tile.old b { background: rgba(0,0,0,.08
      load before any script that touches those names. -->
 <script src="{{ versioned_static('js/session-store.js') }}"></script>
 <script src="{{ versioned_static('js/session-verb.js') }}"></script>
+<script src="{{ versioned_static('js/needs-you.js') }}"></script>   <!-- cross-project Needs-you queue and brief, data only (inbox_api.py) -->
 <script src="{{ versioned_static('js/session-verdict.js') }}"></script>
 <!-- Startup banner: warns when the Claude CLI is stale so new models don't
      fail with claude_code_version_too_old at the moment of use. Depends on
@@ -895,6 +896,7 @@ html[data-theme="light"] .vn-splash .vns-tile.old b { background: rgba(0,0,0,.08
 <link rel="stylesheet" href="{{ versioned_static('css/last-card.css') }}">
 <script src="{{ versioned_static('js/live-assets.js') }}"></script>   <!-- open tabs pick up a changed card without a reload -->
 <script src="{{ versioned_static('js/chat-component.js') }}"></script>
+<script src="{{ versioned_static('js/push.js') }}"></script>   <!-- phone alerts with the app closed; reads push_project before the app restores its session -->
 <script src="{{ versioned_static('js/app.js') }}"></script>
 <script src="{{ versioned_static('js/session-model.js') }}"></script>
 <script src="{{ versioned_static('js/all-projects.js') }}"></script>   <!-- All projects view: labels + project root on summary paths -->
@@ -931,6 +933,7 @@ html[data-theme="light"] .vn-splash .vns-tile.old b { background: rgba(0,0,0,.08
 <script src="{{ versioned_static('js/git-sync.js') }}"></script>
 <script src="{{ versioned_static('js/test-runner.js') }}"></script>
 <script src="{{ versioned_static('js/sticky-user-msg.js') }}"></script>
+<script src="{{ versioned_static('js/scroll-recorder.js') }}"></script>   <!-- diagnostics: chat position changes the reader did not make (client_diag.log) -->
 <script src="{{ versioned_static('js/thread-scroll.js') }}"></script>   <!-- scroll/collapse state machine (before live-panel: it calls ThreadScroll) -->
 <script src="{{ versioned_static('js/thread-scroll-classic.js') }}"></script>   <!-- "Classic scroll": the earlier thread behaviour on a switch; wraps ThreadScroll, so it loads right after it -->
 <script src="{{ versioned_static('js/invoke-workforce.js') }}"></script>
@@ -944,6 +947,8 @@ html[data-theme="light"] .vn-splash .vns-tile.old b { background: rgba(0,0,0,.08
 <script src="{{ versioned_static('js/mobile-hairline.js') }}" defer></script>
 <link rel="stylesheet" href="{{ versioned_static('css/topbar.css') }}">   <!-- one top bar across the session list and the chat (desktop hairline) -->
 <link rel="stylesheet" href="{{ versioned_static('css/home.css') }}">   <!-- the Home screen: a project chooser (_buildHomepageContent in toolbar.js) -->
+<link rel="stylesheet" href="{{ versioned_static('css/voice-marks.css') }}">   <!-- dictation's fixed words underlined in the text box (voice-words.js) -->
+<link rel="stylesheet" href="{{ versioned_static('css/needs-you.css') }}">   <!-- the Needs-you inbox and morning brief (needs-you-ui.js); before menus.css, which must stay last -->
 <link rel="stylesheet" href="{{ versioned_static('css/menus.css') }}">   <!-- one colour scheme for every menu and pop-up window (last: settles older per-menu colours) -->
 <script src="{{ versioned_static('js/topbar.js') }}" defer></script>
 
@@ -962,6 +967,7 @@ html[data-theme="light"] .vn-splash .vns-tile.old b { background: rgba(0,0,0,.08
 <script src="/speechnode/speechnode.js"></script>   <!-- SpeechNode package asset -->
 <script src="{{ versioned_static('js/speechnode-install.js') }}"></script>   <!-- VibeNode-owned install/enable UX (must load after the package) -->
 <script src="{{ versioned_static('js/voice-local.js') }}"></script>   <!-- transcribe on the device itself when the PC has no transcriber -->
+<script src="{{ versioned_static('js/voice-words.js') }}"></script>   <!-- writes project and product names the way they are spelled, in final dictated text -->
 <script src="{{ versioned_static('js/voice.js') }}"></script>
 <script src="{{ versioned_static('js/theme.js') }}"></script>
 <script src="{{ versioned_static('js/healthchecks.js') }}"></script>
@@ -975,6 +981,7 @@ html[data-theme="light"] .vn-splash .vns-tile.old b { background: rgba(0,0,0,.08
 <script src="{{ versioned_static('js/phone-a-friend.js') }}"></script>   <!-- Phone a Friend (DevelopNode Orgs) -->
 <script src="{{ versioned_static('js/quiet-nudge.js') }}"></script>   <!-- all-quiet publish bubble beside the Publish button -->
 <script src="{{ versioned_static('js/usage-pace.js') }}"></script>   <!-- weekly usage pace pop-ups; uses socket.js's socket -->
+<script src="{{ versioned_static('js/needs-you-ui.js') }}"></script>   <!-- the Needs-you inbox across projects and the morning brief; uses socket.js's socket -->
 <script src="{{ versioned_static('js/composer-history.js') }}"></script>   <!-- Up/Down recall sent messages per session; wraps the submit functions, so after app.js, live-panel.js and socket.js -->
 <script src="{{ versioned_static('js/rebrand.js') }}"></script>   <!-- one-time DevelopNode rename of this computer's shortcuts -->
 <!-- Themed replacement for native OS tooltips. Fully delegated off document,

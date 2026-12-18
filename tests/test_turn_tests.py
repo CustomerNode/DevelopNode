@@ -274,3 +274,72 @@ def test_the_skeleton_says_it_up_front_only_for_this_repository_and_only_when_on
     monkeypatch.setattr(rr, "mode", lambda: "off")
     assert hc.gate_guides(str(repo)) == ""
     assert "turn_tests.py" not in hc.start_text("done", TurnFacts(cwd=str(repo)))
+
+
+def test_a_failing_test_only_another_session_has_does_not_hide_this_turns_breakage(repo):
+    """Another session's untracked test file mentions the same source file and
+    fails.  The clean copy does not have it, which must not stop the sorting:
+    this turn's own breakage is still held."""
+    (repo / "tests/test_calc_extra.py").write_text(
+        "# about calc.py\ndef test_theirs():\n    assert False\n", encoding="utf-8")
+    (repo / "src/calc.py").write_text("def double(n):\n    return n * 3\n", encoding="utf-8")
+    said = []
+    assert tt.run_for("sess-1", _facts(repo, "src/calc.py"), root=repo, seconds=120, out=said.append) == 1
+    stamp = tt.read_stamp("sess-1")
+    assert stamp["verdict"] == "failed" and stamp["yours"] == ["tests/test_calc.py::test_double"]
+    assert "test_theirs" in "\n".join(said)
+
+
+def test_an_old_failure_in_a_test_file_the_turn_edited_is_not_held(repo):
+    (repo / "tests/test_calc.py").write_text(
+        (repo / "tests/test_calc.py").read_text(encoding="utf-8")
+        + "\ndef test_added():\n    assert calc.double(3) == 6\n", encoding="utf-8")
+    said = []
+    assert tt.run_for("sess-1", _facts(repo, "tests/test_calc.py"), root=repo, seconds=120,
+                      out=said.append) == 0
+    assert tt.read_stamp("sess-1")["verdict"] == "passed_yours"
+    assert "Already failing at the last commit" in "\n".join(said)
+
+
+def test_a_new_failing_test_in_an_edited_file_is_the_turns(repo):
+    (repo / "tests/test_calc.py").write_text(
+        (repo / "tests/test_calc.py").read_text(encoding="utf-8")
+        + "\ndef test_added():\n    assert calc.double(3) == 7\n", encoding="utf-8")
+    assert tt.run_for("sess-1", _facts(repo, "tests/test_calc.py"), root=repo, seconds=120,
+                      out=lambda *_: None) == 1
+    assert tt.read_stamp("sess-1")["yours"] == ["tests/test_calc.py::test_added"]
+
+
+def test_a_broken_harness_is_the_turns(repo):
+    (repo / "tests/conftest.py").write_text("import no_such_module_here\n", encoding="utf-8")
+    facts = _facts(repo, "tests/conftest.py")
+    assert tt.select(["tests/conftest.py"], repo) == ["tests/test_layering.py"]
+    said = []
+    assert tt.run_for("sess-1", facts, root=repo, seconds=120, out=said.append) == 1
+    assert tt.read_stamp("sess-1")["verdict"] == "failed"
+    assert any("stop running with your files" in s for s in said)
+
+
+def test_a_sort_that_gets_no_answer_holds_nothing_and_says_so(repo):
+    (repo / "src/calc.py").write_text("def double(n):\n    return n * 3\n", encoding="utf-8")
+    calls = []
+
+    def run(tree, targets, seconds):
+        calls.append(tree)
+        if len(calls) == 1:                   # the shared tree: a real failure
+            return 1, "FAILED tests/test_calc.py::test_double - assert 6 == 4\n1 failed, 3 passed in 0.1s"
+        return 4, "ERROR: not found"          # the clean copy gives no answer
+    said = []
+    assert tt.run_for("sess-1", _facts(repo, "src/calc.py"), root=repo, run=run, out=said.append) == 0
+    assert tt.read_stamp("sess-1")["verdict"] == "unsorted"
+    assert any("NOT proven and not held" in s for s in said)
+
+
+def test_a_refused_edit_is_not_a_change(repo):
+    acts = [Action("Edit", str(repo / "src/calc.py"), False)]
+    assert tt.edited(acts, repo, str(repo)) == []
+
+
+def test_a_parametrized_id_with_spaces_is_read_whole():
+    out = "FAILED tests/test_x.py::test_p[a b] - assert 1\nFAILED tests/test_x.py::test_q - x\n"
+    assert tt.failing(out) == ["tests/test_x.py::test_p[a b]", "tests/test_x.py::test_q"]

@@ -170,9 +170,11 @@ def _open(browser, tmp_path, body, width=390, sticky=False, tail="", before=""):
 def _box(page, i=0):
     return page.evaluate("""(i) => { const b = document.querySelectorAll('#live-log .lm-ya')[i];
         const shown = e => getComputedStyle(e).display !== 'none';
-        // Right under the status line (Needs you, Check it, Flag), above the path.
-        return {first: b.parentElement.classList.contains('lm-head') && !!b.previousElementSibling
-                       && b.previousElementSibling.classList.contains('lm-pillrow') && b.parentElement.firstElementChild === b.previousElementSibling,
+        // The last thing in the top block, under the sentence, with Summary next.
+        const nx = b.parentElement.nextElementSibling;
+        return {first: b.parentElement.classList.contains('lm-head') && b.parentElement.lastElementChild === b
+                       && !!b.previousElementSibling && /lm-subtitle|lm-headline|lm-context|lm-xpl/.test(b.previousElementSibling.className)
+                       && !!nx && nx.classList.contains('lm-answer'),
                 label: b.querySelector('.lm-ya-l').textContent, short: b.querySelector('.lm-ya-s').textContent,
                 full: b.querySelector('.lm-ya-ft').textContent, fullShown: shown(b.querySelector('.lm-ya-full')),
                 arrow: shown(b.querySelector('.lm-ya-chev')), role: b.getAttribute('role'), open: b.classList.contains('open'),
@@ -180,7 +182,7 @@ def _box(page, i=0):
                 lines: Math.round(b.querySelector('.lm-ya-s').getBoundingClientRect().height / parseFloat(getComputedStyle(b.querySelector('.lm-ya-s')).lineHeight))}; }""", i)
 
 
-def test_the_box_sits_right_under_the_status_line(browser, tmp_path):
+def test_the_box_sits_directly_above_the_summary(browser, tmp_path):
     page, errors = _open(browser, tmp_path, _user(LONG) + _summary(CARD))
     b = _box(page)
     assert b["first"] and not b["hidden"] and b["label"] == "You asked" and b["short"] == SHORT, b
@@ -300,42 +302,27 @@ SCROLL = """(by) => { const log = document.getElementById('live-log'), c = log.q
     log.scrollTop += c.getBoundingClientRect().top - log.getBoundingClientRect().top + by; }"""
 
 
-def test_the_full_screen_handle_never_covers_the_box(browser, tmp_path):
-    page, errors = _open(browser, tmp_path, _user(LONG) + _summary(CARD), tail=TOOLS)
-    over = """() => { const b = document.querySelector('.lm-ya').getBoundingClientRect(),
-        r = document.querySelector('.lm-fs-ride'), h = r.querySelector('.lm-fs').getBoundingClientRect();
-        return {inside: r.classList.contains('in'), over: !(h.right <= b.left || h.left >= b.right || h.bottom <= b.top || h.top >= b.bottom)}; }"""
-    page.wait_for_selector(".lm-fs-ride .lm-fs")
-    clear = {"inside": True, "over": False}
-    assert page.evaluate(over) == clear
-    # Where a new summary lands, and at every step of scrolling the box away.
-    for by in (0, 20, 40, 60, 90, 130):
-        page.evaluate(SCROLL, by)
-        assert page.evaluate(over) == clear, by
-        page.evaluate(SCROLL, -by)
-    page.click(".lm-ya")
-    for by in (0, 40, 120, 200, 280):
-        page.evaluate(SCROLL, by)
-        assert page.evaluate(over) == clear, ("open", by)
-        page.evaluate(SCROLL, -by)
-    assert not errors, errors
-
-
-def test_the_handle_rides_at_its_usual_height_once_the_box_has_scrolled_away(browser, tmp_path):
-    height = """() => Math.round(document.querySelector('.lm-fs-ride .lm-fs').getBoundingClientRect().top
-        - document.getElementById('live-log').getBoundingClientRect().top)"""
+def test_the_full_screen_handle_stays_in_its_usual_place_clear_of_the_box(browser, tmp_path):
+    """The box closes the top block, far below the handle's usual place (52px
+    into the summary), so where a summary lands the handle covers it neither
+    closed nor open, and sits exactly where it sits on a summary with no box."""
+    place = """() => { const b = document.querySelector('.lm-ya'), r = document.querySelector('.lm-fs-ride'),
+        h = r.querySelector('.lm-fs').getBoundingClientRect(), c = document.querySelector('.lm').getBoundingClientRect();
+        const y = b.hidden ? null : b.getBoundingClientRect();
+        return {inside: r.classList.contains('in'), top: Math.round(h.top - c.top),
+                over: !!y && !(h.right <= y.left || h.left >= y.right || h.bottom <= y.top || h.top >= y.bottom)}; }"""
     boxed, errors = _open(browser, tmp_path, _user(LONG) + _summary(CARD), tail=TOOLS)
     bare = {k: v for k, v in PLAIN.items() if k != "zoom"}        # no words at all: no box
     plain, errors2 = _open(browser, tmp_path, _summary(bare), tail=TOOLS)
-    assert plain.evaluate("() => document.querySelector('.lm-ya').hidden")
     for page in (boxed, plain):
         page.wait_for_selector(".lm-fs-ride .lm-fs")
-        page.evaluate(SCROLL, 320)
-    assert boxed.evaluate(height) == plain.evaluate(height) == 112
-    # Landed, the summary without a box has it there already; the box moves it down.
-    for page in (boxed, plain):
-        page.evaluate(SCROLL, -320)
-    assert plain.evaluate(height) == 112 and boxed.evaluate(height) > 112
+        page.evaluate(SCROLL, 0)
+    assert plain.evaluate("() => document.querySelector('.lm-ya').hidden")
+    landed = boxed.evaluate(place)
+    assert landed["inside"] and not landed["over"], landed
+    assert landed["top"] == plain.evaluate(place)["top"], (landed, plain.evaluate(place))
+    boxed.click(".lm-ya")
+    assert not boxed.evaluate(place)["over"]
     assert not errors and not errors2, (errors, errors2)
 
 

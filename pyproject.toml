@@ -32,7 +32,7 @@ timeout = 60
 # and exit status 0 are the evidence.
 verify = """
 - id: suite
-  cmd: {python} -m pytest --tb=short -q --no-header --timeout=120 -n 8 --dist loadfile tests/
+  cmd: {python} -m pytest --tb=short -q --no-header --timeout=120 tests/
   expect: \\[100%\\]
   timeout: 1800
 """

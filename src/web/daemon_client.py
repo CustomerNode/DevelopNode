@@ -770,6 +770,13 @@ class DaemonClient:
                 expand_event(data)
             except Exception:
                 pass
+        # Phone alerts (src/web/push.py): copies a few fields onto its own
+        # queue and returns; no file is read and nothing is sent on this thread.
+        try:
+            from . import push as _push
+            _push.note_event(event_name, data)
+        except Exception:
+            pass
         self._emit_queue.put((event_name, data))
 
     def _emitter_loop(self):

@@ -758,8 +758,9 @@ def gate_guides(cwd: str) -> str:
             areas = ", ".join(what for what, _pattern in risk_review.PROTECTED)
             parts.append(
                 f"A RISKY CHANGE (it touches {areas}; a hunk beside a PERF-CRITICAL marker; "
-                f"{risk_review.MAX_FILES} or more code files; {risk_review.MAX_LINES} or more lines) also needs ONE "
-                "fresh reviewer after your edits: an agent whose description starts \"Independent review\", given "
+                f"{risk_review.MAX_FILES} or more code files) also needs ONE fresh reviewer after your edits, "
+                "run in the foreground so its findings return this turn: an agent whose description starts "
+                "\"Independent review\", given "
                 "the files and what the change must do, not your conclusion. Then a \"verified\" line whose check "
                 "starts \"Independent review:\".")
         return "\n".join(parts) + "\n" if parts else ""

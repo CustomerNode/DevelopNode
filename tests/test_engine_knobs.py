@@ -20,7 +20,7 @@ _NAME = re.compile(r"\bVIBENODE_[A-Z0-9_]+\b")
 
 def _names_in_source() -> set:
     found = set()
-    files = list((ROOT / "src" / "engine").rglob("*.py")) + list((ROOT / "src" / "web").rglob("*.py")) + [ROOT / "src" / "launcher" / "run.py"]
+    files = list((ROOT / "src" / "engine").rglob("*.py")) + list((ROOT / "src" / "web").rglob("*.py")) + list((ROOT / "src" / "shared").rglob("*.py")) + [ROOT / "src" / "launcher" / "run.py"]
     for f in files:
         try:
             text = f.read_text(encoding="utf-8")

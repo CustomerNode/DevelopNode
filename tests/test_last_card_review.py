@@ -154,7 +154,8 @@ def test_a_review_card_ends_with_the_verdict_bar(out):
     assert h.count('class="lm-finish"') == 1 and "Is this right?" not in h
     for act, label, meaning in (("done", "Done", "Put the session to sleep"),
                                 ("next", "Something else", "Done, but keep chatting"),
-                                ("bad", "Problem", "Not done, needs remediation")):
+                                ("bad", "Problem", "Not done, needs remediation"),
+                                ("second", "Second opinion", "Another AI checks this work; you get where it agrees and disagrees")):
         assert 'data-verdict="' + act + '"' in h
         assert '<span class="tt">' + label + '</span><span class="ts">' + meaning + '</span>' in h
     assert 'data-verdict="undo"' in h

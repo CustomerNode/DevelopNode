@@ -1,0 +1,44 @@
+/* Dictation's fixed words, underlined in the text box (voice-words.js).
+   The mirror lies exactly over the textarea with the same text metrics;
+   its text is transparent, so only the dotted underlines show. It never
+   takes a pointer event: typing, selecting and the buttons around the box
+   work as if it were not there. */
+.vn-vw-mirror {
+  position: absolute; left: 0; top: 0; margin: 0;
+  box-sizing: border-box; overflow: hidden;
+  border-style: solid; border-color: transparent; background: transparent;
+  color: transparent !important; pointer-events: none; user-select: none;
+  white-space: pre-wrap; overflow-wrap: break-word; word-wrap: break-word;
+}
+.vn-vw-mirror mark {
+  background: none; color: transparent;
+  text-decoration: underline dotted; text-decoration-color: var(--text-muted);
+  text-decoration-thickness: 1.5px; text-underline-offset: 5px;
+}
+
+/* The small menu a tap on a marked or retyped word opens, above the word. */
+.vn-vw-pop {
+  position: fixed; z-index: 10050; min-width: 220px; max-width: min(320px, calc(100vw - 16px)); box-sizing: border-box;
+  padding: 10px 12px; border-radius: 12px;
+  background: var(--pm-surface, var(--bg-elevated)); border: 1px solid var(--pm-line, var(--border-subtle));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .28);
+  font: 400 13px/1.45 var(--font-sans, Inter, system-ui, sans-serif); color: var(--text-primary);
+}
+.vn-vw-pop .vn-vw-hd { color: var(--text-muted); font-size: 12px; margin-bottom: 8px; }
+.vn-vw-pop .vn-vw-hd b { color: var(--text-heading); font-weight: 600; }
+.vn-vw-pop .vn-vw-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.vn-vw-pop .vn-vw-btn {
+  all: unset; box-sizing: border-box; cursor: pointer; padding: 5px 11px; border-radius: 999px;
+  border: 1px solid rgba(128, 128, 128, .32);
+  font: 500 12.5px var(--font-sans, Inter, system-ui, sans-serif); color: var(--text-heading);
+}
+.vn-vw-pop .vn-vw-btn:hover, .vn-vw-pop .vn-vw-btn:focus-visible { border-color: rgba(128, 128, 128, .6); }
+.vn-vw-pop .vn-vw-btn.quiet { color: var(--text-muted); }
+.vn-vw-pop .vn-vw-lbl { display: block; font-size: 12px; color: var(--text-muted); margin: 0 0 4px; }
+.vn-vw-pop .vn-vw-in {
+  box-sizing: border-box; width: 100%; padding: 6px 9px; border-radius: 8px; margin-bottom: 8px;
+  border: 1px solid rgba(128, 128, 128, .3); background: transparent; color: var(--text-primary);
+  font: 400 13px var(--font-sans, Inter, system-ui, sans-serif);
+}
+/* A field under 16px makes a phone browser zoom the page when it is focused. */
+@media (max-width: 700px) { .vn-vw-pop .vn-vw-in { font-size: 16px; } }

@@ -11,10 +11,13 @@ work is finished.
   (``turn_tests.edited``).  Risky when one of them is in a protected area (who
   may do what, the code that runs every session, what gets published, how the
   app starts, the checks every turn ends on), when a changed hunk sits beside
-  a ``PERF-CRITICAL`` marker, or when the change is large (files or lines of
-  non-test code).
+  a ``PERF-CRITICAL`` marker, or when it touches many code files.  Size is
+  counted in files the turn's own edits reached, never in lines against the
+  last commit: the working tree is shared, and a diff would count every other
+  session's uncommitted work as this turn's.
 - **Reviewed** (``reviewed``): after the turn's first edit, a reviewer that is
-  not the author ran and came back: an agent whose brief is a review, a second
+  not the author ran and came back with its findings (a background agent's
+  "launched" receipt is not a review): an agent whose brief is a review, a second
   opinion through the ChatGPT bridge, or Code Pipeline's own reviewers.
 - **Shown** (``problems``): the summary carries a ``verified`` line that starts
   "Independent review", so the reader sees it was checked and by what.
@@ -36,9 +39,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MODES = ("off", "observe", "enforce")
-# Size thresholds, counted on non-test code only.
+# Size threshold, counted on non-test code files the turn's own edits reached.
 MAX_FILES = 8
-MAX_LINES = 400
 _GIT_TIMEOUT_S = 20
 
 # (what it is, in words a person reads; the files).  Kept short on purpose:
@@ -53,7 +55,8 @@ PROTECTED = (
     ("how the app starts and restarts", re.compile(
         r"^(?:src/launcher/|src/web/routes/main\.py$|vibenode\.py$|session_manager\.py$|reviver\.py$)")),
     ("the checks every turn ends on", re.compile(
-        r"^src/engine/(?:smart_termination[a-z_]*\.py|handoff_rules\.py|handoff_evidence\.py|freeform_rules\.py|stop_plugins/)")),
+        r"^src/(?:engine/(?:smart_termination[a-z_]*\.py|handoff_rules\.py|handoff_evidence\.py|handoff_check\.py|"
+        r"freeform_rules\.py|turn_scan\.py|turn_tests\.py|risk_review\.py|stop_plugins/)|shared/test_guards\.py$)")),
 )
 _TEST = re.compile(r"^tests/")
 _EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
@@ -63,6 +66,8 @@ _REVIEW_WORDS = re.compile(
     r"verif(?:y|ies|ied|ier|ication)|independent\w*|double[\s-]check\w*)\b", re.I)
 # A reviewer that is not an agent: the bridge to another AI, Code Pipeline's own.
 _REVIEW_COMMANDS = re.compile(r"/api/chatgpt/ask\b|-m\s+(?:features\.)?pipeline\.(?:run_check|deliver)\b")
+# What a background agent's tool call returns at once: it has read nothing yet.
+_LAUNCHED = re.compile(r"\s*Async agent launched", re.I)
 _SHOWN = re.compile(r"^\W*(?:independent(?:ly)?\b|second[\s-]opinion\b|reviewer\b)", re.I)
 
 
@@ -87,46 +92,26 @@ def _git(root: Path, *args) -> str:
     return r.stdout if r.returncode == 0 else ""
 
 
-def changed_lines(files: list, root: Path) -> dict:
-    """``{file: lines added + removed against the last commit}``; a new file
-    counts every line it has."""
-    out = {}
-    if not files:
-        return out
-    for line in _git(root, "diff", "--numstat", "--no-ext-diff", "HEAD", "--", *files).splitlines():
-        parts = line.split("\t")
-        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
-            out[parts[2]] = int(parts[0]) + int(parts[1])
-    for f in files:
-        if f in out:
-            continue
-        try:
-            if _git(root, "ls-files", "--error-unmatch", "--", f):
-                continue                       # tracked and unchanged
-            out[f] = sum(1 for _ in open(root / f, encoding="utf-8", errors="replace"))
-        except OSError:
-            continue
-    return out
-
-
 def beside_a_marker(files: list, root: Path) -> list:
-    """The files whose changed hunks sit beside a ``PERF-CRITICAL`` marker."""
+    """The code files whose changed hunks sit beside a ``PERF-CRITICAL``
+    marker that was already there: an unchanged context line holds it.  New
+    text that only mentions the marker, and test files, do not count."""
     hit = []
     for f in files:
+        if _TEST.match(f):
+            continue
         diff = _git(root, "diff", "--no-color", "-U6", "--no-ext-diff", "HEAD", "--", f)
-        if "PERF-CRITICAL" in diff:
+        if any(ln.startswith(" ") and "PERF-CRITICAL" in ln for ln in diff.splitlines()):
             hit.append(f)
     return hit
 
 
-def grade(files: list, lines: dict = None, marked: list = None) -> dict:
-    """``{"risky", "reasons", "files", "lines"}`` for these changed files.
+def grade(files: list, marked: list = None) -> dict:
+    """``{"risky", "reasons", "files"}`` for these changed files.
 
-    ``lines`` is ``changed_lines``'s answer and ``marked`` is
-    ``beside_a_marker``'s; both are passed in so the grade itself reads nothing."""
+    ``marked`` is ``beside_a_marker``'s answer, passed in so the grade itself
+    reads nothing."""
     code = [f for f in files if not _TEST.match(f)]
-    lines = lines or {}
-    total = sum(n for f, n in lines.items() if f in code)
     reasons = []
     for what, pattern in PROTECTED:
         touched = [f for f in code if pattern.search(f)]
@@ -137,9 +122,7 @@ def grade(files: list, lines: dict = None, marked: list = None) -> dict:
         reasons.append("it changes code beside a performance marker (" + marked[0].rsplit("/", 1)[-1] + ")")
     if len(code) >= MAX_FILES:
         reasons.append(f"it changes {len(code)} code files")
-    if total >= MAX_LINES:
-        reasons.append(f"it changes {total} lines of code")
-    return {"risky": bool(reasons), "reasons": reasons, "files": len(code), "lines": total}
+    return {"risky": bool(reasons), "reasons": reasons, "files": len(code)}
 
 
 def reviewed(actions) -> bool:
@@ -154,6 +137,8 @@ def reviewed(actions) -> bool:
             continue
         if not seen_edit or not getattr(a, "returned", True) or not getattr(a, "ok", False):
             continue
+        if _LAUNCHED.match(getattr(a, "output", "") or ""):
+            continue                     # a background agent's receipt, not its findings
         if tool in _AGENT_TOOLS and _REVIEW_WORDS.search(detail):
             return True
         if tool in ("Bash", "PowerShell") and _REVIEW_COMMANDS.search(detail):
@@ -187,7 +172,7 @@ def _watch(session_id: str, graded: dict, was_reviewed: bool, was_shown: bool) -
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"ts": round(time.time(), 1), "session": session_id,
                                  "reasons": graded["reasons"], "files": graded["files"],
-                                 "lines": graded["lines"], "reviewed": was_reviewed,
+                                 "reviewed": was_reviewed,
                                  "shown": was_shown}) + "\n")
     except OSError:
         pass
@@ -207,7 +192,7 @@ def problems(facts, card=None, root: Path = None, session_id: str = "") -> list:
         files = turn_tests.edited(actions, root, getattr(facts, "cwd", "") or "")
         if not files:
             return []
-        graded = grade(files, changed_lines(files, root), beside_a_marker(files, root))
+        graded = grade(files, beside_a_marker(files, root))
         if not graded["risky"]:
             return []
         was_reviewed, was_shown = reviewed(actions), shown(card)
@@ -217,7 +202,8 @@ def problems(facts, card=None, root: Path = None, session_id: str = "") -> list:
         why = "; ".join(graded["reasons"])
         if not was_reviewed:
             return [f"This change is graded risky: {why}. Before it is called finished, have it read by a "
-                    "reviewer that did not write it: launch ONE fresh agent with the Agent tool (its "
+                    "reviewer that did not write it: launch ONE fresh agent with the Agent tool, in the "
+                    "foreground so its findings come back in this turn (its "
                     "description starting \"Independent review\"), give it the files you changed, what the "
                     "change must do and what must not break, not your conclusion; fix what it finds that is "
                     "real; then add a \"verified\" line whose check starts \"Independent review:\" and says "

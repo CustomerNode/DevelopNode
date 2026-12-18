@@ -190,6 +190,7 @@
   function _markDriving() {
     _driving = true;
     _lastDriveAt = Date.now();
+    _driveSeq = ++_placeSeq;
     if (_driveTimer) clearTimeout(_driveTimer);
     _driveTimer = setTimeout(function () {
       _driving = false;
@@ -210,7 +211,9 @@
    */
   var _prevTop = 0;
   var _selfTop = null;     // the scrollTop this module itself last set
-  function _markSelf() { _selfTop = _logEl ? _logEl.scrollTop : null; }
+  // Who placed the view last, in order (a counter: a clock ties within a millisecond).
+  var _placeSeq = 0, _selfSeq = 0, _driveSeq = 0;
+  function _markSelf() { _selfTop = _logEl ? _logEl.scrollTop : null; _selfSeq = ++_placeSeq; }
   function _onScrollDirection() {
     if (!_logEl) return;
     var top = _logEl.scrollTop;
@@ -366,11 +369,22 @@
    * while a reply streams, the TOP of a finished reply taller than the
    * viewport, otherwise the bottom. `_autoScrollLiveLog` (live-panel.js) owns
    * that rule; fall back to the bottom if it is not loaded.
+   *
+   * A follow never pulls the view UP past where the reader scrolled to. The
+   * top-of-a-tall-reply rule otherwise fired on every later arrival (any node
+   * appended below) and on reaching the bottom (READING -> FOLLOW): a reader
+   * scrolling down a long summary card was thrown back to its title each time
+   * and could not reach its end. Scrolling down never demotes to READING, so
+   * the state alone does not protect that reader; who placed the view last does.
    */
   function _follow() {
     if (!_logEl) return;
+    var before = _logEl.scrollTop;
+    var readerPlaced = _driveSeq > _selfSeq;
     if (typeof window._autoScrollLiveLog === 'function') window._autoScrollLiveLog(_logEl);
     else _logEl.scrollTop = _logEl.scrollHeight;
+    // Same task, no paint in between: the reader never sees the jump.
+    if (readerPlaced && _logEl.scrollTop < before - 2) _logEl.scrollTop = before;
     _markSelf();
     if (_tailInView()) _clearNew();
     _renderPill();
@@ -830,6 +844,7 @@
     if (!logEl) return;
     _logEl = logEl;
     _sid = sessionId || null;
+    _selfSeq = ++_placeSeq;         // a scroll in the previous session is not the reader placing this one
     _liveScroll = _liveFor(_sid);   // this session's auto scroll: its override, else the default
     _state = LIVE;
     _atBottom = true;

@@ -1910,12 +1910,12 @@ html[data-finish="hairline"] body #live-log .lm.lm-answered > .hl-edge .hl-do.hl
 .lm .lm-rec-viewbox a { color: var(--text-heading); }
 
 /* ── The request a summary answers, in a box that opens the summary ──
-   Right under the status row, above the path: a small label and the
+   The last thing in the top block, directly above Summary: a small label and the
    request in up to two lines, in a hairline box so it reads as its own thing
    and not as part of the report.  A box with more to show (the whole
    message, or a line cut at two lines) opens on a tap; any other is plain
    text with no pointer and no arrow, so nothing looks pressable that is not. */
-.lm .lm-ya { display: block; box-sizing: border-box; width: 100%; margin: -4px 0 18px; padding: 9px 12px 10px; text-align: left;
+.lm .lm-ya { display: block; box-sizing: border-box; width: 100%; margin: 16px 0 0; padding: 9px 12px 10px; text-align: left;
   border: 1px solid rgba(var(--bt), .16); border-radius: 10px; -webkit-tap-highlight-color: transparent; }
 .lm .lm-ya[hidden] { display: none; }
 .lm .lm-ya.can-open { cursor: pointer; }
@@ -1940,9 +1940,22 @@ html[data-finish="hairline"] body #live-log .lm.lm-answered > .hl-edge .hl-do.hl
 .lm .lm-ya-ft { display: block; max-height: 46vh; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-wrap;
   font-size: 13.5px; line-height: 1.55; font-weight: 400; color: var(--text-primary); }
 @media (prefers-reduced-motion: reduce) { .lm .lm-ya-chev { transition: none; } }
-/* Inside the summary (a phone, a narrow window) the full-screen handle sits
-   below the box while the box is on screen, whatever its height, and rides at
-   its usual height once the box has scrolled away: the handle hangs lower by
-   the box's depth and the ride starts to stick later by the same amount. */
-.lm-fs-ride.in { top: calc(60px - var(--lm-ya, 0px)); }
-.lm-fs-ride.in .lm-fs { top: calc(52px + var(--lm-ya, 0px)); }
+
+/* "Second opinion": one more verdict chip, before Standby, on finished work
+   only (the "verdict" state).  Read, Send, a question and Standby do not show
+   it.  Once tapped the finish block is "asked": the chip alone says so, with
+   moving dots, until the next summary lands. */
+.lm .lm-finish .v-second { display: none !important; }
+.lm .lm-finish:is([data-state="verdict"], [data-state="asked"]) .v-second { display: grid !important; }
+.lm .lm-yv .lm-finish:is([data-state="verdict"], [data-state="asked"]) .v-second { display: inline-flex !important; }
+.lm .lm-verdict .v-second .ic { color: var(--text-muted); }
+.lm .lm-finish[data-state="asked"] .lm-verdict > :not(.v-second) { display: none !important; }
+.lm .lm-finish[data-state="asked"] .v-second:disabled { opacity: 1; cursor: default; }
+.lm .lm-finish[data-state="asked"] .v-second .tt { color: var(--text-heading); }
+.lm .lm-finish[data-state="asked"] .v-second { border-top: 0; }
+.lm .lm-sodots { display: inline-flex; gap: 3px; align-items: center; }
+.lm .lm-sodots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: .35; animation: lm-sodot 1.2s infinite ease-in-out; }
+.lm .lm-sodots i:nth-child(2) { animation-delay: .18s; }
+.lm .lm-sodots i:nth-child(3) { animation-delay: .36s; }
+@keyframes lm-sodot { 0%, 80%, 100% { opacity: .25; transform: none; } 40% { opacity: 1; transform: translateY(-2px); } }
+@media (prefers-reduced-motion: reduce) { .lm .lm-sodots i { animation: none; opacity: .6; } }

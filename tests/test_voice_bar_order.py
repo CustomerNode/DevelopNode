@@ -34,6 +34,12 @@ def _bar_order(pg):
         .map(e => e.id || e.className.split(' ')[0])""")
 
 
+IPAD = ("Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 "
+        "(KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
+IPHONE = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 "
+          "(KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
+
+
 @pytest.mark.parametrize("width", [1400, 390])
 def test_more_button_never_lands_inside_the_recording_buttons(browser, width):
     """The four-dot More button must not land between X, pause and send (it
@@ -50,10 +56,10 @@ def test_more_button_never_lands_inside_the_recording_buttons(browser, width):
         pg.wait_for_timeout(100)   # let the More button's observer run after the re-render
         order = _bar_order(pg)
         i = order.index
-        # The voice group follows the status control; More comes after it,
-        # just before Send, never inside the capsule.
-        assert i("bar-left-group") < i("voice-listening") < i("voice-cancel-btn") \
-            < i("voice-insert-btn") < i("live-voice-btn") < i("live-image-btn"), order
+        # On a computer the voice group sits on the right; More comes before
+        # it, never inside the capsule.
+        assert i("live-image-btn") < i("voice-listening") < i("voice-cancel-btn") \
+            < i("voice-insert-btn") < i("live-voice-btn"), order
         # The three recording buttons touch: one capsule, nothing between them
         boxes = pg.evaluate("""() => ['.voice-cancel-btn', '.voice-insert-btn', '#live-voice-btn']
             .map(s => document.querySelector(s).getBoundingClientRect()).map(r => [r.left, r.right])""")
@@ -65,17 +71,36 @@ def test_more_button_never_lands_inside_the_recording_buttons(browser, width):
 
 
 
-@pytest.mark.parametrize("width", [1400, 1024, 390])
-def test_mic_sits_left_away_from_send(browser, width):
-    """The voice button follows the status control, with More between it and
-    Send, so a near miss on Send never starts a recording."""
-    pg = _open(browser, width, extra_init=REAL_FAKE_MIC)
+def _typed_bar(browser, width, touch=False, ua=None):
+    pg = _open(browser, width, touch=touch, user_agent=ua, extra_init=REAL_FAKE_MIC)
     pg.evaluate("() => { for (const id of ['vn-splash', 'health-blocker']) document.getElementById(id)?.remove(); }")
     pg.wait_for_selector("#live-image-btn", state="attached")
     pg.evaluate("() => { const t = document.getElementById('live-input-ta'); t.value = 'draft text'; t.dispatchEvent(new Event('input')); }")
+    return pg
+
+
+@pytest.mark.parametrize("width,ua", [(1024, IPAD), (390, IPHONE)])
+def test_on_a_tablet_or_phone_the_mic_sits_left_away_from_send(browser, width, ua):
+    """On a touch screen the voice button follows the status control, with
+    More between it and Send, so a near miss on Send never starts a recording."""
+    pg = _typed_bar(browser, width, touch=True, ua=ua)
     order = _bar_order(pg)
     i = order.index
     assert i("bar-left-group") < i("live-voice-btn") < i("live-image-btn") < i("live-send-btn"), order
     gap = pg.evaluate("""() => document.querySelector('.live-send-btn-send').getBoundingClientRect().left
         - document.getElementById('live-voice-btn').getBoundingClientRect().right""")
     assert gap > 60, gap
+
+
+@pytest.mark.parametrize("width", [1400, 1024])
+def test_on_a_computer_the_mic_stays_on_the_right_beside_send(browser, width):
+    """A computer keeps the mic on the right, next to Send: a mouse does not
+    miss, and the left-hand mic was meant for touch screens only."""
+    pg = _typed_bar(browser, width)
+    order = _bar_order(pg)
+    i = order.index
+    assert i("bar-left-group") < i("live-image-btn") < i("live-voice-btn") < i("live-send-btn"), order
+    assert not pg.evaluate("document.querySelector('.live-bar-row').classList.contains('vn-mic-left')")
+    gap = pg.evaluate("""() => document.querySelector('.live-send-btn-send').getBoundingClientRect().left
+        - document.getElementById('live-voice-btn').getBoundingClientRect().right""")
+    assert 0 <= gap < 30, gap

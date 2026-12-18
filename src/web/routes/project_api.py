@@ -2,6 +2,7 @@
 Project picker routes -- list, switch, rename, delete, add, find, chat, new-session.
 """
 
+import os
 import re
 import shutil
 import sys
@@ -312,7 +313,13 @@ def api_project_status():
         d = _CLAUDE_PROJECTS / enc
         if "/" in enc or "\\" in enc or enc in (".", "..") or not d.is_dir():
             continue
-        mine = [s for s in states if s.get("cwd") and _encode_cwd(s["cwd"]).lower() == enc.lower()
+        # A session the engine holds without a folder (a resume whose
+        # transcript names no folder of this machine) belongs to the project
+        # its transcript lives in: without this its live state was missed and
+        # a working session counted as Needs you.
+        mine = [s for s in states
+                if ((_encode_cwd(s["cwd"]).lower() == enc.lower()) if s.get("cwd")
+                    else (d / f"{s.get('session_id', '')}.jsonl").is_file())
                 and not transcript_elsewhere(s.get("session_id", ""), enc)]
         try:
             out[enc] = project_counts(enc, mine, d, detail=detail)
@@ -556,6 +563,9 @@ def api_project_chat():
     existing = {d.name for d in _CLAUDE_PROJECTS.iterdir() if d.is_dir()} if _CLAUDE_PROJECTS.is_dir() else set()
     matches = []
     max_depth = 2
+    # Home holds the default roots (Documents, ...): a folder already reached
+    # through one of them is neither listed nor scanned a second time.
+    visited: set = set()
 
     def _scan(root, depth=0):
         if depth > max_depth or len(matches) >= 15:
@@ -564,6 +574,10 @@ def api_project_chat():
             for child in sorted(root.iterdir()):
                 if not child.is_dir() or child.name.startswith(".") or child.name in ("node_modules", "__pycache__", ".git", "venv", ".venv"):
                     continue
+                key = os.path.realpath(child)
+                if key in visited:
+                    continue
+                visited.add(key)
                 name_lower = child.name.lower()
                 # Check if directory name matches any keyword
                 name_match = any(kw in name_lower for kw in keywords)

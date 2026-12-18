@@ -121,6 +121,10 @@ def create_app(testing=False) -> Flask:
     from .routes.orgs_api import bp as orgs_bp
     from .routes.fleet_api import bp as fleet_bp
     from .routes.records_api import bp as records_bp
+    from .routes.voice_words_api import bp as voice_words_bp
+    from .routes.inbox_api import bp as inbox_bp
+    from .routes.freshness_api import bp as freshness_bp
+    from .routes.push_api import bp as push_bp
 
     app.register_blueprint(main_bp)
     app.register_blueprint(sessions_bp)
@@ -146,6 +150,10 @@ def create_app(testing=False) -> Flask:
     app.register_blueprint(orgs_bp)
     app.register_blueprint(fleet_bp)
     app.register_blueprint(records_bp)
+    app.register_blueprint(voice_words_bp)
+    app.register_blueprint(inbox_bp)
+    app.register_blueprint(freshness_bp)
+    app.register_blueprint(push_bp)
 
     # SpeechNode (extracted package) — mount its routes + serve its web assets.
     # Optional: if the package isn't importable, VibeNode still runs (voice off).
@@ -243,8 +251,16 @@ def create_app(testing=False) -> Flask:
         # The Session Engine restarts itself once idle when its code is
         # outdated; no banner asks.
         from .engine_freshness import start_auto_restart; start_auto_restart(app)
+        # The web server restarts itself once its changed code has settled and
+        # nothing is busy (off unless web_auto_restart is true).
+        from .web_freshness import start as start_web_freshness; start_web_freshness(app, socketio)
+        # Phone alerts with the app closed (src/web/push.py); only to devices that opted in.
+        from .push import start as _push_start; _push_start(app, socketio)
         # Weekly usage pace pop-ups (src/web/usage_pace.py); never in a test app.
         from .usage_pace import start as start_usage_pace; start_usage_pace(app, socketio)
+        # The brief's capability-ledger line, computed in the background at most
+        # every 6 h when a brief finds it missing or old (src/web/morning_brief.py).
+        from .morning_brief import start as start_brief; start_brief(app, socketio)
         # Disk cap: frees disk when sessions and Trash take more than the cap
         # set in the usage panel (src/web/disk_cleanup.py); never in a test app.
         from .disk_cleanup import start_cap_watch; from .config import _CLAUDE_PROJECTS as _cp; start_cap_watch(app, socketio, _cp)

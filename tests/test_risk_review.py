@@ -47,8 +47,7 @@ def _facts(repo, *actions):
 def test_a_small_ordinary_change_is_not_graded_risky(repo):
     a = _edit(repo, "src/web/page.py", "A = 2\n")
     assert rr.problems(_facts(repo, a), DONE, root=repo) == []
-    assert rr.grade(["src/web/page.py"], {"src/web/page.py": 2}) == {
-        "risky": False, "reasons": [], "files": 1, "lines": 2}
+    assert rr.grade(["src/web/page.py"]) == {"risky": False, "reasons": [], "files": 1}
 
 
 def test_a_protected_area_is_risky_whatever_its_size(repo):
@@ -58,12 +57,9 @@ def test_a_protected_area_is_risky_whatever_its_size(repo):
     assert rr.problems(_facts(repo, a), {"type": "explain"}, root=repo) == []   # nothing called finished
 
 
-def test_size_counts_code_not_tests(repo):
-    big = "".join(f"x{i} = {i}\n" for i in range(rr.MAX_LINES))
-    a = _edit(repo, "tests/test_big.py", big)
-    assert rr.problems(_facts(repo, a), DONE, root=repo) == []
-    b = _edit(repo, "src/web/big.py", big)
-    assert f"{rr.MAX_LINES} lines of code" in rr.problems(_facts(repo, a, b), DONE, root=repo)[0]
+def test_size_counts_code_files_the_turn_edited_not_tests(repo):
+    tests_only = [_edit(repo, f"tests/test_m{i}.py", "x = 1\n") for i in range(rr.MAX_FILES)]
+    assert rr.problems(_facts(repo, *tests_only), DONE, root=repo) == []
     many = [_edit(repo, f"src/web/m{i}.py", "x = 1\n") for i in range(rr.MAX_FILES)]
     assert f"{rr.MAX_FILES} code files" in rr.problems(_facts(repo, *many), DONE, root=repo)[0]
     assert rr.problems(_facts(repo, *many[:-1]), DONE, root=repo) == []
@@ -126,3 +122,37 @@ def test_the_switches_and_a_fault_never_traps_a_turn(repo, monkeypatch):
     monkeypatch.setattr(rr, "grade", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     a = Action("Edit", str(repo / "src/web/mobile_auth.py"), True)
     assert rr.problems(_facts(repo, a), DONE, root=repo) == []
+
+
+def test_other_sessions_uncommitted_lines_do_not_make_a_small_edit_risky(repo):
+    """The tree is shared: a file holding hundreds of another session's
+    uncommitted lines, touched by one line this turn, is not a big change."""
+    big = "".join(f"y{i} = {i}\n" for i in range(600))
+    (repo / "src/web/page.py").write_text(big, encoding="utf-8")      # someone else's work
+    a = _edit(repo, "src/web/page.py", big + "z = 1\n")
+    assert rr.problems(_facts(repo, a), DONE, root=repo) == []
+
+
+def test_a_refused_edit_to_a_protected_file_asks_for_nothing(repo):
+    refused = Action("Edit", str(repo / "src/web/mobile_auth.py"), False)
+    assert rr.problems(_facts(repo, refused), DONE, root=repo) == []
+
+
+def test_new_text_that_only_mentions_the_marker_is_not_beside_it(repo):
+    a = _edit(repo, "src/web/notes.py", "# see the PERF-CRITICAL rule\nA = 1\n")
+    assert rr.problems(_facts(repo, a), DONE, root=repo) == []
+
+
+def test_a_background_agents_launch_receipt_is_not_a_review(repo):
+    edit = _edit(repo, "src/web/mobile_auth.py", "ALLOW = ['y']\n")
+    launched = Action("Agent", "Independent review of the change", True,
+                      output="Async agent launched successfully. agentId: x")
+    assert "Independent review" in rr.problems(_facts(repo, edit, launched), DONE, root=repo)[0]
+    came_back = Action("Agent", "Independent review of the change", True, output="Found 2 faults: ...")
+    assert rr.reviewed([edit, came_back]) is True
+
+
+def test_the_gates_own_files_are_protected():
+    assert rr.grade(["src/engine/turn_tests.py"])["risky"]
+    assert rr.grade(["src/engine/risk_review.py"])["risky"]
+    assert rr.grade(["src/shared/test_guards.py"])["risky"]

@@ -49,9 +49,9 @@ _EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 _CODE = re.compile(r"^(?:src/|tests/|scripts/|docs/api/|[^/]+\.py$)")
 _MAX_TESTS = 14          # test files in one run
 _PER_FILE = 4            # test files picked for one changed file
-_MAX_DIFFERENTIAL = 25   # failing tests run again in the clean copy
 _GIT_TIMEOUT_S = 30
-_FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+?)(?: - .*)?$", re.M)
+# A node id may hold spaces inside its parameter brackets ("test_p[a b]").
+_FAILED = re.compile(r"^(?:FAILED|ERROR) ([^\s\[]+(?:\[[^\]\n]*\])?)(?: - .*)?$", re.M)
 _COUNTS = re.compile(r"(\d+) (passed|failed|error|errors|skipped)")
 MODES = ("off", "observe", "enforce")
 
@@ -100,6 +100,8 @@ def edited(actions, root: Path, cwd: str = "") -> list:
     for a in actions or ():
         if (getattr(a, "tool", "") or "") not in _EDIT_TOOLS:
             continue
+        if not getattr(a, "ok", True) or not getattr(a, "returned", True):
+            continue                     # a refused edit changed nothing
         detail = (getattr(a, "detail", "") or "").strip()
         if not detail:
             continue
@@ -133,9 +135,26 @@ def _test_texts(root: Path) -> dict:
     return texts
 
 
+_select_cache = {}
+# A harness file every test loads: a change to it is guarded by a fast scan
+# that still has to start pytest, so a broken harness shows.
+_HARNESS_GUARD = "tests/test_layering.py"
+
+
 def select(files: list, root: Path) -> list:
     """The test files to run for these changed files, most telling first."""
     texts = _test_texts(root)
+    key = (str(root), tuple(files), id(texts))
+    if key in _select_cache:
+        return list(_select_cache[key])
+    out = _select(files, texts)
+    if len(_select_cache) > 256:
+        _select_cache.clear()
+    _select_cache[key] = out
+    return list(out)
+
+
+def _select(files: list, texts: dict) -> list:
     out = []
 
     def add(t: str) -> None:
@@ -149,6 +168,16 @@ def select(files: list, root: Path) -> list:
         if any(pattern.match(f) for f in files):
             for g in guards:
                 add(g)
+    for f in files:                      # the harness: conftest and helpers
+        if f.startswith("tests/") and not f.rsplit("/", 1)[-1].startswith("test_") and f.endswith(".py"):
+            if f.endswith("/conftest.py"):
+                add(_HARNESS_GUARD)
+                continue
+            mod = f.rsplit("/", 1)[-1][:-3]
+            word = re.compile(r"\b(?:import|from)\s+(?:tests\.)?" + re.escape(mod) + r"\b")
+            users = sorted(t for t, text in texts.items() if mod in text and word.search(text))
+            for t in users[:_PER_FILE] or [_HARNESS_GUARD]:
+                add(t)
     for f in files:                      # named after the file, then mentioning it
         if f.startswith("tests/"):
             continue
@@ -159,7 +188,8 @@ def select(files: list, root: Path) -> list:
         mine = [t for t in texts if t == f"tests/test_{stem}.py"]
         mine += sorted(t for t in texts if t.startswith(f"tests/test_{stem}_"))
         word = re.compile(r"(?<![\w.-])" + re.escape(base) + r"(?![\w-])")
-        counts = {t: len(word.findall(text)) for t, text in texts.items() if t not in mine}
+        counts = {t: len(word.findall(text)) for t, text in texts.items()
+                  if t not in mine and base in text}
         mine += [t for t, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])) if n]
         for t in [t for t in mine if not _NEVER.match(t)][:_PER_FILE]:
             add(t)
@@ -249,14 +279,15 @@ def problems(facts, card=None, root: Path = None, session_id: str = "") -> list:
         files = edited(actions, root, getattr(facts, "cwd", "") or "")
         if not files:
             return []
-        tests = select(files, root)
-        if not tests:
-            return []
+        # The cheap answer first: a current stamp that is not a failure.
         now = fingerprint(files, root)
         stamps = [st for st in (read_stamp(i) for i in ids) if st]
         stamp = next((st for st in stamps if st.get("fingerprint") == now), stamps[0] if stamps else {})
         current = stamp.get("fingerprint") == now
         if current and stamp.get("verdict") != "failed":
+            return []
+        tests = select(files, root)
+        if not tests:
             return []
         shown = ", ".join(files[:4]) + (f" and {len(files) - 4} more" if len(files) > 4 else "")
         if current:
@@ -347,40 +378,96 @@ def lay_over(root: Path, copy: Path, files: list) -> None:
             dst.unlink()
 
 
+def _usable(code, output: str) -> bool:
+    """Did pytest run the tests and report on them?  Exit 0 or 1 with a count
+    line; 2 (interrupted, a collection error), 4 (a path not found) and a
+    timeout are not an answer about any one test."""
+    return code in (0, 1) and bool(_counts(output))
+
+
 def whose(failures: list, files: list, root: Path, seconds: float, run=_pytest) -> dict:
-    """Sort failing tests: ``yours`` (pass at the last commit, fail with only
-    this turn's files), ``before`` (already failing at the last commit) and
-    ``others`` (pass with only this turn's files: something else in the shared
-    tree breaks them).  A test file this turn wrote is always the turn's own."""
-    picked = failures[:_MAX_DIFFERENTIAL]
-    own_files = {f for f in files if f.startswith("tests/")}
-    tmp = Path(tempfile.mkdtemp(prefix="vn-turn-tests-"))
+    """Sort failing tests: ``yours`` (not failing at the last commit, failing
+    with only this turn's files laid over it), ``before`` (already failing at
+    the last commit) and ``others`` (pass with only this turn's files:
+    something else in the shared tree breaks them).
+
+    Whole test FILES run in the clean copy, never node ids: pytest stops and
+    runs nothing when one id it is given does not exist there (a test another
+    session added), which used to send every failure to ``others``.  A test the
+    turn added fails only with its files, so it is the turn's.  Any run that
+    gives no answer leaves the failures unsorted: ``sorted`` False, nothing
+    held, and the caller says so."""
+    unsorted = {"yours": [], "before": [], "others": [], "unsorted": list(failures), "sorted": False}
+    tmp = None
     try:
+        tmp = Path(tempfile.mkdtemp(prefix="vn-turn-tests-"))
         copy = tmp / "copy"
         if not clean_copy(root, copy):
-            return {"yours": list(failures), "before": [], "others": [], "sorted": False}
-        at_head = [t for t in picked if (copy / t.split("::", 1)[0]).is_file()
-                   and t.split("::", 1)[0] not in own_files]
+            return unsorted
+        test_files = list(dict.fromkeys(t.split("::", 1)[0] for t in failures))
+        at_head = [f for f in test_files if (copy / f).is_file()]
         before = set()
         if at_head:
             code, out = run(copy, at_head, seconds)
-            before = set(failing(out)) if code is not None else set()
+            if not _usable(code, out):
+                return unsorted
+            before = set(failing(out))
         lay_over(root, copy, files)
-        code, out = run(copy, picked, seconds)
-        with_mine = set(failing(out)) if code is not None else set(picked)
-        yours = [t for t in picked if t in with_mine and t not in before]
-        return {"yours": yours + failures[_MAX_DIFFERENTIAL:],
-                "before": [t for t in picked if t in before],
-                "others": [t for t in picked if t not in with_mine and t not in before],
-                "sorted": True}
+        mine_files = [f for f in test_files if (copy / f).is_file()]
+        with_mine = set()
+        if mine_files:
+            code, out = run(copy, mine_files, seconds)
+            if not _usable(code, out):
+                return unsorted
+            with_mine = set(failing(out))
+        return {"yours": [t for t in failures if t in with_mine and t not in before],
+                "before": [t for t in failures if t in before],
+                "others": [t for t in failures if t not in with_mine and t not in before],
+                "unsorted": [], "sorted": True}
+    except Exception:   # noqa: BLE001 - a fault here holds nothing
+        return unsorted
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        if tmp is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
-def sync_api_docs(root: Path) -> str:
-    """Write the API-docs entries new routes lack; what it did, in a line."""
+def wont_run(tests: list, files: list, root: Path, seconds: float, run=_pytest) -> str:
+    """When pytest could not run the selected tests at all: ``"yours"`` if the
+    same tests run at the last commit and stop running with only this turn's
+    files laid over it (a broken conftest, a helper that no longer imports),
+    ``"before"`` if they did not run at the last commit either, else ``""``."""
+    tmp = None
     try:
-        r = subprocess.run([sys.executable, "-m", "web.api_docs_sync", "--write"],
+        tmp = Path(tempfile.mkdtemp(prefix="vn-turn-tests-"))
+        copy = tmp / "copy"
+        if not clean_copy(root, copy):
+            return ""
+        at_head = [t for t in tests if (copy / t).is_file()]
+        if not at_head:
+            return ""
+        code, out = run(copy, at_head, seconds)
+        if not _usable(code, out):
+            return "before"
+        lay_over(root, copy, files)
+        code, out = run(copy, [t for t in tests if (copy / t).is_file()], seconds)
+        return "" if _usable(code, out) else "yours"
+    except Exception:   # noqa: BLE001
+        return ""
+    finally:
+        if tmp is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def sync_api_docs(root: Path, files: list = ()) -> str:
+    """Write the API-docs entries this turn's new routes lack (only routes
+    defined in ``files``: another session's half-built route is not ours to
+    document); what it did, in a line."""
+    only = []
+    for f in files or ():
+        if f.startswith("src/"):
+            only += ["--only", f[len("src/"):]]
+    try:
+        r = subprocess.run([sys.executable, "-m", "web.api_docs_sync", "--write", *only],
                            cwd=str(root / "src"), capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=120)
     except (OSError, subprocess.TimeoutExpired):
@@ -402,7 +489,7 @@ def run_for(session_id: str, facts, root: Path = None, seconds: float = None,
         return 2
     record = {"at": round(time.time(), 1), "files": files, "tests": [], "yours": [],
               "verdict": "no_tests"}
-    docs = sync_api_docs(root) if any(_ROUTES.match(f) for f in files) else ""
+    docs = sync_api_docs(root, files) if any(_ROUTES.match(f) for f in files) else ""
     if docs:
         out(docs)
     extra = ["docs/api/openapi.yaml"] if "added:" in docs else []
@@ -422,27 +509,42 @@ def run_for(session_id: str, facts, root: Path = None, seconds: float = None,
             record["counts"] = _counts(text)
             out("Turn tests: " + (text.strip().splitlines() or ["passed"])[-1].strip("= "))
         else:
-            fails = failing(text)
+            fails = failing(text) if _usable(code, text) else []
             if not fails:
-                record["verdict"] = "error"
                 out(text[-3000:])
-                out("Turn tests: pytest could not run these files (see above). NOT proven; the turn is not held.")
+                verdict = wont_run(tests, files + extra, root, seconds, run)
+                if verdict == "yours":
+                    record["verdict"] = "failed"
+                    record["yours"] = ["pytest no longer starts: " + " ".join(tests)]
+                    out("Turn tests: these tests run at the last commit and stop running with your files "
+                        "(see above: a broken conftest, helper or import). That is yours to fix.")
+                else:
+                    record["verdict"] = "error"
+                    out("Turn tests: pytest could not run these files (see above), and not because of "
+                        "this turn's files. NOT proven; the turn is not held.")
             else:
                 out("\n".join(text.strip().splitlines()[-(len(fails) + 12):]))
                 sorted_out = whose(fails, files + extra, root, seconds, run)
                 record["yours"] = sorted_out["yours"]
-                record["verdict"] = "failed" if sorted_out["yours"] else "passed_yours"
+                record["verdict"] = ("failed" if sorted_out["yours"]
+                                     else "passed_yours" if sorted_out.get("sorted") else "unsorted")
                 for key, label in (("yours", "Yours to fix (pass at the last commit, fail with your files)"),
                                    ("before", "Already failing at the last commit (not held against you)"),
                                    ("others", "Pass with only your files: broken by other changes in the shared tree (not held against you)")):
                     if sorted_out.get(key):
                         out(f"{label}:\n  " + "\n  ".join(sorted_out[key]))
                 if not sorted_out.get("sorted"):
-                    out("Could not make a clean copy to sort the failures, so all are listed as yours.")
+                    out("Could not sort these failures in a clean copy of the last commit (no copy, or "
+                        "pytest gave no answer there). NOT proven and not held against you; read the "
+                        "failures above before calling the work finished:\n  "
+                        + "\n  ".join(sorted_out.get("unsorted") or fails))
     # The fingerprint is taken last: the API-docs step may have written a file.
     record["fingerprint"] = fingerprint(files, root)
     if session_id:
-        write_stamp(session_id, record)
+        try:
+            write_stamp(session_id, record)
+        except OSError as e:
+            out(f"Turn tests: could not save the result ({e}); the check will ask for a run again.")
     if record["verdict"] == "failed":
         out(f"Turn tests: FAILED. Fix the {len(record['yours'])} test(s) listed as yours and run this again.")
         return 1

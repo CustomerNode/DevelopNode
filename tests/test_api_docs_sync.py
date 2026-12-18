@@ -127,3 +127,16 @@ def test_it_reads_the_real_docs_the_way_the_coverage_test_does():
     verbs = {"get", "post", "put", "delete", "patch"}
     want = {p: {m.upper() for m in item if m in verbs} for p, item in spec["paths"].items()}
     assert sync.documented(text) == want
+
+
+def test_a_backslash_in_a_docstring_stays_a_backslash():
+    import yaml
+    from web import api_docs_sync as ads
+    line = "      summary: " + ads._quote(r"Reads C:\new and it's fine")
+    assert yaml.safe_load(line.strip())["summary"] == r"Reads C:\new and it's fine"
+
+
+def test_a_quoted_path_key_counts_as_documented():
+    from web import api_docs_sync as ads
+    text = "paths:\n  '/api/x':\n    get:\n      summary: Get x\n"
+    assert ads.documented(text) == {"/api/x": {"GET"}}

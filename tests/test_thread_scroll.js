@@ -891,6 +891,25 @@ test('the module moving the view under a finger is not read as a scroll up', () 
   } finally { TS.setLiveScroll(false); delete global._autoScrollLiveLog; }
 });
 
+test('a follow never pulls a reader back up a long card they are scrolling down', () => {
+  setup();
+  TS.setLiveScroll(true);
+  try {
+    global._autoScrollLiveLog = (el) => { el.scrollTop = 900; };   // top-aligns the long card
+    log.scrollTop = 1200;
+    tailBelowFold();
+    TS.noteNewContent();                   // nobody has scrolled: the view follows to the card top
+    log.dispatch('scroll', {});
+    assert.strictEqual(log.scrollTop, 900, 'unplaced view still follows to the card top');
+    log.dispatch('wheel', {});             // the reader scrolls DOWN the card
+    log.scrollTop = 1400; log.dispatch('scroll', {});
+    assert.notStrictEqual(TS.state(), 'READING', 'scrolling down does not pause');
+    tailBelowFold();
+    TS.noteNewContent();                   // anything lands below
+    assert.strictEqual(log.scrollTop, 1400, 'the view stays where the reader put it');
+  } finally { TS.setLiveScroll(false); delete global._autoScrollLiveLog; }
+});
+
 // ── Report ────────────────────────────────────────────────────────────────
 
 (async () => {

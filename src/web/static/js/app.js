@@ -743,7 +743,7 @@ function _renderProjectOverlay(fromStatus) {
     const fold = (kids.length && !_projEditing)
       ? `<button type="button" class="ap-fold project-fold${shut ? '' : ' open'}" aria-expanded="${!shut}" title="${shut ? 'Show' : 'Hide'} its sub-projects"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>` : '';
     return `
-    <div class="project-item${isActive ? ' active' : ''}" data-encoded="${escHtml(p.encoded)}" data-name="${escHtml(shortName)}"${_kidsOf.has(p.encoded) ? ` data-kids="${_kidsOf.get(p.encoded).length}"` : ''} title="${escHtml(_projectHoverText(p))}">
+    <div class="project-item${isActive ? ' active' : ''}" data-encoded="${escHtml(p.encoded)}" data-name="${escHtml(shortName)}"${_kidsOf.has(p.encoded) ? ` data-kids="${_kidsOf.get(p.encoded).length}"` : ''}${shut ? ` data-fam="${escHtml(fam.map(q => q.encoded).join(','))}"` : ''} title="${escHtml(_projectHoverText(p))}">
       <span class="project-item-mark${p.phoned ? ' project-item-phoned' : ''}" style="--h:${_projectHue(shortName)}" aria-hidden="true">${p.phoned ? _PHONED_PROJECT_SVG : escHtml((shortName || '?').trim().charAt(0).toUpperCase())}</span>
       <div class="project-item-info">
         <div class="project-item-name"><span>${escHtml(shortName)}</span>${fold}${isActive ? _check : ''}</div>
@@ -793,7 +793,24 @@ function _renderProjectOverlay(fromStatus) {
     n.onclick = e => {
       e.stopPropagation();
       if (_projEditing) return;
-      openSessionsFiltered(n.closest('.project-item').dataset.encoded, n.dataset.chip);
+      const row = n.closest('.project-item');
+      // A folded row counts its whole family, so the sessions behind the
+      // number may sit in a sub-project: open the one project that holds them,
+      // or, when several do, unfold the row so each shows its own count.
+      if (row.dataset.fam) {
+        const chip = n.dataset.chip;
+        const pc = Object.assign({}, window._projectStatusCounts || {}, _localProjectCounts());
+        const holders = row.dataset.fam.split(',').filter(enc => ((pc[enc] || {})[chip] || 0) > 0);
+        if (holders.length === 1) { openSessionsFiltered(holders[0], chip); return; }
+        if (holders.length > 1) {
+          const folds = _projectFolds();
+          folds.delete(row.dataset.encoded);
+          _saveProjectFolds(folds);
+          _renderProjectOverlay(true);
+          return;
+        }
+      }
+      openSessionsFiltered(row.dataset.encoded, n.dataset.chip);
     };
   });
   // Event delegation for project items
@@ -4082,6 +4099,145 @@ function _updateThinkingLabel() {
 }
 _updateThinkingLabel();
 
+// --- Phone alerts row (Web Push, push.js) ---
+// One switch for THIS device.  Its state is read from the device each time the
+// window opens (window.VNPush.state()), never from a saved preference: the
+// browser's own permission and subscription are the truth.  enable() is called
+// straight from the tap, before any await, because a browser drops a
+// notification prompt asked for outside the user's gesture.
+function _pushDeviceWord() {
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPod/.test(ua)) return 'iPhone';
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1)) return 'iPad';
+  if (/Android|Mobi/.test(ua)) return 'phone';
+  return 'computer';
+}
+
+function _pushAlertsStyle() {
+  if (document.getElementById('vn-push-pref-style')) return;
+  const s = document.createElement('style');
+  s.id = 'vn-push-pref-style';
+  s.textContent = '.pa-row .pref-row-hint{margin-top:4px}'
+    + '.pa-row .pref-row-hint b{color:var(--text-secondary);font-weight:600}'
+    + '.pa-link{all:unset;cursor:pointer;color:var(--text-secondary);text-decoration:underline;text-underline-offset:3px}'
+    + '.pa-link:hover{color:var(--text-heading)}'
+    + '.pa-steps{margin:8px 0 0;padding:0;list-style:none;counter-reset:pa}'
+    + '.pa-steps li{counter-increment:pa;position:relative;padding-left:24px;margin:6px 0;line-height:1.45}'
+    + '.pa-steps li::before{content:counter(pa);position:absolute;left:0;top:1px;width:17px;height:17px;border-radius:50%;font-size:11px;font-weight:600;'
+    + 'display:flex;align-items:center;justify-content:center;border:1px solid rgba(128,128,128,.4);color:var(--text-secondary)}'
+    + '.pa-steps svg{vertical-align:-3px}'
+    + '.pa-steps.nudge{animation:pa-nudge .5s 2}'
+    + '@keyframes pa-nudge{50%{transform:translateX(4px)}}'
+    + '.pref-toggle.pa-off-wait{opacity:.45}';
+  document.head.appendChild(s);
+}
+
+const _PA_SHARE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>';
+
+// The line under the label for each state VNPush.state() reports.
+function _pushAlertsLine(state, dev) {
+  const apple = dev === 'iPhone' || dev === 'iPad';
+  if (state === 'needs-install') {
+    return '<b>Add DevelopNode to your Home Screen first.</b> An ' + dev + ' only sends alerts to an app on the Home Screen.'
+      + '<ol class="pa-steps"><li>In Safari, tap Share ' + _PA_SHARE + ' at the bottom of the screen.</li>'
+      + '<li>Tap <b>Add to Home Screen</b>, then open DevelopNode from its new icon.</li></ol>';
+  }
+  if (state === 'on') {
+    return 'Alerts are on for this ' + dev + ' · <button type="button" class="pa-link" data-pa="test">Send a test</button>';
+  }
+  if (state === 'denied') {
+    return apple
+      ? 'This ' + dev + ' said no. To allow them: Settings → Notifications → DevelopNode.'
+      : 'This browser said no. To allow them, allow notifications for this site in the browser’s site settings.';
+  }
+  if (state === 'unsupported') return 'This browser can’t send alerts while DevelopNode is closed.';
+  return 'Get an alert when a session needs you, even with the app closed.';
+}
+
+function _pushAlertsRowHtml() {
+  if (!window.VNPush) return '';
+  _pushAlertsStyle();
+  const dev = _pushDeviceWord();
+  return '<div class="pref-row pa-row" data-pa-state="">'
+    + '<div class="pref-row-text"><div class="pref-row-label">Alerts on this ' + dev + '</div>'
+    + '<div class="pref-row-hint pa-state">' + _pushAlertsLine('off', dev) + '</div></div>'
+    + '<button class="pref-toggle pa-off-wait" role="switch" aria-checked="false" data-toggle="pushalerts" title="Toggle alerts on this ' + dev + '">'
+    + '<span class="pref-toggle-knob"></span></button></div>';
+}
+
+function _wirePushAlertsRow(overlay) {
+  const row = overlay.querySelector('.pa-row');
+  if (!row || !window.VNPush) return;
+  const dev = _pushDeviceWord();
+  const btn = row.querySelector('.pref-toggle');
+  const line = row.querySelector('.pa-state');
+  let busy = false;
+  const paint = (state) => {
+    row.dataset.paState = state;
+    const on = state === 'on';
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    btn.classList.toggle('pa-off-wait', state === 'needs-install' || state === 'unsupported' || state === '');
+    line.innerHTML = _pushAlertsLine(state || 'off', dev);
+  };
+  const refresh = () => {
+    let p;
+    try { p = Promise.resolve(VNPush.state()); } catch (_) { p = Promise.resolve('unsupported'); }
+    return p.then(s => { if (!busy) paint(s || 'unsupported'); }, () => { if (!busy) paint('unsupported'); });
+  };
+  refresh();
+
+  btn.onclick = () => {
+    if (busy) return;
+    const state = row.dataset.paState;
+    if (state === 'needs-install') {
+      const st = row.querySelector('.pa-steps');
+      if (st) { st.classList.remove('nudge'); void st.offsetWidth; st.classList.add('nudge'); }
+      showToast('Add DevelopNode to the Home Screen first');
+      return;
+    }
+    if (state === 'unsupported') { showToast('This browser can’t send alerts while DevelopNode is closed'); return; }
+    if (state === 'denied') {
+      showToast(dev === 'iPhone' || dev === 'iPad'
+        ? 'This ' + dev + ' blocked alerts: Settings → Notifications → DevelopNode'
+        : 'This browser blocked alerts: allow notifications in its site settings');
+      return;
+    }
+    if (state === '') return;   // still reading the device
+    busy = true;
+    const turningOn = state !== 'on';
+    let p;
+    // Called synchronously inside the tap: the permission prompt needs it.
+    try { p = Promise.resolve(turningOn ? VNPush.enable() : VNPush.disable()); } catch (e) { p = Promise.reject(e); }
+    p.then(res => {
+      busy = false;
+      const s = (res && res.state) || 'off';
+      paint(s);
+      if (turningOn) {
+        if (res && res.ok) showToast('Alerts on for this ' + dev);
+        else if (s === 'denied') showToast('No alerts. To allow them later, see the line under the switch.', true);
+        else if (s === 'needs-install' || s === 'unsupported') showToast('Alerts are not available here yet', true);
+        else showToast('Alerts are still off', true);
+      } else {
+        showToast(s === 'on' ? 'Could not turn alerts off' : 'Alerts off for this ' + dev, s === 'on');
+      }
+    }, () => {
+      busy = false;
+      showToast('Could not change alerts on this ' + dev, true);
+      refresh();
+    });
+  };
+
+  row.addEventListener('click', e => {
+    const link = e.target.closest('[data-pa="test"]');
+    if (!link) return;
+    Promise.resolve().then(() => VNPush.test()).then(res => {
+      if (res && res.ok) showToast('Test alert sent to this ' + dev);
+      else showToast('Could not send a test alert', true);
+    }, () => showToast('Could not send a test alert', true));
+  });
+}
+
 // --- Preferences Modal ---
 function openPreferences() {
   const overlay = document.getElementById('pm-overlay');
@@ -4128,7 +4284,8 @@ function openPreferences() {
 
   let html = '<div class="pm-card pm-enter" style="width:400px;">'
     + '<h2 class="pm-title">Preferences</h2>'
-    + '<div class="pref-list">';
+    + '<div class="pref-list">'
+    + _pushAlertsRowHtml();
   for (const r of rows) {
     html += `<div class="pref-row">
         <div class="pref-row-text">
@@ -4176,8 +4333,12 @@ function openPreferences() {
     sync('quietnudge', cfg.quiet_publish_nudge !== false && !(window.VNQuietNudge && !VNQuietNudge.enabled()));
   }).catch(() => {});
 
+  // Phone alerts draws and answers its own row (its switch follows the device).
+  _wirePushAlertsRow(overlay);
+
   // Toggle handlers. The modal stays open so several settings can be flipped at once.
   overlay.querySelectorAll('.pref-toggle').forEach(btn => {
+    if (btn.dataset.toggle === 'pushalerts') return;
     btn.onclick = () => {
       const on = !btn.classList.contains('on');
       btn.classList.toggle('on', on);

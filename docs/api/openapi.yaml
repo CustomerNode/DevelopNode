@@ -98,6 +98,8 @@ servers:
     description: Local development server
 
 tags:
+  - name: Push
+    description: Web Push alerts to the owner's devices while the app is closed
   - name: App
     description: Application shell, restart, shutdown
   - name: Sessions
@@ -8035,22 +8037,50 @@ paths:
   /api/static-versions:
     get:
       tags: [App]
-      summary: Modification time of every script and stylesheet the page loads
+      summary: Version of every script and stylesheet the page loads, and of the page
       operationId: staticVersions
       description: |
-        One answer mapping each file under js/ and css/, and style.css, to its
-        modification time, so an open tab learns of any changed file with one
-        request instead of one per file.
+        One answer mapping each file under js/ and css/, and the scripts and
+        stylesheets beside them, to the whole-second modification time that
+        versioned_static stamps into ?v=, plus the page template's version.
+        Open tabs compare it with what they loaded (live-assets.js).
       responses:
         "200":
-          description: File path to modification time (seconds)
+          description: "{ok, boot, now, files: {path: mtime}, page}"
           content:
             application/json:
               schema:
                 type: object
-                additionalProperties:
-                  type: integer
-
+                properties:
+                  ok:
+                    type: boolean
+                  boot:
+                    type: string
+                  now:
+                    type: integer
+                  files:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  page:
+                    type: integer
+  /api/web/status:
+    get:
+      tags: [Admin]
+      summary: Is the web server running the Python on disk
+      operationId: getWebStatus
+      description: >-
+        Lists the web server's Python and templates changed since it started,
+        whether it restarts itself once they settle and nothing is busy, and
+        what that restart is waiting on.
+      responses:
+        "200":
+          description: "{ok, enabled, started_at, stale, files[], waiting_on[], last_restart_reason, last_restart_at}"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
   /api/invoke/discover:
     get:
       tags: [Invoke]
@@ -10002,6 +10032,305 @@ paths:
         "500":
           description: The jobs registry could not be read or written
 
+  /api/voice-words:
+    get:
+      tags: [Voice]
+      summary: The word list final dictated text is corrected with
+      operationId: getVoiceWords
+      description: >
+        The person's own entries first, then seeds worked out on each request
+        from the listed projects' names and a few public product names (joined
+        names of two or more parts only). `enabled` is the voice_words
+        preference; the list is returned either way.
+      responses:
+        "200":
+          description: The switch and the list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  enabled:
+                    type: boolean
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        write:
+                          type: string
+                        hear:
+                          type: array
+                          items:
+                            type: string
+                        source:
+                          type: string
+                          enum: [seed, yours]
+    post:
+      tags: [Voice]
+      summary: Save one entry of the person's own
+      operationId: addVoiceWord
+      description: >
+        At most 500 entries, each side at most 80 characters, no control
+        characters. An entry beats a seed with the same heard form.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hear, write]
+              properties:
+                hear:
+                  type: string
+                write:
+                  type: string
+      responses:
+        "200":
+          description: Saved; the new list, plus the stored entry as `entry`
+        "400":
+          description: Refused input, with a plain `error`
+        "500":
+          description: The list could not be saved
+    delete:
+      tags: [Voice]
+      summary: Delete one entry of the person's own
+      operationId: removeVoiceWord
+      description: The heard form in the body, or as `?hear=`. `removed` is false when there was none.
+      parameters:
+        - name: hear
+          in: query
+          required: false
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                hear:
+                  type: string
+      responses:
+        "200":
+          description: The new list and `removed`
+        "400":
+          description: Refused input, with a plain `error`
+        "500":
+          description: The list could not be saved
+  /api/needs-you:
+    get:
+      tags: [App]
+      summary: Every session waiting on the person, in every project
+      operationId: needsYouQueue
+      description: |
+        Longest wait first. Each item has session_id, project, project_name,
+        title, verb, kind (decide, approve, unblock, review, read, send,
+        permission, question), ask, waiting_since, replies (at most 4) and
+        pinned. Standby and marked-Done sessions are left out until a newer
+        message. by_project and by_project_id always count the whole queue.
+      parameters:
+        - name: project
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Keep one project's items (encoded id)
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Keep the first n items (at most 500)
+      responses:
+        "200":
+          description: The queue, its total and the counts per project
+        "400":
+          description: Bad project or limit
+  /api/brief:
+    get:
+      tags: [App]
+      summary: What finished, what needs the person, what is working, spend and the ledger line
+      operationId: brief
+      description: |
+        The window starts at since (epoch seconds), else hours ago, else when
+        this device last opened the brief, else 16 hours ago, and never reaches
+        back more than 14 days. spend holds only measured numbers, each unit
+        named under spend.units. ledger is {"available": false} until the
+        background thread has computed it. Reading records nothing.
+      parameters:
+        - name: since
+          in: query
+          required: false
+          schema:
+            type: number
+          description: Window start, epoch seconds
+        - name: hours
+          in: query
+          required: false
+          schema:
+            type: number
+          description: Window length in hours when since is not given
+        - name: device
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Device name; defaults to the one the Sent-from stamp uses
+      responses:
+        "200":
+          description: The brief
+        "400":
+          description: Bad since or hours
+  /api/brief/seen:
+    post:
+      tags: [App]
+      summary: Record that this device opened the brief
+      operationId: briefSeen
+      description: Saves the time in data/brief_seen.json so the next brief can start here; returns it and the open before it.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                device:
+                  type: string
+      responses:
+        "200":
+          description: Recorded
+        "500":
+          description: The open could not be recorded
+  /api/push/key:
+    get:
+      tags: [Push]
+      summary: The sender's public key for pushManager.subscribe
+      operationId: pushKey
+      description: Public by design. key is empty and enabled false when VIBENODE_PUSH=0.
+      responses:
+        "200":
+          description: Key and whether alerts may be sent
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  key: {type: string, description: Uncompressed P-256 point, base64url}
+                  enabled: {type: boolean}
+  /api/push/subscribe:
+    post:
+      tags: [Push]
+      summary: Keep this device's push subscription
+      operationId: pushSubscribe
+      description: |
+        Body is the browser's PushSubscription.toJSON() plus optional alert_on
+        and replaces. Only https addresses of the browser push services are
+        accepted. Owner only (this machine or the owner's devices); a page from
+        another site gets 403.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint, keys]
+              properties:
+                endpoint: {type: string}
+                keys:
+                  type: object
+                  properties:
+                    p256dh: {type: string}
+                    auth: {type: string}
+                alert_on: {type: array, items: {type: string, enum: [needs]}}
+                replaces: {type: string, description: The address the browser renewed}
+      responses:
+        "200": {description: Subscribed}
+        "400": {description: "bad_request, bad_endpoint or bad_keys"}
+        "403": {description: Not the owner}
+        "409": {description: Push is switched off}
+  /api/push/unsubscribe:
+    post:
+      tags: [Push]
+      summary: Forget a device
+      operationId: pushUnsubscribe
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                endpoint: {type: string}
+                id: {type: string, description: An id from /api/push/devices}
+      responses:
+        "200": {description: "{ok, removed}"}
+        "400": {description: Neither endpoint nor id given}
+        "403": {description: Not the owner}
+  /api/push/devices:
+    get:
+      tags: [Push]
+      summary: Subscribed devices (labels only, never keys or addresses)
+      operationId: pushDevices
+      responses:
+        "200":
+          description: Device list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  enabled: {type: boolean}
+                  devices:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string}
+                        device: {type: string}
+                        service: {type: string}
+                        added: {type: number}
+                        last_ok: {type: number, nullable: true}
+                        alert_on: {type: array, items: {type: string}}
+        "403": {description: Not the owner}
+  /api/push/test:
+    post:
+      tags: [Push]
+      summary: Send one test alert to the calling device only
+      operationId: pushTest
+      description: The endpoint must already be subscribed. One test per device every 5 seconds.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint]
+              properties:
+                endpoint: {type: string}
+      responses:
+        "200": {description: Sent}
+        "403": {description: Not the owner}
+        "404": {description: Not subscribed}
+        "409": {description: Push is switched off}
+        "429": {description: Too soon}
+        "502": {description: The push service refused it}
+  /sw.js:
+    get:
+      tags: [App]
+      summary: Push-only service worker, served from the site root
+      operationId: serviceWorker
+      description: |
+        Sent with Service-Worker-Allowed "/" and Cache-Control no-cache so it
+        can control the app's pages. It has no fetch handler.
+      responses:
+        "200":
+          description: The worker script
+          content:
+            text/javascript:
+              schema: {type: string}
 components:
   parameters:
     sessionId:

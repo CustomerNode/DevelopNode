@@ -649,7 +649,12 @@ def _review(message: str, *, continued: bool, sendbacks: int,
         return ("Smart termination: this summary cannot be used as it stands, so it was sent back "
                 f"again (try {sendbacks + 1} of {HARD_CEILING}). Fix exactly these:\n"
                 + "\n".join("- " + b for b in bad)
-                + "\n\nRewrite only your final message: the ```handoff card alone.")
+                # A gate or the publish scan asks for real work (run the
+                # tests, fix the code, reword what was written): rewriting
+                # the card alone can never satisfy it.
+                + ("\n\nDo the work these ask for first (run, fix, reword), then rewrite the ```handoff card."
+                   if (gated or scanned) else
+                   "\n\nRewrite only your final message: the ```handoff card alone."))
     outside = (not err) and bool(prose.strip())
     reason = _rules.review(text, facts, freeform=fs) if fs.active else _rules.review(text, facts)
     if outside:
@@ -722,11 +727,29 @@ def turn_gate_problems(facts, card, session_id: str = "") -> list:
     (``src/engine/risk_review.py``).  Each is off unless its preference turns it
     on, is loaded as it is on disk now, and fails open by itself.  Never raises."""
     out = []
+    # The guard table the test gate imports: reloaded first, and a change to it
+    # reloads the gate too, so the gate never runs with the table it started with.
+    guards_changed = False
+    try:
+        import importlib
+        from shared import test_guards as tg
+        gm = os.stat(tg.__file__).st_mtime_ns
+        if getattr(tg, "_vn_mtime", None) != gm:
+            try:
+                importlib.reload(tg)
+                guards_changed = True
+            except Exception:   # noqa: BLE001 - keep the running table
+                pass
+            tg._vn_mtime = gm
+    except Exception:   # noqa: BLE001
+        pass
     for name in ("turn_tests", "risk_review"):
         try:
             import importlib
             mod = importlib.import_module("engine." + name)
             mtime = os.stat(mod.__file__).st_mtime_ns
+            if guards_changed and name == "turn_tests":
+                mod._vn_mtime = None
             if getattr(mod, "_vn_mtime", None) != mtime:
                 try:
                     mod = importlib.reload(mod)

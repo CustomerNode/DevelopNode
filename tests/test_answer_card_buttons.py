@@ -185,8 +185,8 @@ def test_a_finished_fix_keeps_its_next_band(out):
     b = _band(out["done"], "Next")
     assert '<b class="lm-nn">Nothing needed.</b>' in b
     assert b.index('class="lm-nx"') < b.index('class="lm-yv lm-yv-in"')
-    for act in ("done", "next", "bad", "standby"):
-        assert 'data-verdict="' + act + '"' in b
+    seen = [a for a in re.findall(r'data-verdict="(\w+)"', b) if a in ("done", "next", "bad", "second", "standby")]
+    assert seen == ["done", "next", "bad", "second", "standby"]
     assert '<div class="dt">Your verdict</div>' not in out["done"]
     css = (ROOT / "src/web/static/css/last-card.css").read_text("utf-8")
     # the chips hide with their wrapper; "Nothing needed." goes while they show
@@ -199,8 +199,8 @@ def test_a_done_card_offer_leads_its_verdict_chips(out):
     suggested", ahead of Done, and CSS shows it in the verdict state."""
     b = _band(out["done_offer"], "Next")
     assert 'data-verdict="offer" data-offer="Point your tools at the stand-in"' in b
-    seen = [a for a in re.findall(r'data-verdict="(\w+)"', b) if a in ("offer", "done", "next", "bad", "standby")]
-    assert seen == ["offer", "done", "next", "bad", "standby"]
+    seen = [a for a in re.findall(r'data-verdict="(\w+)"', b) if a in ("offer", "done", "next", "bad", "second", "standby")]
+    assert seen == ["offer", "done", "next", "bad", "second", "standby"]
     css = CSS.read_text(encoding="utf-8")
     assert '.lm .lm-yv .lm-finish[data-state="verdict"] .v-offer { display: inline-flex !important; }' in css
     # without an offer a Done card draws no such chip

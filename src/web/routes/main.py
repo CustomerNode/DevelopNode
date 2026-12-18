@@ -78,32 +78,6 @@ def web_manifest():
     return Response(json.dumps(manifest), mimetype="application/manifest+json")
 
 
-@bp.route("/api/static-versions")
-def static_versions():
-    """``{"js/x.js": mtime, "css/y.css": mtime, "style.css": mtime}`` for every
-    script and stylesheet the page loads, in one answer.  live-assets.js
-    compares it with the ``?v=`` each file was loaded at, so an open tab learns
-    of any changed file with one request instead of one per file."""
-    from flask import current_app
-    root = current_app.static_folder
-    out = {}
-    for sub, ext in (("js", ".js"), ("css", ".css")):
-        try:
-            with os.scandir(os.path.join(root, sub)) as it:
-                for e in it:
-                    if e.is_file() and e.name.endswith(ext):
-                        out[f"{sub}/{e.name}"] = int(e.stat().st_mtime)
-        except OSError:
-            pass
-    try:
-        out["style.css"] = int(os.path.getmtime(os.path.join(root, "style.css")))
-    except OSError:
-        pass
-    resp = jsonify(files=out)
-    resp.headers["Cache-Control"] = "no-store"
-    return resp
-
-
 @bp.route("/api/ping", methods=["GET", "OPTIONS"])
 def ping():
     """Tiny liveness probe for the UI's server-reachable health check.

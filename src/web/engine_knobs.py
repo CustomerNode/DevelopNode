@@ -170,7 +170,7 @@ KNOBS = [
      "Set by the Session Engine in the environment of a keep-alive read (src/engine/keep_warm.py), so the settings-file copy of the end-of-turn rules leaves it alone. Not for manual use; the on/off switch is VIBENODE_KEEP_WARM or the keep_idle_in_memory preference."),
     ("VIBENODE_ENGINE_AUTO_RESTART", "Session Engine", "1",
      "Set to 0 to stop the web server restarting the Session Engine by itself, once nothing is busy, when the engine runs outdated code."),
-    ("VIBENODE_WEB_AUTO_RESTART", "Session Engine", "",
+    ("VIBENODE_WEB_AUTO_RESTART", "Web server", "",
      "Overrides the web_auto_restart preference for the web server restarting itself once its changed code has settled (src/web/web_freshness.py): 0 forces it off, 1 forces it on. Unset: the preference decides (off unless true)."),
     ("VIBENODE_PHONE_A_FRIEND", "DevelopNode Orgs", "1",
      "Set to 0 to stop Phone a Friend's background work: posting shared sessions, picking up friends' messages and pinging on a new call."),
@@ -266,6 +266,8 @@ KNOBS = [
      "Internal: set by the publish gate when it leaves the A/B tests out; the time of the run they were reused from."),
     ("VIBENODE_TEST_RUN_LOCK_HELD", "Tests", "",
      "Internal: set by a parallel test run that holds the machine lock, so a pytest its own tests start does not wait on it."),
+    ("VIBENODE_COPIES_DIR", "Working copies", "~/.vibenode-copies",
+     "Folder that holds private working copies of a repository (one subfolder per repository). Must be outside the repository so its status and test collection never see a copy."),
 ]
 
 _INTERNAL = {"VIBENODE_PRESERVE_DAEMON", "VIBENODE_DAEMON_PATH_AUGMENTED",

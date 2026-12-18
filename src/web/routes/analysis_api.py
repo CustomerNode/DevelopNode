@@ -156,7 +156,9 @@ def api_export_project(session_id):
     # Build zip in memory
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        used_names: dict[str, int] = {}
+        # README.md is the export's own index, written last: a block that
+        # wants the name gets README_2.md instead of a second zip entry.
+        used_names: dict[str, int] = {"README.md": 1}
         file_entries = []
         for b in non_dup:
             base = b["inferred_filename"] or f"block_{len(file_entries)+1}.txt"

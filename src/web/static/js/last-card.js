@@ -101,6 +101,8 @@
     pen: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
     flag: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 22V4"/><path d="M5 4h12l-2.5 4.5L17 13H5"/></svg>',
     redo: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
+    two: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>',
+    dots: '<span class="lm-sodots" aria-hidden="true"><i></i><i></i><i></i></span>',
   };
 
   /** The URL to show a review page in a frame, or '' when it can't be framed
@@ -541,6 +543,9 @@
       r('done', I.check, 'Done', 'Put the session to sleep') +
       r('next', I.chat, 'Something else', 'Done, but keep chatting') +
       r('bad', I.alert, 'Problem', 'Not done, needs remediation') +
+      // Another way to keep going, so before Standby.  Finished work only
+      // (the "verdict" state); CSS hides it on every other status.
+      r('second', I.two, 'Second opinion', 'Another AI checks this work; you get where it agrees and disagrees') +
       r('standby', I.pause, 'Standby', 'Not now: keep it on my list. Chatting with it wakes it') +
       r('unpark', I.hand, 'Back to Needs you', 'Take it off Standby') + '</div>' +
       '<div class="lm-vdone">' + I.check + '<span>Session done</span><button type="button" class="u" data-verdict="undo">Undo</button></div></div>';
@@ -824,15 +829,16 @@
     // what was asked for is in place is otherwise left to be worked out from
     // the sentence.  Only the three known words are drawn.
     const stWord = typeof m.stands === 'string' && Object.prototype.hasOwnProperty.call(STANDS_WORDS, m.stands) ? STANDS_WORDS[m.stands] : '';
-    // The status line (Needs you, Check it · applied, Flag) leads; the
-    // request the summary answers sits right under it, above the path.
+    // The status line (Needs you, Check it · applied, Flag) leads, then the
+    // path, title and sentence; the request the summary answers closes the top
+    // block, directly above Summary.
     h += '<div class="lm-head"><div class="lm-pillrow"><span class="lm-pill">' + t.icon + esc(m.pill || t.label) + '</span>' +
       (stWord ? '<span class="lm-stands">' + stWord + '</span>' : '') +
-      '<button type="button" class="lm-flag" title="Flag this summary as bad: this session redoes it, and a DevelopNode session fixes the summary rules" aria-haspopup="dialog">' + I.flag + 'Flag</button></div>' + _youAskedBox(m) +
+      '<button type="button" class="lm-flag" title="Flag this summary as bad: this session redoes it, and a DevelopNode session fixes the summary rules" aria-haspopup="dialog">' + I.flag + 'Flag</button></div>' +
       (ti ? pathH + '<h3 class="lm-headline lm-title' + (/^[BDEFHIKLMNPRbhiklmnpr]/.test(ti) ? ' stem' : '') + '">' + inl(ti) + '</h3><p class="lm-subtitle">' + inl(m.headline) + '</p>'
           : '<h3 class="lm-headline">' + inl(m.headline) + '</h3>' + (m.context ? '<p class="lm-context"><b>Working on</b> ' + inl(m.context) + '</p>' : '')) +
       // Explain more belongs to the top block, with no rule above it.
-      exH + '</div>';
+      exH + _youAskedBox(m) + '</div>';
     // One Answer band, one switch: Short (the "answer"), Full (the
     // "full_answer", markdown) and Plain words (the card's "explained"), shown
     // one at a time in the same spot, so the answer is never said several
@@ -1249,9 +1255,12 @@
     }
     const state = { review: 'verdict', read: 'read', send: 'send', decide: 'question', unblock: 'question', standby: 'standby', done: 'done' }[d] || '';
     all.forEach(f => {
-      const mine = !!(last && f.closest('.lm') === last && state);
+      // A tapped Second opinion keeps saying so, alone, while the session works
+      // and until the next summary lands (a newer card makes this one not last).
+      const asked = !!(last && f.closest('.lm') === last && f.dataset.asked);
+      const mine = asked || !!(last && f.closest('.lm') === last && state);
       f.hidden = !mine;
-      if (mine) { f.classList.toggle('done', d === 'done'); f.dataset.state = state; }
+      if (mine) { f.classList.toggle('done', !asked && d === 'done'); f.dataset.state = asked ? 'asked' : state; }
     });
   }
   // ── Delete the session from its newest summary. A quiet trash at the
@@ -1988,12 +1997,6 @@
       const box = card.closest('#live-log') || card.parentElement;
       const room = box ? box.getBoundingClientRect().right - card.getBoundingClientRect().right : 0;
       r.classList.toggle('in', room < _RIDE_ROOM);
-      // Inside the summary the handle sits below the request box, never over
-      // it: its usual place is 52px down, so it moves down by however far the
-      // box's lower edge, plus a 12px gap, reaches past that.
-      const ya = card.querySelector('.lm-head > .lm-ya:not([hidden])');
-      const deep = ya ? Math.round(ya.getBoundingClientRect().bottom - card.getBoundingClientRect().top) - 40 : 0;
-      r.style.setProperty('--lm-ya', Math.max(0, deep) + 'px');
     });
     const log = document.getElementById('live-log');
     if (log && typeof ResizeObserver === 'function' && (!_rideObs || _rideObs.el !== log)) {
@@ -2218,6 +2221,9 @@
     return false;
   }
   let _refused = false;
+  // The Second opinion chip's message.  It starts with "second opinion", the
+  // starting words of the second-opinion playbook (workforce/second-opinion.md).
+  const SECOND_OPINION_ASK = 'second opinion: check this work with another AI and bring back where it agrees and disagrees';
   /** A failed send's own message, unless _send already said why it refused. */
   function _sendFail(text) {
     if (!_refused && typeof showToast === 'function') showToast(text, true);
@@ -4059,6 +4065,20 @@
         if (!vd.disabled && _send('Yes, do that: ' + (vd.dataset.offer || ''), vd)) {
           vd.disabled = true; const tt = vd.querySelector('.tt'); if (tt) tt.textContent = 'Sent: do what it suggested';
         }
+        return;
+      }
+      // Second opinion: starts the second-opinion playbook with its own
+      // starting words, sent as fixed words (not reply words the session wrote).
+      else if (act === 'second') {
+        const fin = vd.closest('.lm-finish');
+        if (!vd.disabled && !(fin && fin.dataset.asked) && _send(SECOND_OPINION_ASK, vd, true)) {
+          vd.disabled = true;
+          if (fin) fin.dataset.asked = '1';
+          const tt = vd.querySelector('.tt'), ic = vd.querySelector('.ic');
+          if (tt) tt.textContent = 'Second opinion asked';
+          if (ic) ic.innerHTML = I.dots;
+        } else if (!vd.disabled) _sendFail('Couldn’t send that. Type “second opinion” in the box below.');
+        _syncDone();
         return;
       }
       else if (act === 'standby' && window.SessionVerdict && window.SessionVerdict.standby) window.SessionVerdict.standby(sid);

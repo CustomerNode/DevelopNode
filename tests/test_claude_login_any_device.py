@@ -30,7 +30,7 @@ FAKE = textwrap.dedent('''
 @pytest.fixture
 def fake_cli(tmp_path):
     p = tmp_path / "fake_login.py"
-    p.write_text(FAKE)
+    p.write_text(FAKE, encoding="utf-8")
     return [sys.executable, str(p)]
 
 

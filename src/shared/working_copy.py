@@ -414,6 +414,16 @@ def patch(repo, name) -> str:
 
 # ── land ───────────────────────────────────────────────────────────────────
 
+def _file_mode(repo: Path, p: Path, rel: str) -> str:
+    """The mode git would record for the shared tree's file ``rel``.  Windows
+    has no executable bit (``os.access`` calls every file executable), so there
+    it is what git uses itself: the index's mode, or a plain file if untracked."""
+    if os.name != "nt":
+        return "100755" if os.access(p, os.X_OK) else "100644"
+    staged = _line(repo, "--literal-pathspecs", "ls-files", "-s", "--", rel)
+    return "100755" if staged.startswith("100755 ") else "100644"
+
+
 def _shared_state(repo: Path, rel: str):
     """``None`` if absent, else ``(mode, sha)`` of the shared tree's file as git
     would store it (clean filters applied)."""
@@ -426,8 +436,7 @@ def _shared_state(repo: Path, rel: str):
         return SYMLINK_MODE, sha
     if p.is_dir():
         return "dir", ""
-    mode = "100755" if os.access(p, os.X_OK) else "100644"
-    return mode, _line(repo, "hash-object", "--", rel)
+    return _file_mode(repo, p, rel), _line(repo, "hash-object", "--", rel)
 
 
 def _blob_for_tree(repo: Path, rel: str, sha: str, mode: str) -> bytes:

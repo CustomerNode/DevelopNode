@@ -112,7 +112,11 @@ def test_the_button_and_the_row_show_the_count(browser, phone):
         got = _badge(app)
         assert got["btn"] or phone, got            # on a phone the session list hides the top bar
         assert got["has"] and got["badge"] == "3", got
-        assert got["row"] and "Needs you · 3" in got["row"], got
+        # The row is the phone's: on a computer the button says the same, always in view.
+        if phone:
+            assert got["row"] and "Needs you · 3" in got["row"], got
+        else:
+            assert got["row"] is None, got
         # Nothing waits: the button stays, quiet, with no count; the row goes.
         server.items = []
         app.eval("() => VNInbox.refresh()")
@@ -145,13 +149,27 @@ def test_the_inbox_opens_lists_newest_first_and_closes_back_to_its_button(browse
         app.advance(100)
         assert app.eval("() => document.getElementById('vn-inbox').hidden")
         assert app.eval("() => document.activeElement && document.activeElement.id") == "vn-inbox-btn"
-        # The row opens it too; the close button closes it.
-        app.page.click("#vn-inbox-row")
+        # The close button closes it too.
+        app.page.click("#vn-inbox-btn")
         app.advance(200)
         assert not app.eval("() => document.getElementById('vn-inbox').hidden")
         app.page.click("#vn-inbox .vni-x")
         app.advance(100)
         assert app.eval("() => document.getElementById('vn-inbox').hidden")
+        assert app.eval("() => document.activeElement && document.activeElement.id") == "vn-inbox-btn"
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+def test_on_a_phone_the_row_opens_the_inbox(browser):
+    app = _app(browser, _Server(ITEMS), phone=True)
+    try:
+        app.page.click("#vn-inbox-row")
+        app.advance(200)
+        assert not app.eval("() => document.getElementById('vn-inbox').hidden")
+        app.page.click("#vn-inbox .vni-x")
+        app.advance(100)
         assert app.eval("() => document.activeElement && document.activeElement.id") == "vn-inbox-row"
         assert not app.errors, app.errors
     finally:
@@ -325,5 +343,52 @@ def test_the_arrow_hides_with_fewer_than_two_waiting(browser):
         app.eval("() => VNInbox.open()")
         app.advance(200)
         assert app.eval("() => document.querySelector('#vn-inbox .vni-ord').hidden")
+    finally:
+        app.close()
+
+
+def _older_server(feed):
+    """A running server from before /api/needs-you: that route is a 404."""
+    routes = _Server([]).routes()
+    routes["/api/needs-you"] = lambda _req: (404, {"error": "absent"})
+    routes["/api/feed"] = feed
+    return type("Older", (), {"routes": lambda self: routes})()
+
+
+PANEL = "() => document.querySelector('#vn-inbox .vni-body').innerText"
+
+
+def test_a_server_without_the_queue_still_lists_what_waits(browser):
+    # After an Update the page is newer than the running server until it
+    # restarts; a missing route must not read as "Nothing needs you".
+    def feed(_req):
+        return 200, {"items": [
+            {"session_id": "bbbb0009-aaaa-4aaa-8aaa-000000000009", "name": "Export totals", "verb": "decide",
+             "group": "needs", "line": "Round totals to cents?", "ts": NOW - 600,
+             "card": {"type": "needs_you", "needs": {"kind": "approve", "replies": [
+                 {"key": "A", "label": "Round them", "reply": "Round them", "recommended": True}]}}},
+            {"session_id": "bbbb0010-aaaa-4aaa-8aaa-000000000010", "name": "Busy one", "verb": "working",
+             "group": "working", "ts": NOW, "card": None}]}
+
+    app = _app(browser, _older_server(feed))
+    try:
+        assert _badge(app)["badge"] == "1"
+        app.eval("() => VNInbox.open()")
+        app.advance(200)
+        text = app.eval(PANEL)
+        assert "Export totals" in text and "Round totals to cents?" in text and "Round them" in text, text
+        assert "Busy one" not in text and "Nothing needs you" not in text, text
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+def test_a_read_that_failed_never_says_nothing_needs_you(browser):
+    app = _app(browser, _older_server(lambda _req: (500, {"error": "down"})))
+    try:
+        app.eval("() => VNInbox.open()")
+        app.advance(200)
+        text = app.eval(PANEL)
+        assert "Couldn\u2019t check your sessions" in text and "Nothing needs you" not in text, text
     finally:
         app.close()

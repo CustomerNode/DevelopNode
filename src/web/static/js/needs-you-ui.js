@@ -5,8 +5,8 @@
  *  - an amber inbox button with a count badge: on the desktop rail right under
  *    the logo, in the phone's top bar before the cloud.  It is always there;
  *    with nothing waiting it goes quiet and shows no count;
- *  - a "Needs you · N across projects" row at the top of the session list,
- *    shown only while something waits.
+ *  - on a phone only, a "Needs you · N across projects" row at the top of the
+ *    session list (which covers the top bar), shown only while something waits.
  *
  * The inbox slides in from the right over whatever is open (full screen on a
  * phone).  Close, Escape or the dimmed backdrop puts focus back where it was.
@@ -37,8 +37,9 @@
  * Data: window.VNNeedsYou (needs-you.js).  The queue is fetched lazily after
  * load, again when the inbox opens, on session pushes (at most every 5 s)
  * and every 60 s while the page is visible: a cold first read takes seconds
- * and never holds up the page.  A server without these routes answers 404:
- * the button stays quiet and no brief shows.
+ * and never holds up the page.  On a server without these routes
+ * needs-you.js reads the queue another way and no brief shows.  "Nothing needs
+ * you" is said only after an answer; a read that failed says so instead.
  *
  * API: window.VNInbox = { open(sid?), close(), isOpen(), refresh(), count(),
  *   items(), checkBrief(), showBrief(brief), closeBrief() }
@@ -277,9 +278,10 @@
     ord.title = old ? 'Showing oldest first. Tap for newest first' : 'Showing newest first. Tap for oldest first';
     ord.setAttribute('aria-label', ord.title);
     if (!items.length) {
+      const lost = loadedOnce && !!(window.VNNeedsYou && VNNeedsYou.failed && VNNeedsYou.failed());
       wrap.querySelector('.vni-panel').classList.remove('vni-detail');
-      body.innerHTML = '<div class="vni-empty">' + ICON.done + '<h3>' + (loadedOnce ? 'Nothing needs you' : 'Looking across your projects…') + '</h3>' +
-        (loadedOnce ? '<p>Every session is working, done or set aside.</p>' : '') + saidHtml() + '</div>';
+      body.innerHTML = '<div class="vni-empty">' + (lost ? ICON.inbox : ICON.done) + '<h3>' + (lost ? 'Couldn’t check your sessions' : loadedOnce ? 'Nothing needs you' : 'Looking across your projects…') + '</h3>' +
+        (lost ? '<p>It tries again every minute.</p>' : loadedOnce ? '<p>Every session is working, done or set aside.</p>' : '') + saidHtml() + '</div>';
       return;
     }
     const it = pickedItem();

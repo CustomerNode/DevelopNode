@@ -1,25 +1,29 @@
 /* The "Needs you" inbox across projects and the morning brief (js/needs-you-ui.js).
    Amber is the app's Needs-you colour (session-status.css .vs-needs); every other colour
    comes from the theme, so dark and light both follow it. */
-:root { --vni-you: 240, 166, 40; --vni-amber: #ff9f2e; --vni-on-amber: #111; --vni-bt: 255, 255, 255; }
-[data-theme="light"] { --vni-you: 190, 115, 0; --vni-amber: #c76a00; --vni-on-amber: #fff; --vni-bt: 0, 0, 0; }
+:root { --vni-you: 240, 166, 40; --vni-amber: #ff9f2e; --vni-bt: 255, 255, 255; }
+[data-theme="light"] { --vni-you: 190, 115, 0; --vni-amber: #c76a00; --vni-bt: 0, 0, 0; }
 
-/* ── The button: on the rail (desktop), in the top bar (phone) ── */
+/* ── The button: on the rail (desktop), in the top bar (phone) ──
+   Drawn like the rail's Update / Publish buttons (style.css, hairline.css): a bare icon, amber
+   while something waits, with a small plain count and a faint fill only on hover. */
 .vni-btn {
-  position: relative; flex: none; box-sizing: border-box; width: 36px; height: 36px; padding: 0; margin: 0;
+  --vni-ic: 255, 149, 0;
+  position: relative; flex: none; box-sizing: border-box; width: 32px; height: 32px; padding: 0; margin: 0;
   display: inline-flex; align-items: center; justify-content: center; cursor: pointer; border-radius: 10px;
-  border: 1px solid rgba(var(--vni-bt), .10); background: transparent; color: var(--text-muted);
-  transition: background .15s, border-color .15s, color .15s;
+  border: 1px solid transparent; background: transparent; color: var(--text-muted);
+  transition: background .15s, color .15s;
 }
-.vni-btn svg { width: 16px; height: 16px; }
-.vni-btn:hover { color: var(--text-heading); background: rgba(var(--vni-bt), .06); }
-.vni-btn.has { color: var(--vni-amber); border-color: rgba(var(--vni-you), .38); background: rgba(var(--vni-you), .09); }
-.vni-btn.has:hover, .vni-btn.has.on { background: rgba(var(--vni-you), .17); color: var(--vni-amber); }
+[data-theme="light"] .vni-btn { --vni-ic: 210, 120, 0; }
+/* Sized and weighted to the cloud beside it, whose drawing fills its box less. */
+.vni-btn svg { width: 18px; height: 18px; stroke-width: 2.3; }
+.vni-btn:hover { color: var(--text-heading); }
+.vni-btn.has { color: rgb(var(--vni-ic)); }
+.vni-btn.has:hover, .vni-btn.has.on { background: rgba(255, 149, 0, .12); color: rgb(var(--vni-ic)); }
 .vni-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .vni-bdg {
-  position: absolute; top: -5px; right: -6px; min-width: 17px; height: 17px; padding: 0 4px; box-sizing: border-box;
-  border-radius: 9px; background: var(--vni-amber); color: var(--vni-on-amber);
-  font: 700 10.5px/17px var(--font-sans, Inter, system-ui, sans-serif); text-align: center; font-variant-numeric: tabular-nums;
+  position: absolute; top: -3px; right: -2px; min-width: 15px; height: 15px; padding: 0 4px; box-sizing: border-box;
+  color: inherit; font: 700 10px/15px var(--font-sans, Inter, system-ui, sans-serif); text-align: center; font-variant-numeric: tabular-nums;
 }
 .vni-bdg[hidden] { display: none; }
 @media (min-width: 701px) {
@@ -31,7 +35,7 @@
   header .vni-btn { width: 34px; height: 34px; }
 }
 
-/* ── The row at the top of the session list ── */
+/* ── The row at the top of the session list: phone only ── */
 .vni-entry {
   box-sizing: border-box; display: flex; align-items: center; gap: 9px; width: calc(100% - 24px); margin: 10px 12px 8px;
   min-height: 38px; padding: 0 11px; border-radius: 10px; cursor: pointer; text-align: left;
@@ -46,6 +50,9 @@
 .vni-entry-q { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; color: var(--text-muted); }
 .vni-entry-ch { margin-left: auto; width: 12px; height: 12px; flex: none; color: var(--text-faint); }
 .sidebar.collapsed .vni-entry { display: none; }
+/* On a computer the button under the logo is always in view with the same count;
+ * on a phone the session list covers the top bar that holds it. */
+@media (min-width: 701px) { .vni-entry { display: none; } }
 
 /* ── The inbox: a panel from the right, over whatever is open ── */
 .vni { position: fixed; inset: 0; z-index: 900; }

@@ -304,11 +304,10 @@ def test_route_with_no_projects_is_empty(app, world):
 
 # ── The browser module ────────────────────────────────────────────────
 
-def test_the_js_module_is_data_only_and_degrades_on_404():
+def test_the_js_module_is_data_only():
     js = (ROOT / "src/web/static/js/needs-you.js").read_text(encoding="utf-8")
-    assert "window.VNNeedsYou = { refresh: refresh, items: items, count: count, nextAfter: nextAfter, brief: brief }" in js
+    assert "window.VNNeedsYou = { refresh: refresh, items: items, count: count, failed: failed, nextAfter: nextAfter, brief: brief }" in js
     assert "20000" in js
-    assert js.count("status === 404") == 2
     for dom in ("document.", "innerHTML", "createElement", "querySelector"):
         assert dom not in js, dom
 
@@ -327,6 +326,7 @@ global.window = {};
 let calls = 0, mode = 'ok';
 global.fetch = (url, opts) => {
   calls++;
+  if (mode === 'down') return Promise.reject(new Error('offline'));
   if (mode === '404') return Promise.resolve({ status: 404, ok: false });
   if (url.startsWith('/api/brief')) return Promise.resolve({ status: 200, ok: true, json: () => Promise.resolve({ ok: true, url }) });
   return Promise.resolve({ status: 200, ok: true, json: () => Promise.resolve({ items: [
@@ -349,7 +349,15 @@ const N = window.VNNeedsYou;
   out.brief = (await N.brief({ hours: 8 })).url;
   mode = '404';
   out.brief404 = await N.brief({});
+  // Nothing answers: the last good queue stays, and the page is told.
   out.after404 = (await N.refresh()).length;
+  out.failed404 = N.failed();
+  mode = 'down';
+  await N.refresh();
+  out.failedDown = N.failed();
+  mode = 'ok';
+  await N.refresh();
+  out.failedOk = N.failed();
   console.log(JSON.stringify(out));
 })();
 """, encoding="utf-8")
@@ -359,4 +367,5 @@ const N = window.VNNeedsYou;
     out = json.loads(res.stdout.strip().splitlines()[-1])
     assert out == {"empty": 0, "items": ["a", "b", "c"], "count": 3, "cachedNoFetch": True,
                    "after_a": "b", "after_c": "a", "after_x": "a", "copySafe": True,
-                   "brief": "/api/brief?hours=8", "brief404": None, "after404": 0}
+                   "brief": "/api/brief?hours=8", "brief404": None, "after404": 3,
+                   "failed404": True, "failedDown": True, "failedOk": False}

@@ -247,6 +247,6 @@ def test_a_to_do_page_opens_alone_not_under_its_choices():
     options", it opened under a panel of choices that covered the bottom half
     of a sign-in page, and the choices were what a person tapped."""
     import pathlib
-    src = (pathlib.Path(__file__).resolve().parents[1] / "src/web/static/js/last-card.js").read_text()
+    src = (pathlib.Path(__file__).resolve().parents[1] / "src/web/static/js/last-card.js").read_text(encoding="utf-8")
     i = src.index("class=\"lm-review\"")
     assert "n.kind !== 'action'" in src[i - 700:i]

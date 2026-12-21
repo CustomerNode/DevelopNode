@@ -103,11 +103,34 @@ def test_create_is_idempotent_outside_the_repo_and_leaves_shared_status_alone(re
     assert rec["repo"] == str(repo)
 
 
-def test_private_folders_are_linked_and_runtime_state_is_not(repo):
-    path = make(repo)
-    assert (path / "docs" / "plans").is_symlink()
-    assert (path / "docs" / "plans" / "notes.md").read_text() == "private\n"
-    assert (path / "kanban_config.json").is_symlink()
+def _can_symlink(folder: Path) -> bool:
+    """False for a Windows account without the symbolic link privilege."""
+    probe = folder / "link-probe"
+    try:
+        os.symlink(folder, probe, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        return False
+    probe.unlink()
+    return True
+
+
+def test_private_folders_are_linked_and_runtime_state_is_not(repo, tmp_path):
+    res = wc.create(repo, "one")
+    assert res["ok"], res
+    path = Path(res["path"])
+    private = ["docs/plans", "kanban_config.json"]
+    if _can_symlink(tmp_path):
+        assert (path / "docs" / "plans").is_symlink()
+        assert (path / "docs" / "plans" / "notes.md").read_text() == "private\n"
+        assert (path / "kanban_config.json").is_symlink()
+        assert res["linked"] == private and res["skipped"] == []
+    else:
+        # The copy is made without them and says so; never a silent second
+        # copy of the private files.
+        assert res["linked"] == [] and res["skipped"] == private
+        assert not any(os.path.lexists(path / rel) for rel in private)
     assert not os.path.lexists(path / "data")
     assert not os.path.lexists(path / "logs")
 
@@ -356,7 +379,8 @@ def test_remove_after_the_folder_vanished_leaves_other_stale_worktrees_alone(rep
     res = wc.remove(repo, "one")
     assert res["ok"], res
     listing = git(repo, "worktree", "list", "--porcelain")
-    assert str(other) in listing and str(path) not in listing
+    # git prints forward slashes on every system.
+    assert other.as_posix() in listing and path.as_posix() not in listing
     assert "copy/one" not in git(repo, "branch", "--list")
     assert "theirs" in git(repo, "branch", "--list")
 

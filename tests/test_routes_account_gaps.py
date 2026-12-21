@@ -105,7 +105,7 @@ class FakeCloud:
 
 
 @pytest.fixture
-def orgs(env, monkeypatch):
+def orgs(env, monkeypatch, tmp_path_factory):
     import httpx
     import web.config as cfg_mod
     from web.orgs import mirror, phone, store
@@ -118,7 +118,9 @@ def orgs(env, monkeypatch):
     projects = env.tmp / "projects"
     projects.mkdir()
     monkeypatch.setattr(cfg_mod, "_CLAUDE_PROJECTS", projects)
-    monkeypatch.setattr(mirror, "ROOT", env.tmp / "home" / "vibenode-phoned")
+    # A project folder's name holds ROOT's whole path, under a path that is itself
+    # in the temp folder: a short ROOT keeps the two inside Windows' 260 characters.
+    monkeypatch.setattr(mirror, "ROOT", tmp_path_factory.mktemp("ph") / "phoned")
     env.cloud, env.store, env.mirror, env.phone, env.projects = cloud, store, mirror, phone, projects
     return env
 

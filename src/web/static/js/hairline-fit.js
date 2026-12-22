@@ -33,7 +33,7 @@
       const tabs = [...answer.querySelectorAll('.lm-depth-b')].map(b => ({ label: b.textContent.trim(), real: b }));
       out.push({ g: 'a', label: 'Summary', el: answer, tabs });
     }
-    const det = card.querySelectorAll(':scope > :is(.lm-status, .lm-checked, .lm-hist)');
+    const det = card.querySelectorAll(':scope > :is(.lm-asked, .lm-status, .lm-checked, .lm-hist)');
     if (det.length) out.push({ g: 'd', label: 'Details', el: det[0] });
     const move = card.querySelector(':scope > .lm-move');
     if (move) {
@@ -161,7 +161,7 @@
   function prep(card) {
     const list = parts(card);
     // tag what the rows' timelines follow: Details' first and last rows, and Review & respond's answer
-    const det = card.querySelectorAll(':scope > :is(.lm-status, .lm-checked, .lm-hist)');
+    const det = card.querySelectorAll(':scope > :is(.lm-asked, .lm-status, .lm-checked, .lm-hist)');
     if (det.length) { det[0].classList.add('hl-d1'); det[det.length - 1].classList.add('hl-d2'); }
     const m = list.find(p => p.g === 'm');
     card.querySelectorAll('.hl-act').forEach(el => { if (!m || el !== m.anchor) el.classList.remove('hl-act'); });

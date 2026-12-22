@@ -832,6 +832,9 @@
     // Where the user's things stand, one plain word after the status: whether
     // what was asked for is in place is otherwise left to be worked out from
     // the sentence.  Only the three known words are drawn.
+    // The request box: the first row of Details when it has words; with none
+    // yet it waits hidden in the top block until _syncAsked finds the user's.
+    const yaH = _youAskedBox(m), yaEmpty = / hidden>$/.test(yaH.slice(0, yaH.indexOf('>') + 1));
     const stWord = typeof m.stands === 'string' && Object.prototype.hasOwnProperty.call(STANDS_WORDS, m.stands) ? STANDS_WORDS[m.stands] : '';
     // The status line (Needs you, Check it · applied, Flag) leads, then the
     // path, title and sentence; the request the summary answers closes the top
@@ -841,8 +844,10 @@
       '<button type="button" class="lm-flag" title="Flag this summary as bad: this session redoes it, and a DevelopNode session fixes the summary rules" aria-haspopup="dialog">' + I.flag + 'Flag</button></div>' +
       (ti ? pathH + '<h3 class="lm-headline lm-title' + (/^[BDEFHIKLMNPRbhiklmnpr]/.test(ti) ? ' stem' : '') + '">' + inl(ti) + '</h3><p class="lm-subtitle">' + inl(m.headline) + '</p>'
           : '<h3 class="lm-headline">' + inl(m.headline) + '</h3>' + (m.context ? '<p class="lm-context"><b>Working on</b> ' + inl(m.context) + '</p>' : '')) +
-      // Explain more belongs to the top block, with no rule above it.
-      exH + _youAskedBox(m) + '</div>';
+      // Explain more belongs to the top block, with no rule above it.  The
+      // request is the first row of Details (below); a card with no Summary
+      // keeps it as the last line of the top block.
+      exH + (m.answer || (typeof m.freeform === 'string' && m.freeform.trim()) ? (yaEmpty ? yaH : '') : yaH) + '</div>';
     // One Answer band, one switch: Short (the "answer"), Full (the
     // "full_answer", markdown) and Plain words (the card's "explained"), shown
     // one at a time in the same spot, so the answer is never said several
@@ -879,6 +884,9 @@
         '<div class="lm-depth-bar">' + (vers.length < 2 ? '' : '<div class="lm-depth" role="group" aria-label="How much to read">' + vers.map(([k, l], i) =>
             '<button type="button" class="lm-depth-b" data-depth="' + k + '" aria-pressed="' + (i ? 'false' : 'true') + '">' + l + '</button>').join('') + '</div>') + '</div>' +
           vers.map(([k, , body, raw], i) => '<div class="lm-depth-p" data-depth="' + k + '" data-raw="' + esc(raw) + '"' + (i ? ' hidden' : '') + '>' + body + '</div>').join(''), 'lm-sec lm-answer');
+      // What you asked opens Details, right above What was done: the request,
+      // then what was done about it.  No row when there are no words for it.
+      if (!yaEmpty) h += band('What you asked', yaH, 'lm-sec lm-asked');
     }
     // Big picture / this task / just now: three lines under the title, drawn
     // as a nested dial ladder with the label on the same line.  The dial's filled part says
@@ -1886,9 +1894,10 @@
     _tabUse.observe(container);
   }
 
-  // ── The request a summary answers, in a box that opens the summary ───
+  // ── The request a summary answers, the first row of Details ──────────
   // A summary did not show the request it answers, so reading one meant
-  // scrolling back for it.  The box sits right under the status line: the
+  // scrolling back for it.  It is the first row of Details, "What you asked" above
+  // "What was done", drawn like the other rows with no box of its own: the
   // session's short version of the request ("you_asked"), up to two lines.
   // A summary without one shows the user's own words there instead (the
   // message above it in the thread, else the card's This task line), so the
@@ -1900,7 +1909,7 @@
     // "own": no short version from the session, so _syncAsked() may put the
     // user's message itself here.  Drawn hidden when there are no words yet.
     return '<div class="lm-ya' + (own ? '' : ' own') + '" aria-expanded="false"' + (text ? '' : ' hidden') + '>' +
-      '<span class="lm-ya-top"><span class="lm-ya-txt"><span class="lm-ya-l">You asked</span><span class="lm-ya-s">' + esc(text) + '</span></span>' +
+      '<span class="lm-ya-top"><span class="lm-ya-txt"><span class="lm-ya-l">What you asked</span><span class="lm-ya-s">' + esc(text) + '</span></span>' +
       '<span class="lm-ya-chev" aria-hidden="true"></span></span>' +
       '<span class="lm-ya-full"><span class="lm-ya-fl">Your full message</span><span class="lm-ya-ft"></span></span></div>';
   }
@@ -1953,6 +1962,14 @@
         if (s.textContent !== line) s.textContent = line;
       }
       box.hidden = !s.textContent.trim();
+      // Words found for a box that waited in the top block: it becomes the
+      // first row of Details, as a box drawn with words is.
+      const sum = card.querySelector(':scope > .lm-answer');
+      if (!box.hidden && sum && box.parentElement && box.parentElement.classList.contains('lm-head')) {
+        const row = document.createElement('div'); row.className = 'lm-dl lm-sec lm-asked';
+        row.innerHTML = '<div class="dt">What you asked</div><div class="dd"></div>';
+        row.lastElementChild.appendChild(box); sum.insertAdjacentElement('afterend', row);
+      }
       // A second block for the whole message only when it says more than the short line.
       const more = !own && !!full && _flat(full) !== _flat(s.textContent);
       if (more) { if (ft.textContent !== full) ft.textContent = full; } else ft.textContent = '';

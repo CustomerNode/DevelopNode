@@ -154,9 +154,9 @@ def _wait_cloudflare_clear(page) -> bool:
 # ---------------------------------------------------------------------------
 # Signing in from another device
 # ---------------------------------------------------------------------------
-# The login window is on this computer and ChatGPT blocks hidden browsers, so a
-# person away from it could not sign in.  While the window is open, the login
-# worker serves a picture of it and carries out taps and typing relayed from
+# ChatGPT refuses hidden browsers, so the sign-in page runs in a real window on
+# this machine, which a person at another device cannot reach.  For as long as
+# that window exists, the login worker serves a picture of it and carries out taps and typing relayed from
 # the bridge page.  Playwright's sync objects belong to the worker thread, so
 # every action goes through a queue the worker drains.  What is typed is
 # passed to the page and nowhere else: never logged, never stored.

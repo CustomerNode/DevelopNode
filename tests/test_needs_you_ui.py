@@ -372,6 +372,10 @@ def test_a_server_without_the_queue_still_lists_what_waits(browser):
 
     app = _app(browser, _older_server(feed))
     try:
+        # The older-server path chains three requests (/api/needs-you's 404, /api/projects, then each
+        # /api/feed): real network, which the page clock does not drive, so wait for the badge to be drawn.
+        app.page.wait_for_function("() => { const d = document.querySelector('#vn-inbox-btn .vni-bdg');"
+                                   " return !!d && !d.hidden; }", timeout=10000)
         assert _badge(app)["badge"] == "1"
         app.eval("() => VNInbox.open()")
         app.advance(200)

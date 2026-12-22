@@ -170,11 +170,11 @@ def _open(browser, tmp_path, body, width=390, sticky=False, tail="", before=""):
 def _box(page, i=0):
     return page.evaluate("""(i) => { const b = document.querySelectorAll('#live-log .lm-ya')[i];
         const shown = e => getComputedStyle(e).display !== 'none';
-        // The last thing in the top block, under the sentence, with Summary next.
-        const nx = b.parentElement.nextElementSibling;
-        return {first: b.parentElement.classList.contains('lm-head') && b.parentElement.lastElementChild === b
-                       && !!b.previousElementSibling && /lm-subtitle|lm-headline|lm-context|lm-xpl/.test(b.previousElementSibling.className)
-                       && !!nx && nx.classList.contains('lm-answer'),
+        // The first row of Details: right after Summary, right before What was done.
+        const row = b.closest('.lm-asked');
+        return {first: !!row && b.parentElement.classList.contains('dd') && row.querySelector('.dt').textContent === 'What you asked'
+                       && !!row.previousElementSibling && row.previousElementSibling.classList.contains('lm-answer')
+                       && !!row.nextElementSibling && row.nextElementSibling.classList.contains('lm-wdone'),
                 label: b.querySelector('.lm-ya-l').textContent, short: b.querySelector('.lm-ya-s').textContent,
                 full: b.querySelector('.lm-ya-ft').textContent, fullShown: shown(b.querySelector('.lm-ya-full')),
                 arrow: shown(b.querySelector('.lm-ya-chev')), role: b.getAttribute('role'), open: b.classList.contains('open'),
@@ -182,10 +182,10 @@ def _box(page, i=0):
                 lines: Math.round(b.querySelector('.lm-ya-s').getBoundingClientRect().height / parseFloat(getComputedStyle(b.querySelector('.lm-ya-s')).lineHeight))}; }""", i)
 
 
-def test_the_box_sits_directly_above_the_summary(browser, tmp_path):
+def test_the_request_is_the_first_row_of_details(browser, tmp_path):
     page, errors = _open(browser, tmp_path, _user(LONG) + _summary(CARD))
     b = _box(page)
-    assert b["first"] and not b["hidden"] and b["label"] == "You asked" and b["short"] == SHORT, b
+    assert b["first"] and not b["hidden"] and b["label"] == "What you asked" and b["short"] == SHORT, b
     assert not b["fullShown"] and b["expanded"] == "false" and b["lines"] <= 2, b
     assert not errors, errors
 
@@ -303,7 +303,7 @@ SCROLL = """(by) => { const log = document.getElementById('live-log'), c = log.q
 
 
 def test_the_full_screen_handle_stays_in_its_usual_place_clear_of_the_box(browser, tmp_path):
-    """The box closes the top block, far below the handle's usual place (52px
+    """The request is the first row of Details, far below the handle's usual place (52px
     into the summary), so where a summary lands the handle covers it neither
     closed nor open, and sits exactly where it sits on a summary with no box."""
     place = """() => { const b = document.querySelector('.lm-ya'), r = document.querySelector('.lm-fs-ride'),

@@ -147,6 +147,49 @@ def test_ledger_line_after_a_computation(files):
     assert mb.ledger_status(NOW + mb.LEDGER_EVERY_S)["stale"] is True
 
 
+def test_the_full_line_rides_along_when_the_ledger_offers_it(files):
+    mb = files
+    week = mb._week_of(NOW)
+    import datetime as dt
+    prev = (dt.date.fromisoformat(week) - dt.timedelta(days=7)).isoformat()
+    full = [{"week_of": prev, "requested": 9, "delivered": 4, "verified": 3, "accepted": 2, "came_back": 1},
+            {"week_of": week, "requested": 7, "delivered": 5, "verified": 5, "accepted": 1, "came_back": 0}]
+    assert mb.refresh_ledger(now=NOW, compute=lambda: {
+        "weeks": [[prev, 4, 40, 20.0], [week, 5, 25, 10.0]], "lines": full,
+        "verified_means": "the summary lists a passing check"})
+    line = mb.ledger_status(NOW + 60)
+    assert line["capabilities"] == 5 and line["previous"]["capabilities"] == 4      # the short form as before
+    assert line["line"] == full[1] and line["previous_line"] == full[0]
+    assert line["verified_means"] == "the summary lists a passing check"
+    # A ledger that offers only the short form keeps working, with no full line.
+    assert mb.refresh_ledger(now=NOW, compute=lambda: [[week, 3, 9, 3.0]])
+    assert "line" not in mb.ledger_status(NOW + 60)
+
+
+def test_the_real_ledger_script_feeds_both_forms(files, tmp_path, monkeypatch):
+    mb = files
+    from web import config as cfg
+    projects = tmp_path / "projects"
+    (projects / "P").mkdir(parents=True)
+    card = {"type": "done", "title": "Export", "headline": "Export works",
+            "verified": [{"check": "export test", "result": "passed", "ok": True}]}
+    entries = [
+        {"type": "user", "timestamp": "2026-11-02T10:00:00Z", "uuid": "u1",
+         "message": {"role": "user", "content": "add an export button"}},
+        {"type": "assistant", "timestamp": "2026-11-02T10:05:00Z", "uuid": "a1",
+         "message": {"role": "assistant", "content": [
+             {"type": "text", "text": "Finished.\n```handoff\n" + json.dumps(card) + "\n```"}]}},
+    ]
+    (projects / "P" / "s.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+    monkeypatch.setattr(cfg, "_CLAUDE_PROJECTS", projects)
+    found = mb._compute_weeks()
+    assert found["weeks"] == [["2026-11-02", 1, 1, 1.0]]
+    [line] = found["lines"]
+    assert (line["requested"], line["delivered"], line["verified"], line["accepted"], line["came_back"]) \
+        == (1, 1, 1, 0, 0)
+    assert line["active_hours"] == 0.0 and line["starting_min"] == 1.0 and found["verified_means"]
+
+
 def test_a_failed_ledger_keeps_the_old_line_and_is_not_retried_at_once(files):
     mb = files
     week = mb._week_of(NOW)

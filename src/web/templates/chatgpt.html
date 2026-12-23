@@ -154,17 +154,26 @@ const remote = $("cgb-remote"), remoteImg = $("cgb-remote-img"), remoteText = $(
 let watching = false, viewW = 430, viewH = 820, viewSession = "", viewId = 0;
 // Every action names the window and the picture it was made on, so the
 // computer refuses one made on a page that has moved on since.
-function noteView(r) {
-  viewSession = r.headers.get("X-View-Session") || viewSession;
+// The numbers are taken from a reply only once its picture is the one on
+// screen, so a tap always names the picture it was made on.
+function viewOf(r) {
   const id = parseInt(r.headers.get("X-View-Id") || "", 10);
-  if (!isNaN(id)) viewId = id;
+  return { session: r.headers.get("X-View-Session") || "", view: isNaN(id) ? 0 : id };
+}
+function noteView(v) {
+  if (viewSession && v.session && v.session !== viewSession) remoteText.value = "";   // a new window: nothing typed carries over
+  viewSession = v.session || viewSession;
+  viewId = v.view;
+}
+function dropPicture() {
+  const old = remoteImg.src;
+  remoteImg.removeAttribute("src");
+  if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
 }
 function closeRemote() {
   remote.hidden = true;
   remoteText.value = "";                       // nothing typed stays on the page
-  const old = remoteImg.src;
-  remoteImg.removeAttribute("src");
-  if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
+  dropPicture();
   viewSession = ""; viewId = 0;
 }
 async function watchLogin() {
@@ -175,13 +184,25 @@ async function watchLogin() {
     try {
       const r = await fetch("/api/chatgpt/login/view", { cache: "no-store" });
       if (r.status === 200) {
-        noteView(r);
+        const v = viewOf(r);
         const size = (r.headers.get("X-View-Size") || "").split("x");
-        if (size.length === 2) { viewW = +size[0] || viewW; viewH = +size[1] || viewH; }
         const url = URL.createObjectURL(await r.blob()), old = remoteImg.src;
-        remoteImg.src = url; remote.hidden = false; lost = 0;
-        if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
-      } else if (r.status === 204) { noteView(r); remote.hidden = false; lost = 0; }
+        // Until the new picture is drawn, a tap names the old one (the
+        // computer refuses it if that page moved on), never the new one.
+        const shown = new Image();
+        shown.src = url;
+        try { await shown.decode(); } catch (e) { /* drawn below anyway */ }
+        if (!watching) { URL.revokeObjectURL(url); break; }
+        remoteImg.src = url;
+        try { await remoteImg.decode(); } catch (e) { /* a broken picture is refused by its number */ }
+        if (size.length === 2) { viewW = +size[0] || viewW; viewH = +size[1] || viewH; }
+        noteView(v);
+        remote.hidden = false; lost = 0;
+        if (old && old.startsWith("blob:") && old !== url) URL.revokeObjectURL(old);
+      } else if (r.status === 204) {
+        // nothing drawn yet: no picture is shown, so there is nothing to tap
+        dropPicture(); noteView(viewOf(r)); remote.hidden = false; lost = 0;
+      }
       else if (r.status === 410 || r.status === 404) { watching = false; }   // closed, or no such page here
       else if (++lost >= 5) { watching = false; setStatus("bad", "Lost touch with the login window (" + r.status + ")."); }
       else setStatus("warn", "Lost touch with the login window for a moment. Trying again…");
@@ -212,8 +233,8 @@ setInterval(async () => {
 // When one is not done, every action queued behind it is dropped: a field
 // that was never tapped must not receive the typing meant for it.
 let actChain = Promise.resolve(true), chainGen = 0;
-function remoteAct(body) {
-  const ids = { session: viewSession, view: viewId }, gen = chainGen;
+function remoteAct(body, sameAs) {
+  const ids = sameAs || { session: viewSession, view: viewId }, gen = chainGen;
   const send = async () => {
     if (gen !== chainGen) return false;          // something before it was not done
     try {
@@ -237,12 +258,15 @@ async function sendTyped(thenEnter) {
   typing = true;
   try {
     const text = remoteText.value;
+    // Return names the same picture as the typing it follows, so it is
+    // refused if the page changed in between, never sent to another page.
+    const ids = { session: viewSession, view: viewId };
     if (text) {
       // no Enter after text that did not arrive; the text stays to send again
-      if (!(await remoteAct({ type: "text", text }))) return;
+      if (!(await remoteAct({ type: "text", text }, ids))) return;
       if (remoteText.value === text) remoteText.value = "";
     }
-    if (thenEnter) await remoteAct({ type: "key", key: "Enter" });
+    if (thenEnter) await remoteAct({ type: "key", key: "Enter" }, ids);
   } finally { typing = false; }
 }
 let swipeY = null, swiped = false;

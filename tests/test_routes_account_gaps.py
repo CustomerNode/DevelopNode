@@ -433,7 +433,7 @@ class RemotePage:
     """A login page that records what is relayed to it."""
     def __init__(self, ctx, fail_typing=None, url="https://chatgpt.com/auth/login"):
         self.ctx, self.did, self.viewport_size, self.fail_typing = ctx, [], None, fail_typing
-        self.url, self.closed = url, False
+        self.url, self.closed, self.focused = url, False, True
         self.mouse = types.SimpleNamespace(click=lambda x, y: self.did.append(("click", x, y)),
                                            move=lambda x, y: None,
                                            wheel=lambda dx, dy: self.did.append(("scroll", dy)))
@@ -447,6 +447,9 @@ class RemotePage:
 
     def goto(self, url, **kw):
         self.visited.append(url)
+
+    def evaluate(self, js):
+        return self.focused          # whether a text box has the cursor
 
     def is_closed(self):
         return self.closed
@@ -616,10 +619,15 @@ def test_a_broken_body_is_a_clean_refusal_not_a_crash(chatgpt):
     _open_login(chatgpt)
     try:
         seen = _look(chatgpt)
-        for dy in ("NaN", "Infinity", "-Infinity"):
+        for dy in ("NaN", "Infinity", "-Infinity", "9" * 400, "-" + "9" * 400):
             raw = '{"type": "scroll", "dy": %s, "session": "%s", "view": %d}' % (dy, seen["session"], seen["view"])
             resp = chatgpt.client.post("/api/chatgpt/login/input", data=raw, content_type="application/json")
             assert resp.status_code == 400, dy
+        # a number too big to be a float is a refused tap, not a server error
+        for x in ("9" * 400, "true"):
+            raw = '{"type": "click", "x": %s, "y": 5, "session": "%s", "view": %d}' % (x, seen["session"], seen["view"])
+            resp = chatgpt.client.post("/api/chatgpt/login/input", data=raw, content_type="application/json")
+            assert resp.status_code == 400 and "position" in resp.get_json()["error"], x
     finally:
         _finish_login(chatgpt)
     chatgpt.gpt.launches.clear()             # that was the sign-in window itself
@@ -638,6 +646,9 @@ def test_what_is_typed_is_never_written_to_the_log(chatgpt, caplog):
         with caplog.at_level("DEBUG"):
             r = _act(chatgpt, seen, type="text", text="made-up-passphrase-77")
             assert r.status_code == 400 and "remote sign-in" in caplog.text
+            # typing that broke partway may have left part of it in the box
+            body = r.get_json()
+            assert body["unknown"] is True and "Clear the box" in body["error"]
         assert "made-up-passphrase-77" not in caplog.text
         assert "made-up-passphrase-77" not in r.get_data(as_text=True)
     finally:
@@ -1021,3 +1032,70 @@ def test_stop_is_refused_to_anyone_but_the_owner(fix, how):
     fix.rf._job = {"id": "job-1", "stage": "fixing", "session_id": "fixer-7"}
     _refused(fix.client.post("/api/release-fix/stop", **how))
     assert fix.rf._job["stage"] == "fixing" and not fix.rf._stop.is_set()
+
+
+def test_typing_goes_nowhere_unless_a_text_box_has_the_cursor(chatgpt):
+    page = _open_login(chatgpt)
+    try:
+        page.focused = False
+        seen = _look(chatgpt)
+        r = _act(chatgpt, seen, type="text", text="someone@example.com")
+        assert r.status_code == 400 and "No text box has the cursor" in r.get_json()["error"]
+        assert page.did == [], "nothing was typed"
+        page.focused = True
+        assert _act(chatgpt, _look(chatgpt), type="text", text="abc").get_json() == {"ok": True}
+    finally:
+        _finish_login(chatgpt)
+
+
+def test_an_answer_is_set_with_its_error_in_one_step(chatgpt):
+    """A request giving up must never read "answered" before the error is
+    set: the state, the error and the done mark change under one lock."""
+    cg = chatgpt.gpt.cg
+    seen = []
+
+    class Watched(cg._Action):
+        def answer(self, error=""):
+            seen.append(self.lock.locked())
+            super().answer(error)
+
+    for error in ("", "That did not work."):
+        act = Watched("click", (1, 1), "win-1", 3)
+        act.state = "running"
+        cg._finish(act, error)
+        assert act.state == "answered" and act.done.is_set() and act.error == error
+    assert seen == [True, True]
+
+
+def test_status_while_a_message_is_being_sent_says_so_even_with_a_kept_answer(chatgpt):
+    cg = chatgpt.gpt.cg
+    assert chatgpt.client.get("/api/chatgpt/status").get_json()["state"] == "signed_out"
+    cg._ask_active.set()
+    try:
+        body = chatgpt.client.get("/api/chatgpt/status").get_json()
+        assert body["state"] == "asking" and body["busy"] is True
+    finally:
+        cg._ask_active.clear()
+
+
+def test_status_checks_at_the_same_moment_start_one_browser(chatgpt, monkeypatch):
+    cg = chatgpt.gpt.cg
+    gate = threading.Event()
+    launched = []
+
+    def slow_launch(p, headless):
+        launched.append(headless)
+        gate.wait(5)
+        return chatgpt.gpt.ctx
+    monkeypatch.setattr(cg, "_launch_context", slow_launch)
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(cg.status())) for _ in range(6)]
+    for t in threads:
+        t.start()
+    assert _wait(lambda: launched)
+    time.sleep(0.2)                       # the others are now waiting for the browser
+    gate.set()
+    for t in threads:
+        t.join(5)
+    assert launched == [True] and len(results) == 6
+    assert {r["state"] for r in results} == {"signed_out"}

@@ -237,11 +237,31 @@ def _week_line(week_of: str, row) -> dict:
     return line
 
 
+def _full_lines(cache: dict, this_week: str, last_week: str) -> dict:
+    """The ledger's full line for this week and last (requested, delivered,
+    verified, accepted, came back, the person's hours and the split of their
+    minutes, AI tokens), when the kept file holds them."""
+    lines = cache.get("lines")
+    if not isinstance(lines, list):
+        return {}
+    by_week = {str(line.get("week_of")): line for line in lines if isinstance(line, dict)}
+    out = {}
+    if by_week.get(this_week):
+        out["line"] = by_week[this_week]
+    if by_week.get(last_week):
+        out["previous_line"] = by_week[last_week]
+    if out and isinstance(cache.get("verified_means"), str):
+        out["verified_means"] = cache["verified_means"]
+    return out
+
+
 def ledger_status(now: float | None = None) -> dict:
     """The ledger's line for the week it was last computed in, from the file
     the background thread writes: ``{available: True, week_of, capabilities,
-    messages_each, minutes_each, previous: {...}, as_of}``.  ``{"available":
-    False}`` until it has been computed once.  Never computes anything."""
+    messages_each, minutes_each, previous: {...}, as_of}``, plus ``line`` and
+    ``previous_line`` (see ``_full_lines``) once a computation has kept them.
+    ``{"available": False}`` until it has been computed once.  Never computes
+    anything."""
     now = time.time() if now is None else float(now)
     cache = _read_json(CACHE_PATH)
     weeks = cache.get("weeks")
@@ -259,6 +279,7 @@ def ledger_status(now: float | None = None) -> dict:
         out = {"available": True}
         out.update(_week_line(this_week, rows.get(this_week)))
         out["previous"] = _week_line(last_week, rows.get(last_week))
+        out.update(_full_lines(cache, this_week, last_week))
         out["as_of"] = as_of
         out["stale"] = (now - as_of) >= LEDGER_EVERY_S
         return out
@@ -310,14 +331,20 @@ def _load_ledger_module():
     return module
 
 
-def _compute_weeks() -> list:
+def _compute_weeks():
     """Every week's ``[week_of, capabilities, messages, minutes]``, oldest
-    first, from every transcript on the machine.  Slow: background only."""
+    first, from every transcript on the machine, as ``weeks``; and, from a
+    ledger that offers it, every week's full line as ``lines`` with what
+    verified means.  Slow: background only."""
     from . import config as _cfg
     module = _load_ledger_module()
     ledger = module.build(Path(_cfg._CLAUDE_PROJECTS))
-    return [[week, int(row[0]), int(row[1]), round(float(row[2]), 1)]
-            for week, row in sorted(module.weekly(ledger).items())]
+    out = {"weeks": [[week, int(row[0]), int(round(float(row[1]))), round(float(row[2]), 1)]
+                     for week, row in sorted(module.weekly(ledger).items())]}
+    if hasattr(module, "lines"):
+        out["lines"] = module.lines(ledger)
+        out["verified_means"] = module.VERIFIED_WORDS[module.VERIFIED_MEANING]
+    return out
 
 
 def refresh_ledger(now: float | None = None, compute=None) -> bool:
@@ -329,10 +356,15 @@ def refresh_ledger(now: float | None = None, compute=None) -> bool:
         started = time.monotonic()
         cache = _read_json(CACHE_PATH)
         try:
-            weeks = (compute or _compute_weeks)()
-            cache = {"weeks": weeks[-LEDGER_WEEKS_KEPT:],
+            found = (compute or _compute_weeks)()
+            if not isinstance(found, dict):      # the short form alone
+                found = {"weeks": found}
+            cache = {"weeks": found["weeks"][-LEDGER_WEEKS_KEPT:],
                      "computed_at": time.time() if now is None else float(now),
                      "took_s": round(time.monotonic() - started, 2)}
+            if isinstance(found.get("lines"), list):
+                cache["lines"] = found["lines"][-LEDGER_WEEKS_KEPT:]
+                cache["verified_means"] = str(found.get("verified_means") or "")
             ok = True
         except Exception:
             _log_once("ledger:compute", "brief: the capability ledger could not be computed")

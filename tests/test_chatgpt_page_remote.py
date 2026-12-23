@@ -304,3 +304,62 @@ def test_a_status_check_that_failed_is_not_shown_as_signed_out(browser, html):
         assert "Chrome is not installed" in page.text_content("#cgb-status-text")
     finally:
         page.close()
+
+
+def test_return_after_typing_names_the_picture_the_typing_was_made_on(browser, html):
+    page = _stub_page(browser, html)
+    try:
+        page.evaluate(_SLOW_FETCH)
+        page.evaluate("viewSession = 'win-1'; viewId = 7; document.getElementById('cgb-remote').hidden = false;")
+        page.fill("#cgb-remote-text", "made-up words")
+        page.evaluate("window.__t = sendTyped(true); 0")
+        page.wait_for_function("window.__answers.length === 1")
+        # a newer picture arrives while the typing is on its way
+        page.evaluate("viewId = 8; window.__answers.shift()(true)")
+        page.wait_for_function("window.__answers.length === 1")
+        sent = page.evaluate("window.__sent")
+        assert [(b["type"], b["view"]) for b in sent] == [("text", 7), ("key", 7)]
+        page.evaluate("window.__answers.shift()(true)")
+    finally:
+        page.close()
+
+
+def test_a_new_pictures_number_is_taken_only_once_it_is_on_screen(browser, html):
+    state = {"open": False}
+
+    def serve(route):
+        url = route.request.url.split("?")[0]
+        if url.endswith("/chatgpt"):
+            route.fulfill(status=200, content_type="text/html", body=html)
+        elif url.endswith("/api/chatgpt/status"):
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"ok": True, "logged_in": False, "busy": True,
+                                           "state": "login_open", "error": None}))
+        elif url.endswith("/api/chatgpt/login/view") and state["open"]:
+            route.fulfill(status=200, content_type="image/gif", body=GIF,
+                          headers={"X-View-Size": "430x820", "X-View-Session": "win-1", "X-View-Id": "9"})
+        elif url.endswith("/api/chatgpt/login/view"):
+            route.fulfill(status=410, content_type="application/json", body="{}")
+        else:
+            route.fulfill(status=404, body="")
+    page = browser.new_page()
+    try:
+        page.route(ORIGIN + "/**", serve)
+        page.goto(ORIGIN + "/chatgpt", wait_until="load")
+        # drawing a picture waits for the test
+        page.evaluate("""() => { window.__drawn = [];
+          HTMLImageElement.prototype.decode = function () { return new Promise(r => window.__drawn.push(r)); };
+          viewSession = 'win-1'; viewId = 3; }""")
+        state["open"] = True
+        page.evaluate("watchLogin(); 0")
+        page.wait_for_function("window.__drawn.length >= 1")
+        page.wait_for_timeout(150)
+        assert page.evaluate("viewId") == 3, "the old picture is still on screen, so taps name it"
+        page.evaluate("while (window.__drawn.length) window.__drawn.shift()()")
+        page.wait_for_function("window.__drawn.length >= 1")      # the shown picture's own draw
+        assert page.evaluate("viewId") == 3
+        page.evaluate("while (window.__drawn.length) window.__drawn.shift()()")
+        page.wait_for_function("viewId === 9")
+        page.evaluate("watching = false")
+    finally:
+        page.close()

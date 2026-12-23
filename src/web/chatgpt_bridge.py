@@ -284,13 +284,14 @@ def _login_page(ctx):
 class _Action:
     """One relayed action and its answer.  ``lock`` decides, once, whether
     the worker runs it or the waiting request gives up on it."""
-    __slots__ = ("kind", "args", "session", "view", "lock", "state", "done", "error")
+    __slots__ = ("kind", "args", "session", "view", "lock", "state", "done", "error", "partial")
 
     def __init__(self, kind, args, session, view):
         self.kind, self.args, self.session, self.view = kind, args, session, view
         # waiting -> running -> (answered) ; waiting -> abandoned (never runs);
         # running -> unknown (the request stopped waiting while it ran)
         self.lock, self.state, self.done, self.error = threading.Lock(), "waiting", threading.Event(), ""
+        self.partial = False        # it failed after it began: part of it may have happened
 
     def answer(self, error: str = "") -> None:
         self.error = error
@@ -324,12 +325,12 @@ def _carry_out(act: "_Action", session: str, deadline: float) -> bool:
             return False                  # the request already gave up on it
         act.state = "running"
     if act.session != session or time.monotonic() > deadline:
-        act.answer("This sign-in window has closed. Open it again.")
+        _finish(act, "This sign-in window has closed. Open it again.")
         return False
     shot = _login_shot
     page = shot["page"]
     if act.view != shot["view"] or act.view != _current_view or page is None:
-        act.answer(_CHANGED)
+        _finish(act, _CHANGED)
         return False
     try:
         closed = page.is_closed()
@@ -337,10 +338,13 @@ def _carry_out(act: "_Action", session: str, deadline: float) -> bool:
         closed = True
     if closed or _where(page) != shot["where"]:
         _new_view()
-        act.answer(_CHANGED)
+        _finish(act, _CHANGED)
         return False
     if not _signin_site(shot["where"]):
-        act.answer("This page is not a secure part of the ChatGPT sign-in, so nothing is passed to it.")
+        _finish(act, "This page is not a secure part of the ChatGPT sign-in, so nothing is passed to it.")
+        return False
+    if act.kind == "text" and not _typing_target(page):
+        _finish(act, "No text box has the cursor, so nothing was typed. Tap the box first.")
         return False
     try:
         if act.kind == "click":
@@ -356,7 +360,12 @@ def _carry_out(act: "_Action", session: str, deadline: float) -> bool:
         # The error's own text can quote what was typed: name its type only.
         logger.warning("chatgpt remote sign-in: %s failed (%s)", act.kind, type(e).__name__)
         _new_view()                 # it may have done part of it
-        _finish(act, "The sign-in window did not take that. Look at the picture again before retrying.")
+        if act.kind == "text":
+            why = ("Typing stopped partway, so part of it may be in the box. Clear the box "
+                   "before typing again.")
+        else:
+            why = "Whether the window took it is unclear. Look at the picture again before retrying."
+        _finish(act, why, partial=True)
         return False
     if act.kind == "scroll":
         _new_view()                 # every position in the old picture is now wrong
@@ -364,15 +373,42 @@ def _carry_out(act: "_Action", session: str, deadline: float) -> bool:
     return True
 
 
-def _finish(act: "_Action", error: str = "") -> None:
+def _finish(act: "_Action", error: str = "", partial: bool = False) -> None:
     """Answer a run action.  When its request already stopped waiting, its
     result was never seen, so the picture it was made on is retired: nothing
-    made on it runs until the person has looked again."""
+    made on it runs until the person has looked again.
+
+    The state, the error and the done mark are set together under the lock,
+    so a request giving up at that moment never reads "answered" without its
+    error."""
     with act.lock:
         if act.state == "unknown":
             _new_view()
+        act.partial = partial
         act.state = "answered"
-    act.answer(error)
+        act.answer(error)
+
+
+_TYPING_TARGET_JS = """() => {
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  if (!el) return false;
+  if (el.isContentEditable || el.tagName === 'TEXTAREA') return true;
+  if (el.tagName !== 'INPUT') return false;
+  const t = (el.type || 'text').toLowerCase();
+  return !['button','submit','reset','checkbox','radio','file','image','range','color','hidden'].includes(t);
+}"""
+
+
+def _typing_target(page) -> bool:
+    """Whether a text box has the cursor, so typing has somewhere to go.
+
+    Which box the person meant is theirs to see in the picture; this only
+    stops typing that would land on no box at all (page shortcuts, a button)."""
+    try:
+        return bool(page.evaluate(_TYPING_TARGET_JS))
+    except Exception:
+        return False
 
 
 def _serve_remote(ctx, session: str, q, deadline: float) -> bool:
@@ -438,16 +474,22 @@ def login_input(kind: str, session: str = "", view=0, x=0, y=0, dy=0,
     """Carry out one tap, scroll, piece of typing or key in the open login
     window and say whether it was done."""
     if kind == "click":
+        if isinstance(x, bool) or isinstance(y, bool):
+            return {"ok": False, "error": "A tap needs a position."}
         try:
             x, y = float(x), float(y)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            return {"ok": False, "error": "A tap needs a position."}
+        if not (math.isfinite(x) and math.isfinite(y)):
             return {"ok": False, "error": "A tap needs a position."}
         if not (0 <= x <= _REMOTE_VIEWPORT["width"] and 0 <= y <= _REMOTE_VIEWPORT["height"]):
             return {"ok": False, "error": "That tap is outside the window."}
         args = (x, y)
     elif kind == "scroll":
-        if isinstance(dy, bool) or not isinstance(dy, (int, float)) or not math.isfinite(dy) \
-                or not dy or abs(dy) > _REMOTE_SCROLL_MAX:
+        # the size is checked before any conversion: a huge whole number
+        # cannot be turned into a float, and must be refused, not crash
+        if isinstance(dy, bool) or not isinstance(dy, (int, float)) or not dy \
+                or not abs(dy) <= _REMOTE_SCROLL_MAX:
             return {"ok": False, "error": "A scroll needs a distance."}
         args = (float(dy),)
     elif kind == "text":
@@ -487,6 +529,8 @@ def login_input(kind: str, session: str = "", view=0, x=0, y=0, dy=0,
                     return {"ok": False, "unknown": True,
                             "error": "The sign-in window is still working on that, so it may "
                                      "have gone through. Look at the picture before trying again."}
+    if act.partial:
+        return {"ok": False, "unknown": True, "error": act.error}
     return {"ok": not act.error, **({"error": act.error} if act.error else {})}
 
 
@@ -505,17 +549,31 @@ def status() -> dict:
     def busy(state):
         return {"ok": True, "logged_in": False, "busy": True, "state": state, "error": None}
 
+    def kept():
+        value = _status_cache["value"]
+        if value is not None and time.monotonic() - _status_cache["at"] < _STATUS_KEEP_SECONDS:
+            return dict(value)
+        return None
+
+    # What the browser is doing now comes before any answer kept from earlier.
     if _login_active.is_set():
         return busy("login_open")
+    if _ask_active.is_set():
+        return busy("asking")
     # A check starts a browser, so an answer is reused for a few seconds:
     # asking again and again costs one browser, not one each time.
-    kept = _status_cache["value"]
-    if kept is not None and time.monotonic() - _status_cache["at"] < _STATUS_KEEP_SECONDS:
-        return dict(kept)
+    if (value := kept()) is not None:
+        return value
     if not _PROFILE_LOCK.acquire(timeout=10):
         return busy("login_open" if _login_active.is_set()
                     else "asking" if _ask_active.is_set() else "busy")
     try:
+        # Checks that waited for the browser while another one ran use its
+        # answer instead of starting a browser each.
+        if _login_active.is_set():
+            return busy("login_open")
+        if (value := kept()) is not None:
+            return value
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
             ctx = _launch_context(p, headless=True)

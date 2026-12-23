@@ -84,8 +84,10 @@ _HUMAN_ONLY = (
 def decide(tool_name: str, tool_input, cwd: str = "", config=None):
     """The first reason a guard gives to refuse this call, or None to let it run.
 
-    VibeNode's own guard runs first: a write into this public repository that the
-    Publish scan would fail (``src/engine/publish_guard.py``; it fails open).
+    VibeNode's own guards run first: a write into this public repository that the
+    Publish scan would fail (``src/engine/publish_guard.py``; it fails open), and a
+    direct write to the shared folder of a project that uses private working
+    copies (``src/engine/copy_guard.py``; it fails open).
     """
     from engine import publish_guard
     why = publish_guard.decide(tool_name, tool_input, cwd)
@@ -98,6 +100,13 @@ def decide(tool_name: str, tool_input, cwd: str = "", config=None):
         why = None
     if why:
         return f"[{screen_guard.NAME}] {why}"
+    try:
+        from engine import copy_guard
+        why = copy_guard.decide(tool_name, tool_input, cwd)
+    except Exception:   # noqa: BLE001 - a broken copy guard never stops every session
+        why = None
+    if why:
+        return f"[{copy_guard.NAME}] {why}"
     hay = _text(tool_name, tool_input)
     # Buttons only a person may press: a session is refused any tool call
     # that names them, whatever the tool (a request, a script, a file edit).

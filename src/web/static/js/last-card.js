@@ -832,7 +832,7 @@
     // Where the user's things stand, one plain word after the status: whether
     // what was asked for is in place is otherwise left to be worked out from
     // the sentence.  Only the three known words are drawn.
-    // The request box: the first row of Details when it has words; with none
+    // The request box: the row right above Summary when it has words; with none
     // yet it waits hidden in the top block until _syncAsked finds the user's.
     const yaH = _youAskedBox(m), yaEmpty = / hidden>$/.test(yaH.slice(0, yaH.indexOf('>') + 1));
     const stWord = typeof m.stands === 'string' && Object.prototype.hasOwnProperty.call(STANDS_WORDS, m.stands) ? STANDS_WORDS[m.stands] : '';
@@ -845,7 +845,7 @@
       (ti ? pathH + '<h3 class="lm-headline lm-title' + (/^[BDEFHIKLMNPRbhiklmnpr]/.test(ti) ? ' stem' : '') + '">' + inl(ti) + '</h3><p class="lm-subtitle">' + inl(m.headline) + '</p>'
           : '<h3 class="lm-headline">' + inl(m.headline) + '</h3>' + (m.context ? '<p class="lm-context"><b>Working on</b> ' + inl(m.context) + '</p>' : '')) +
       // Explain more belongs to the top block, with no rule above it.  The
-      // request is the first row of Details (below); a card with no Summary
+      // request is the row right above Summary (below); a card with no Summary
       // keeps it as the last line of the top block.
       exH + (m.answer || (typeof m.freeform === 'string' && m.freeform.trim()) ? (yaEmpty ? yaH : '') : yaH) + '</div>';
     // One Answer band, one switch: Short (the "answer"), Full (the
@@ -879,14 +879,14 @@
       // then the switch (underline tabs) and the open pane on the 14px
       // indent, so every edge in the card lines up with the other groups.
       const cpy = '<button type="button" class="lm-depth-copy" title="Copy what this tab says">' + I.copy + '<span>Copy</span></button>';
+      // What you asked comes first, right above the Summary switch: the
+      // request, then the versions of the answer.  No row without words.
+      if (!yaEmpty) h += band('What you asked', yaH, 'lm-sec lm-asked');
       h += band('Summary',
         '<div class="lm-sumhead"><span class="lm-sumh">Summary</span>' + cpy + '</div>' +
         '<div class="lm-depth-bar">' + (vers.length < 2 ? '' : '<div class="lm-depth" role="group" aria-label="How much to read">' + vers.map(([k, l], i) =>
             '<button type="button" class="lm-depth-b" data-depth="' + k + '" aria-pressed="' + (i ? 'false' : 'true') + '">' + l + '</button>').join('') + '</div>') + '</div>' +
           vers.map(([k, , body, raw], i) => '<div class="lm-depth-p" data-depth="' + k + '" data-raw="' + esc(raw) + '"' + (i ? ' hidden' : '') + '>' + body + '</div>').join(''), 'lm-sec lm-answer');
-      // What you asked opens Details, right above What was done: the request,
-      // then what was done about it.  No row when there are no words for it.
-      if (!yaEmpty) h += band('What you asked', yaH, 'lm-sec lm-asked');
     }
     // Big picture / this task / just now: three lines under the title, drawn
     // as a nested dial ladder with the label on the same line.  The dial's filled part says
@@ -1894,10 +1894,10 @@
     _tabUse.observe(container);
   }
 
-  // ── The request a summary answers, the first row of Details ──────────
+  // ── The request a summary answers, right above Summary ───────────────
   // A summary did not show the request it answers, so reading one meant
-  // scrolling back for it.  It is the first row of Details, "What you asked" above
-  // "What was done", drawn like the other rows with no box of its own: the
+  // scrolling back for it.  It is drawn between the top block and the
+  // Summary band (the depth switch), with no box of its own: the
   // session's short version of the request ("you_asked"), up to two lines.
   // A summary without one shows the user's own words there instead (the
   // message above it in the thread, else the card's This task line), so the
@@ -1963,12 +1963,12 @@
       }
       box.hidden = !s.textContent.trim();
       // Words found for a box that waited in the top block: it becomes the
-      // first row of Details, as a box drawn with words is.
+      // row right above Summary, as a box drawn with words is.
       const sum = card.querySelector(':scope > .lm-answer');
       if (!box.hidden && sum && box.parentElement && box.parentElement.classList.contains('lm-head')) {
         const row = document.createElement('div'); row.className = 'lm-dl lm-sec lm-asked';
         row.innerHTML = '<div class="dt">What you asked</div><div class="dd"></div>';
-        row.lastElementChild.appendChild(box); sum.insertAdjacentElement('afterend', row);
+        row.lastElementChild.appendChild(box); sum.insertAdjacentElement('beforebegin', row);
       }
       // A second block for the whole message only when it says more than the short line.
       const more = !own && !!full && _flat(full) !== _flat(s.textContent);

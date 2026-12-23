@@ -72,11 +72,30 @@ def _repo_path(tool_input: dict, cwd: str):
     p = Path(raw)
     if not p.is_absolute():
         p = Path(cwd or os.getcwd()) / p
+    real = Path(os.path.realpath(p))
     try:
-        rel = Path(os.path.realpath(p)).relative_to(os.path.realpath(ROOT))
+        rel = real.relative_to(os.path.realpath(ROOT))
     except ValueError:
-        return None
+        return _path_in_a_copy(real)
     return rel.as_posix()
+
+
+def _path_in_a_copy(real: Path):
+    """The repo-relative path of a file inside a private working copy of this
+    repository (``src/shared/working_copy.py``), else None.  What a session
+    writes there lands in the public repository, so it is scanned the same."""
+    try:
+        from shared import working_copy
+        for folder in real.parents:
+            owner = working_copy.find(folder)
+            if owner:
+                if os.path.realpath(owner.get("repo") or "") != os.path.realpath(ROOT):
+                    return None
+                copy = working_copy.home(ROOT) / owner["name"]
+                return real.relative_to(os.path.realpath(copy)).as_posix()
+    except Exception:  # noqa: BLE001 - this guard fails open
+        return None
+    return None
 
 
 def _ignored(rel: str) -> bool:

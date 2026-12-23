@@ -112,6 +112,11 @@ KNOBS = [
      "CPU-seconds a watched process may burn before it is killed."),
     ("VIBENODE_REAP_INTERVAL_SECONDS", "Runaway reaper", "60",
      "Seconds between reaper sweeps."),
+    # ChatGPT bridge captures (src/web/chatgpt_bridge.py)
+    ("VIBENODE_CHATGPT_DEBUG", "ChatGPT bridge", "1",
+     "Set to 0 to stop the ChatGPT bridge saving a picture and a copy of the page when a send goes wrong. On: a capture is removed after 7 days, 20 files are kept at most, and none is taken of a page that could be a sign-in."),
+    ("VIBENODE_CHATGPT_DEBUG_DIR", "ChatGPT bridge", "",
+     "Folder the ChatGPT bridge keeps those captures in (default: data/chatgpt-debug, never published). The test suite points it at a temporary folder."),
     # Durable Jobs
     ("VIBENODE_DURABLE_JOBS", "Durable Jobs", "1",
      "Set to 0 to stop the supervisor that relaunches long jobs after a reboot."),

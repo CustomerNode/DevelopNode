@@ -551,6 +551,9 @@ os.environ["VIBENODE_OWNER_FILE"] = os.path.join(tempfile.gettempdir(), "vibenod
 # the suite's made-up summaries must never write into data/card_pictures.
 # tests/test_card_pictures.py points it at a temp folder per test.
 os.environ["VIBENODE_CARD_PICTURES"] = "0"
+# The ChatGPT bridge clears old captures on every status check and send: the
+# suite's checks must clear a folder of their own, never the machine's.
+os.environ["VIBENODE_CHATGPT_DEBUG_DIR"] = os.path.join(tempfile.gettempdir(), "vibenode-test-chatgpt-debug")
 # A test that calls /api/restart must never leave a restart note where the
 # real Start page reads it (src/shared/planned_restart.py): the page would
 # say "restarting" and could start VibeNode by itself.

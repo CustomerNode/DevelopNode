@@ -8,7 +8,9 @@ Endpoints:
     POST /api/chatgpt/login    -> opens a visible window for manual ChatGPT login (owner only)
     GET  /api/chatgpt/login/view   -> a picture of that window (owner only)
     POST /api/chatgpt/login/input  -> a tap, scroll, typing or a key for it (owner only)
-    POST /api/chatgpt/ask      -> {prompt, files?, chat_url?} -> {result} (owner only)
+    POST /api/chatgpt/ask      -> {prompt, files?, chat_url?, done_mark?} -> {result} (owner only)
+    POST /api/chatgpt/latest   -> {chat_url, prompt?, done_mark?} -> {result}: reads the
+                                  newest answer of a chat, sends nothing (owner only)
 
 All browser work runs in the request thread (Flask is in async_mode='threading',
 so Playwright's sync API is safe here) and is serialized by a lock in
@@ -116,6 +118,27 @@ def chatgpt_ask():
         return _bad("'files' must be a list of file paths.", result=None, chat_url="")
     if not isinstance(chat_url, str):
         return _bad("'chat_url' must be a string.", result=None, chat_url="")
-    result = chatgpt_bridge.ask(prompt, files=files, chat_url=chat_url)
+    done_mark = data.get("done_mark") or ""
+    if not isinstance(done_mark, str):
+        return _bad("'done_mark' must be a string.", result=None, chat_url="")
+    result = chatgpt_bridge.ask(prompt, files=files, chat_url=chat_url, done_mark=done_mark)
     status_code = 200 if result.get("ok") else 502
     return _no_store(jsonify(result)), status_code
+
+
+@bp.route("/api/chatgpt/latest", methods=["POST"])
+@local_only     # it drives a browser on this computer and returns a chat's text
+def chatgpt_latest():
+    """The newest answer of one chat, read without sending anything: for an
+    answer that was written after the wait for it ran out."""
+    data = _body()
+    if data is None:
+        return _bad("The request must be a JSON object.", result=None, chat_url="")
+    chat_url = data.get("chat_url") or ""
+    prompt = data.get("prompt") or ""
+    done_mark = data.get("done_mark") or ""
+    if not all(isinstance(v, str) for v in (chat_url, prompt, done_mark)):
+        return _bad("'chat_url', 'prompt' and 'done_mark' must be strings.",
+                    result=None, chat_url="")
+    result = chatgpt_bridge.latest(chat_url, prompt=prompt, done_mark=done_mark)
+    return _no_store(jsonify(result)), (200 if result.get("ok") else 502)

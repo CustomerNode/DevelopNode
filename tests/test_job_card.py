@@ -247,6 +247,23 @@ def test_the_system_list_shows_progress_as_a_percentage(page):
     assert ["/api/jobs", "/api/jobs/auth/log"] == [u for u, m in page.evaluate("() => window.__gets")]
 
 
+def test_the_system_list_shows_what_a_job_reported_and_how_long_it_ran(page):
+    jobs = [{"id": "src", "name": "free sources", "state": "finished", "command": "python sources.py",
+             "reason": "", "progress_value": None, "run_seconds": 1500,
+             "result": {"state": "ok", "relaunch": False, "requested": 1200, "processed": 1200,
+                        "errors": 3, "remaining": 0, "cost_usd": 0.4, "calls": 1, "tokens": 52000}},
+            {"id": "w", "name": "waiter", "state": "finished", "command": "python w.py", "progress_value": None}]
+    page.evaluate("(j) => { window.__jobs = j; }", jobs)
+    page.evaluate("() => openDurableJobs()")
+    page.wait_for_selector(".vn-job-row")
+    rows = page.locator(".vn-job-row")
+    meta = rows.nth(0).locator(".vn-job-meta").text_content()
+    for part in ("1,200 of 1,200 processed", "3 errors", "0 remaining", "$0.40", "1 call",
+                 "52,000 tokens", "ran 25 min"):
+        assert part in meta, (part, meta)
+    assert rows.nth(1).locator(".vn-job-meta").text_content() == "", "a job that reported nothing adds nothing"
+
+
 def test_the_system_menu_and_page_wire_it_in():
     html = (ROOT / "src" / "web" / "templates" / "index.html").read_text(encoding="utf-8")
     assert 'onclick="openDurableJobs();closeHdrSys()"' in html

@@ -15316,6 +15316,8 @@ details.rw-internal > summary { cursor: pointer; }
 .gsx-row { align-items: center; gap: 12px; }
 .gsx-ico { display: inline-flex; color: #f5b544; flex: none; }
 .gsx-ico svg { width: 22px; height: 22px; }
+/* Settings > Download code: the same row; its icon is not a warning, so it takes the text colour. */
+.gsx-ico.cdl-ico { color: var(--text-secondary); }
 .gsx-go { flex: none; white-space: nowrap; }
 
 /* "+" menu on phones: a native bottom sheet (openSheet() in image-attach.js). */

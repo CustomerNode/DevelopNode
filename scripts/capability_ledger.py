@@ -43,10 +43,24 @@ ledger is rebuilt from the transcripts on every run):
    comeback, "Wrong kind of card:", "Change:" and "Not that. Instead:" reopen
    the same request: the redo's minutes and AI cost are added to it and it is
    still counted once.
+8. A reply that reads as a complaint.  Most comebacks are never tapped: the
+   person says so in their next message.  When nothing is open and their next
+   typed message in that session after a delivery is not a verdict of rule 7,
+   its opening ``COMPLAINT_CHARS`` characters are read for a failure phrase
+   ("not working", "still broken", "that's not what ...") or a strong word
+   (the publish scan's own list, held there as fingerprints, so no such word
+   is written in this file).  A hit means the delivery CAME BACK BY REPLY and
+   reopens the same request like any comeback.  It is a reading, not a
+   verdict: some hits are not complaints and a calm complaint is missed.  So
+   it is counted apart from rule 7's comebacks, and the two are never added
+   into one number.
+       "It's still not working on the phone"   -> came back by reply
+       "Now add a csv export"                  -> a new request
 
 Five counts are kept apart: requested, delivered, verified, accepted, came
-back.  ``VERIFIED_MEANING`` says what verified means in a row: 1 is "the
-summary lists at least one passing check and no failed one".  Rows of
+back.  Came back is two numbers, never joined: by verdict (rule 7) and by
+reply (rule 8).  ``VERIFIED_MEANING`` says what verified means in a row: 1 is
+"the summary lists at least one passing check and no failed one".  Rows of
 different meanings are never added into one number.
 
 Minutes are the person's active time on ONE timeline across every session
@@ -60,9 +74,11 @@ model reply counted once.  Dollars appear only when a price table is given.
 
 A capability enters the came-back rate once it is ``window`` days old
 (``WINDOW_DAYS`` until history holds ``RATE_FLOOR`` comebacks; the first run
-that has them fixes the window at the day nine in ten arrived by).  No rate is
-drawn from fewer than ``RATE_FLOOR`` capabilities, and a number that cannot be
-read is left out, never estimated.
+that has them fixes the window at the day nine in ten arrived by).  Only rule
+7's comebacks set the window: a complaint reply is by construction the next
+message, so its delay says nothing about how late a comeback can arrive.  No
+rate is drawn from fewer than ``RATE_FLOOR`` capabilities, and a number that
+cannot be read is left out, never estimated.
 
     python scripts/capability_ledger.py            # write ledger + report
     python scripts/capability_ledger.py --print    # also print the weekly table
@@ -94,7 +110,7 @@ from shared import card_refs  # noqa: E402
 from shared.handoff_status import last_card  # noqa: E402
 from shared.transcripts import STOP_HOOK_FEEDBACK_PREFIX, automated_source  # noqa: E402
 
-UNIT_VERSION = 1         # the rule set in the module docstring
+UNIT_VERSION = 2         # the rule set in the module docstring
 VERIFIED_MEANING = 1     # 1: at least one passing check on the summary, none failed
 VERIFIED_WORDS = {1: "the summary lists at least one passing check and no failed one",
                   2: "every check stated before the work was proven on the integrated code"}
@@ -119,9 +135,24 @@ _ACCEPT_NEXT = re.compile(r"^\W*That[’']s done\.\s*Next:\s*", re.I)
 _THANKS = re.compile(r"^\W*(?:thanks?|thank\s+you|cool|great|perfect|nice|awesome|love\s+it)\W*$", re.I)
 _CAME_BACK = (("Problem:", "problem"), ("Flagged summary:", "flag"))
 _REDO = ("Wrong kind of card:", "Change:", "Not that. Instead:")
+COMPLAINT_CHARS = 160    # rule 8 reads this much of a reply: a complaint leads the message
+_NT = r"(?:n['’]?t| not)"
+_FAILED = re.compile(
+    r"\b(?:"
+    r"(?:does|did|is|are|was)" + _NT + r" (?:work\w*|fix\w*|stick|show\w*|load\w*|open\w*|right|correct|what i)"
+    r"|not (?:working|fixed|what i (?:asked|wanted|said))"
+    r"|still (?:not|broken|wrong|missing|the same|(?:does|is|ca|wo)" + _NT + r"|cannot)"
+    r"|you broke|broke (?:it|the|my)|is broken"
+    r"|keep (?:asking|getting|telling)"
+    r"|i (?:already|just) (?:told|said|asked)"
+    r"|that['’]?s (?:wrong|not right|not what)"
+    r"|(?:this|it|that) is wrong"
+    r")", re.I)
+_WORD = re.compile(r"[A-Za-z]+")
 KANBAN_DB = Path.home() / ".claude" / "gui_kanban.db"
 FLAGS_PATH = REPO / "data" / "card_flags.jsonl"
 WINDOW_PATH = REPO / "data" / "capability_window.json"
+REPLY_SAMPLE_PATH = REPO / "data" / "capability_reply_sample.json"
 _TOKEN_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 
 
@@ -400,6 +431,36 @@ def _verdict(words: str):
     return None
 
 
+_strong = []     # the publish scan's strong-word rule, once looked up (None: not available)
+
+
+def _strong_rule():
+    """The publish scan's own list of strong words.  It is held there as
+    fingerprints, which is why rule 8 asks the scan instead of keeping a list:
+    a word list in this file would be refused at publish."""
+    if not _strong:
+        rule = None
+        try:
+            from web import git_scanner
+            rule = next((r for r in git_scanner._IDENTITY_RULES if r.label == "Swearing"), None)
+        except Exception:
+            rule = None
+        _strong.append(rule)
+    return _strong[0]
+
+
+def reads_as_complaint(words: str) -> str:
+    """Rule 8: ``"phrase"`` or ``"word"`` when the opening of a reply reads as
+    a complaint, else ``""``."""
+    opening = (words or "")[:COMPLAINT_CHARS]
+    if _FAILED.search(opening):
+        return "phrase"
+    rule = _strong_rule()
+    if rule is not None and any(rule.word_hit(w) for w in _WORD.findall(opening)):
+        return "word"
+    return ""
+
+
 # ── Records beside the transcripts ──────────────────────────────────────
 
 def _holds(proj: Path) -> dict:
@@ -493,6 +554,20 @@ def window_from_history(ledger) -> int | None:
     return max(1, min(90, math.ceil(lags[math.ceil(0.9 * len(lags)) - 1])))
 
 
+def reply_sample(path: Path | None = None):
+    """``(real, read)`` when rule 8's hits were read by hand on this machine:
+    how many of the hits read were complaints about that delivery.  The page
+    states it beside the reply count; without the record it states nothing."""
+    try:
+        data = json.loads(Path(path or REPLY_SAMPLE_PATH).read_text("utf-8"))
+        real, read = data.get("real"), data.get("read")
+        if data.get("unit") == UNIT_VERSION and isinstance(real, int) and isinstance(read, int) and 0 <= real <= read and read:
+            return real, read
+    except Exception:
+        pass
+    return None
+
+
 # ── Building ────────────────────────────────────────────────────────────
 
 class Ledger(list):
@@ -517,7 +592,9 @@ def _new_request(project, sid, when, text):
             "status": "open", "delivered_at": None, "closed_at": None,
             "capability": "", "headline": "", "checks": [], "verified": False,
             "verified_meaning": VERIFIED_MEANING, "accepted": False, "came_back": False,
-            "came_back_at": None, "came_back_how": "", "redos": 0, "summaries": 0,
+            "came_back_at": None, "came_back_how": "", "came_back_reply": False,
+            "came_back_reply_at": None, "came_back_reply_how": "", "came_back_reply_words": "",
+            "redos": 0, "summaries": 0,
             "messages": 0.0, "start_s": 0.0, "steer_s": 0.0, "review_s": 0.0,
             "tokens": [0, 0, 0, 0], "replies": 0, "by_model": {}, "_redo": False}
 
@@ -532,6 +609,13 @@ def _came_back(batch, when, how):
     for r in batch:
         if r["delivered_at"] and not r["came_back"]:
             r["came_back"], r["came_back_at"], r["came_back_how"] = True, when, how
+
+
+def _came_back_by_reply(batch, when, how, words):
+    for r in batch:
+        if r["delivered_at"] and not r["came_back_reply"]:
+            r.update(came_back_reply=True, came_back_reply_at=when, came_back_reply_how=how,
+                     came_back_reply_words=words[:COMPLAINT_CHARS])
 
 
 def _reopen(batch):
@@ -631,6 +715,13 @@ def _session_rows(project, sid, events, attention, done_mark, outside, ledger):
         if open_:
             _charge(open_, seconds)
             continue
+        judged = [r for r in last if r["delivered_at"]]
+        how = reads_as_complaint(words) if judged and not verdict else ""
+        if how:                                                # rule 8: it came back by reply
+            _came_back_by_reply(judged, when, how, words)
+            _charge(judged, seconds, "review_s")
+            open_ = _reopen(judged)
+            continue
         request = _new_request(project, sid, when, words)      # rule 4: one message, one request
         request["messages"], request["start_s"] = 1.0, float(seconds)
         open_ = [request]
@@ -656,17 +747,20 @@ def _finish(r: dict) -> dict:
     """A request as the ledger keeps it."""
     iso = lambda w: w.isoformat() if w else None    # noqa: E731
     out = {k: v for k, v in r.items() if not k.startswith("_") and k not in
-           ("opened", "delivered_at", "closed_at", "came_back_at", "start_s", "steer_s",
+           ("opened", "delivered_at", "closed_at", "came_back_at", "came_back_reply_at", "start_s", "steer_s",
             "review_s", "tokens", "by_model", "messages", "replies", "project")}
     lead = max(r["by_model"].items(), key=lambda kv: kv[1])[0] if r["by_model"] else "|"
-    lag = None
+    lag = reply_lag = None
     if r["came_back"] and r["came_back_at"] and r["delivered_at"]:
         lag = round(max(0.0, (r["came_back_at"] - r["delivered_at"]).total_seconds()) / 86400, 2)
+    if r["came_back_reply"] and r["came_back_reply_at"] and r["delivered_at"]:
+        reply_lag = round(max(0.0, (r["came_back_reply_at"] - r["delivered_at"]).total_seconds()) / 86400, 2)
     out.update({
         "when": iso(r["delivered_at"] or r["closed_at"] or r["opened"]),
         "opened": iso(r["opened"]), "delivered_at": iso(r["delivered_at"]),
         "project": r["project"].replace("C--Users-", "").split("-Documents-")[-1],
         "came_back_at": iso(r["came_back_at"]), "came_back_after_days": lag,
+        "came_back_reply_at": iso(r["came_back_reply_at"]), "came_back_reply_after_days": reply_lag,
         "interventions": round(r["messages"], 2),
         "starting_min": round(r["start_s"] / 60, 2), "steering_min": round(r["steer_s"] / 60, 2),
         "reviewing_min": round(r["review_s"] / 60, 2),
@@ -773,9 +867,13 @@ def tally(rows, now: dt.datetime | None = None, window: int = WINDOW_DAYS, price
         "unread": sum(1 for r in rows if r["status"] == "unread"),
         "matured": len(old), "maturing": len(got) - len(old),
         "came_back_matured": sum(1 for r in old if r["came_back"]),
+        "came_back_reply": sum(1 for r in got if r.get("came_back_reply")),
+        "came_back_reply_matured": sum(1 for r in old if r.get("came_back_reply")),
         "redos": sum(r["redos"] for r in got),
     }
+    # Two rates, one per way of reading a comeback; they are never added.
     out["came_back_rate"] = rate(out["came_back_matured"], out["matured"])
+    out["came_back_reply_rate"] = rate(out["came_back_reply_matured"], out["matured"])
     by_meaning = collections.Counter(r["verified_meaning"] for r in got if r["verified"])
     out["verified_by_meaning"] = {str(k): v for k, v in sorted(by_meaning.items())}
     out["verified"] = sum(by_meaning.values()) if len(by_meaning) <= 1 else None
@@ -907,13 +1005,14 @@ def _short(tokens) -> str:
     return str(int(tokens))
 
 
-def _rate_cell(line: dict) -> str:
+def _rate_cell(line: dict, kind: str = "came_back") -> str:
+    """One came-back rate with its count: by verdict, or (``came_back_reply``) by reply."""
     if line["matured"] == 0:
         return "<span class=m>none old enough</span>"
-    counts = f"{line['came_back_matured']} of {line['matured']}"
-    if line["came_back_rate"] is None:
+    counts = f"{line[kind + '_matured']} of {line['matured']}"
+    if line[kind + "_rate"] is None:
         return f"{counts} <span class=m>(under {RATE_FLOOR}: no rate)</span>"
-    return f"{line['came_back_rate'] * 100:.1f}% <span class=m>({counts})</span>"
+    return f"{line[kind + '_rate'] * 100:.1f}% <span class=m>({counts})</span>"
 
 
 def _verified_cell(line: dict) -> str:
@@ -931,7 +1030,8 @@ def _table(head, rows) -> str:
 def _count_row(label: str, line: dict) -> str:
     each = line.get("each") or {}
     cols = [html.escape(label), _n(line["requested"]), _n(line["delivered"]), _verified_cell(line),
-            _n(line["accepted"]), _n(line["came_back"]), _rate_cell(line), _n(line["maturing"]),
+            _n(line["accepted"]), _n(line["came_back"]), _rate_cell(line),
+            _n(line["came_back_reply"]), _rate_cell(line, "came_back_reply"), _n(line["maturing"]),
             f"{line['answered']} / {line['open']} / {line['unread']}",
             _n(line.get("active_hours")), _n(each.get("minutes")),
             " / ".join(_n(each.get(k)) for k in ("starting_min", "steering_min", "reviewing_min")) if each else "",
@@ -940,8 +1040,9 @@ def _count_row(label: str, line: dict) -> str:
     return "<tr>" + "".join(f"<td>{c}</td>" for c in cols) + "</tr>"
 
 
-_COUNT_HEAD = ("", "Requested", "Delivered", "Verified", "Accepted", "Came back",
-               "Came-back rate", "Still maturing", "Answered / open / no summary",
+_COUNT_HEAD = ("", "Requested", "Delivered", "Verified", "Accepted", "Came back: tapped or flagged",
+               "Tapped rate", "Came back: complaint reply", "Reply rate",
+               "Still maturing", "Answered / open / no summary",
                "Your active hours", "Your minutes each",
                "Starting / steering / reviewing", "AI tokens written each", "Cost")
 
@@ -977,13 +1078,18 @@ def report_html(ledger, now=None, prices=None) -> str:
         f"<tr><td>{e(r['when'][:10])}</td><td>{e(r['project'])}</td>"
         f"<td>{e(r['capability'])}<div class=s>{e(r['request'])}</div></td>"
         f"<td>{'yes' if r['verified'] else ''}</td><td>{'yes' if r['accepted'] else ''}</td>"
-        f"<td>{e(r['came_back_how']) if r['came_back'] else ''}</td>"
+        f"<td>{e(r['came_back_how']) if r['came_back'] else ''}"
+        f"{'reply<div class=s>' + e(r['came_back_reply_words']) + '</div>' if r.get('came_back_reply') else ''}</td>"
         f"<td>{r['attention_min']:.0f}</td><td>{_short(r['tokens']['written'])}</td></tr>"
         for r in newest)
     spoken_for = total["requested"] - total["unread"]
     lead = (f"{_n(total['delivered'])} delivered of {_n(spoken_for)} requested · {_n(total['verified'] or 0)} verified · "
-            f"{_n(total['accepted'])} accepted · {_n(total['came_back'])} came back"
+            f"{_n(total['accepted'])} accepted · {_n(total['came_back'])} came back by a tap or flag · "
+            f"{_n(total['came_back_reply'])} by a complaint reply"
             if total["requested"] else "No requests yet")
+    sample = reply_sample()
+    read_by_hand = (f" Read by hand, {sample[0]} of {sample[1]} hits were complaints about that delivery."
+                    if sample else "")
     if total["unread"]:
         lead += (f". {_n(total['unread'])} more requests were made where no summary was written; "
                  "nothing can be said about those")
@@ -1021,9 +1127,11 @@ li{{margin:2px 0}}
 {_table(_COUNT_HEAD, rows_m)}
 <h2>How it is counted (definition {UNIT_VERSION})</h2>
 <ul class=s>
-<li>A capability is one request of yours, read from your own messages. A message with numbered or bulleted lines is one request per line. Whatever you send while a request is open is steering on it.</li>
+<li>A capability is one request of yours, read from your own messages. One message opens one request, however much it lists. Whatever you send while a request is open is steering on it.</li>
 <li>Delivered: a finished summary with nothing left or broken closed it. Answered questions are closed and are not deliveries ({total['answered']} so far; {total['open']} requests are open).</li>
-<li>Came back: you opened your reply with "Problem:", flagged the summary, or its Workflow task went to rework. A redo is charged to the original request and counted once ({total['redos']} redos).</li>
+<li>Came back, tapped or flagged: you opened your reply with "Problem:", flagged the summary, or its Workflow task went to rework.</li>
+<li>Came back, complaint reply: your next message in that session after a delivery opened on a failure phrase ("not working", "still broken") or a strong word. It is a reading of your words, so it misses a calm complaint and some hits are about something else.{e(read_by_hand)} The two came-back numbers are never added together.</li>
+<li>A redo after either kind is charged to the original request and counted once ({total['redos']} redos).</li>
 <li>The came-back rate takes a capability once it is {window} days old; younger ones are still maturing. No rate is drawn from fewer than {RATE_FLOOR}.</li>
 <li>Your minutes are your active time on one timeline across all sessions: starting is the message that opens a request, steering is what you send until its first delivery, reviewing is what you send after it and your Done mark. Reading that leaves no record is not in it.</li>
 <li>AI tokens are from the sessions' own records, sub-agents included, each reply counted once. {_short(getattr(ledger, 'loose_tokens', 0))} tokens were not tied to a request ({getattr(ledger, 'program_sessions', 0)} sessions were started by a program). {getattr(ledger, 'unread_summaries', 0)} summaries could not be read and closed nothing.</li>
@@ -1064,7 +1172,8 @@ def main(argv=None) -> int:
             each = line.get("each") or {}
             print(f"{line['week_of']}  asked {line['requested']:4d}  delivered {line['delivered']:4d}  "
                   f"verified {line['verified'] or 0:4d}  accepted {line['accepted']:3d}  "
-                  f"came back {line['came_back']:2d}  hours {line['active_hours']:5.1f}  "
+                  f"came back {line['came_back']:2d}  by reply {line['came_back_reply']:2d}  "
+                  f"hours {line['active_hours']:5.1f}  "
                   f"min each {each.get('minutes', 0):5.1f}")
     print(f"{len(ledger)} requests, {sum(1 for r in ledger if r.get('delivered_at'))} delivered -> {out}")
     return 0

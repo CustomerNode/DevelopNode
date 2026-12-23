@@ -2,6 +2,7 @@
 Git operations — background fetch, status cache, and sync logic.
 """
 
+import contextlib
 import subprocess
 import re
 import sys
@@ -607,10 +608,53 @@ def do_git_sync(action: str, confirm_branch: bool = False,
     if not _sync_lock.acquire(blocking=False):
         return {"ok": False, "busy": True, "messages": ["Another sync is already running."]}
     try:
-        return _do_git_sync(action, confirm_branch=confirm_branch, summary=summary,
-                            gate=gate, progress=progress)
+        with _shared_folder_lock(action, progress) as free:
+            if not free:
+                return {"ok": False, "busy": True, "messages": [
+                    "A session is still landing its changes in the shared folder. "
+                    "Nothing was pulled or published. Try again in a moment."]}
+            return _do_git_sync(action, confirm_branch=confirm_branch, summary=summary,
+                                gate=gate, progress=progress)
     finally:
         _sync_lock.release()
+
+
+@contextlib.contextmanager
+def _shared_folder_lock(action="", progress=None):
+    """Hold the lock every write to the shared folder goes through, for the
+    length of a sync: a pull or a commit must never run beside a land from a
+    private working copy (``shared/working_copy.py``), or it would read or
+    write a half-landed folder.  It waits for a land in progress and says so.
+    Yields False when the folder is still busy after the wait.  A repository
+    that has never had a working copy has no such lock, and nothing is taken."""
+    from shared import working_copy
+    proj = _VIBENODE_DIR
+    try:
+        if not working_copy.in_use(proj):
+            yield True
+            return
+    except Exception:  # noqa: BLE001 - the copies' own state never blocks a sync
+        yield True
+        return
+
+    def waiting(holder):
+        steps = sync_steps(action)
+        if progress and steps:
+            try:                # shown under the sync's first step, which is about to start
+                progress(steps[0][0])
+                progress(steps[0][0], "Waiting for a session to finish landing its changes", None)
+            except Exception:  # noqa: BLE001 - progress is display only
+                pass
+    try:
+        lock = working_copy.writer_lock(proj, "Update", wait=working_copy.LOCK_WAIT_S, on_wait=waiting)
+        lock.__enter__()
+    except working_copy.Busy:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def _do_git_sync(action: str, confirm_branch: bool = False,

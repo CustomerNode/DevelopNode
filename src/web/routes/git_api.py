@@ -15,6 +15,7 @@ from flask import Blueprint, jsonify, request, Response
 
 from ..git_ops import get_git_cache, refresh_if_idle, do_git_sync, sync_steps
 from ..config import get_active_project, _decode_project, _sessions_dir, _CLAUDE_PROJECTS
+from ..mobile_auth import local_only
 
 bp = Blueprint('git_api', __name__)
 
@@ -280,3 +281,41 @@ def project_git_status():
 
     except Exception as e:
         return jsonify({"is_git": False, "error": str(e)}), 500
+
+
+# ── Download code (System → Download code) ───────────────────────────────────
+# Owner only: the listing runs a command, and the zip is every code file.
+
+@bp.route("/api/code-download/info")
+@local_only
+def api_code_download_info():
+    """Whether a download can be built right now, asked when the pane opens,
+    so the button is switched off with the reason and a tap never saves an
+    error message under the zip's name."""
+    from ..code_download import CodeDownloadError, list_files
+    from ..git_ops import _VIBENODE_DIR
+    try:
+        files = list_files(_VIBENODE_DIR)
+    except CodeDownloadError as e:
+        return jsonify({"ok": False, "error": str(e)})
+    return jsonify({"ok": True, "files": len(files)})
+
+
+@bp.route("/api/code-download")
+@local_only
+def api_code_download():
+    """One zip of this app's code as it is on disk now (src/web/code_download.py)."""
+    import io
+    from flask import send_file
+    from ..code_download import DOWNLOAD_NAME, CodeDownloadError, build_zip
+    from ..git_ops import _VIBENODE_DIR
+    buf = io.BytesIO()
+    try:
+        build_zip(_VIBENODE_DIR, buf)
+    except CodeDownloadError as e:
+        return Response(str(e), status=503, mimetype="text/plain")
+    buf.seek(0)
+    resp = send_file(buf, mimetype="application/zip", as_attachment=True,
+                     download_name=DOWNLOAD_NAME, max_age=0)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp

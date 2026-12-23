@@ -7550,6 +7550,60 @@ paths:
               schema:
                 type: string
 
+  /api/code-download/info:
+    get:
+      tags: [Git]
+      summary: Whether a zip of this app's code can be built right now
+      operationId: codeDownloadInfo
+      description: |
+        Asked when System → Download code opens, so its button is switched
+        off with the reason before anybody taps it. Owner only (this machine
+        or the owner's devices).
+      responses:
+        "200":
+          description: The code can be listed (`ok` true, with the file count) or not (`ok` false, with `error`)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  files:
+                    type: integer
+                  error:
+                    type: string
+        "403":
+          description: Not the owner (local_only)
+
+  /api/code-download:
+    get:
+      tags: [Git]
+      summary: Download one zip of this app's code as it is on disk now
+      operationId: codeDownload
+      description: |
+        The files git would publish from this repository (tracked files plus
+        new files the ignore rules do not cover) under one top folder, built
+        at the moment of the request and never cached. Sent as an attachment
+        named `DevelopNode-code.zip`. Owner only (this machine or the owner's
+        devices).
+      responses:
+        "200":
+          description: Zip file download
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "403":
+          description: Not the owner (local_only)
+        "503":
+          description: The code files could not be listed; the body is one plain sentence
+          content:
+            text/plain:
+              schema:
+                type: string
+
   /api/project-git-status:
     get:
       tags: [Git]
@@ -8378,7 +8432,20 @@ paths:
                   type: array
                   items:
                     type: string
-                  description: Optional file paths to attach.
+                  description: >-
+                    Optional file paths to attach. Each file must show in the
+                    message box under its own name before anything is sent;
+                    otherwise the request fails and nothing is sent.
+                chat_url:
+                  type: string
+                  description: A chatgpt.com chat to continue. Empty starts a new chat.
+                done_mark:
+                  type: string
+                  description: >-
+                    Optional closing mark (6 to 64 letters, digits, hyphens or
+                    underscores) the prompt asks the reply to end with. The
+                    prompt must contain it. A reply whose last line lacks it
+                    is reported as not whole.
       responses:
         "200":
           description: ChatGPT reply
@@ -8396,7 +8463,7 @@ paths:
                     type: string
                     nullable: true
         "400":
-          description: Invalid request ('files' must be a list)
+          description: Invalid request ('files' must be a list, 'done_mark' a string)
           content:
             application/json:
               schema:
@@ -8422,6 +8489,87 @@ paths:
                     type: string
                     nullable: true
                   error:
+                    type: string
+
+  /api/chatgpt/latest:
+    post:
+      tags: [ChatGPT]
+      summary: Read the newest answer of a ChatGPT chat without sending anything
+      description: >-
+        For an answer that was written but not read (a wait that ran out, a
+        browser that closed). Nothing is typed, clicked or sent. Owner only.
+      operationId: chatgptLatest
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [chat_url]
+              properties:
+                chat_url:
+                  type: string
+                  description: The address of one chatgpt.com chat.
+                prompt:
+                  type: string
+                  description: >-
+                    Optional. The message the answer should belong to. The
+                    chat's newest message must open with it, or the answer is
+                    refused as another message's.
+                done_mark:
+                  type: string
+                  description: Optional closing mark that message asked the reply to end with.
+      responses:
+        "200":
+          description: The newest answer, whole
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  result:
+                    type: string
+                    nullable: true
+                  error:
+                    type: string
+                    nullable: true
+                  chat_url:
+                    type: string
+        "400":
+          description: Invalid request (a field of the wrong type)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  error:
+                    type: string
+        "403":
+          description: Not the owner (local_only)
+        "502":
+          description: >-
+            No whole answer (not logged in, busy, another message's answer,
+            unfinished, or missing its closing mark). What was there is under
+            'partial'.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  result:
+                    type: string
+                    nullable: true
+                  error:
+                    type: string
+                  partial:
+                    type: string
+                    nullable: true
+                  chat_url:
                     type: string
 
   /api/preview/render:

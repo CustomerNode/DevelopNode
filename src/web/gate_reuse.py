@@ -31,13 +31,13 @@ the same interpreter.  ``VIBENODE_TEST_REUSE=0`` turns both reuses off.
 from __future__ import annotations
 
 import ast
-import hashlib
 import json
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
+
+from shared import code_fingerprint
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUNS_FILE = REPO_ROOT / "data" / "test_runs.json"   # gitignored
@@ -57,8 +57,6 @@ AB_TESTS = (
 AB_SHARED = ("tests/conftest.py", "pyproject.toml")
 AREA_FORBIDDEN = ("src/web/", "src/engine/", "src/web/static/")
 
-_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
-
 
 def enabled() -> bool:
     return os.environ.get("VIBENODE_TEST_REUSE", "1") != "0"
@@ -69,52 +67,19 @@ def interpreter() -> str:
 
 
 # ── files and hashes ────────────────────────────────────────────────────────
+# The hashing itself lives in ``shared/code_fingerprint.py``: a land from a
+# private working copy binds its evidence to the same fingerprint, so the two
+# can never disagree on what "the same files" means.
+
+_hash_cache = code_fingerprint._hash_cache
+_file_hash = code_fingerprint.file_hash
+_digest = code_fingerprint.digest
+
 
 def listed_files(repo: Path = REPO_ROOT) -> list[str]:
     """Every tracked file plus every untracked file git does not ignore,
     repo-relative with forward slashes, sorted; files that exist on disk."""
-    out: set[str] = set()
-    for extra in ((), ("--others", "--exclude-standard")):
-        r = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", *extra],
-                           capture_output=True, timeout=60, creationflags=_NO_WINDOW)
-        if r.returncode != 0:
-            raise RuntimeError("git ls-files failed: " + r.stderr.decode("utf-8", "replace").strip())
-        for raw in r.stdout.split(b"\0"):
-            if raw:
-                out.add(raw.decode("utf-8", "surrogateescape"))
-    return sorted(p for p in out if (repo / p).is_file())
-
-
-_hash_cache: dict[str, tuple[tuple[int, int], str]] = {}
-
-
-def _file_hash(path: Path) -> str:
-    st = path.stat()
-    key = str(path)
-    sig = (st.st_size, st.st_mtime_ns)
-    hit = _hash_cache.get(key)
-    if hit and hit[0] == sig:
-        return hit[1]
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    digest = h.hexdigest()
-    _hash_cache[key] = (sig, digest)
-    return digest
-
-
-def _digest(repo: Path, rel_paths) -> str:
-    h = hashlib.sha256()
-    for rel in rel_paths:
-        p = repo / rel
-        if not p.is_file():
-            continue
-        h.update(rel.encode("utf-8", "surrogateescape"))
-        h.update(b"\0")
-        h.update(_file_hash(p).encode())
-        h.update(b"\n")
-    return h.hexdigest()
+    return code_fingerprint.listed_files(repo)
 
 
 def _internal_imports(path: Path, repo: Path) -> set[str]:

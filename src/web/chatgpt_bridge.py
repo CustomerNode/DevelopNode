@@ -34,12 +34,17 @@ FRAGILITY WARNING
 This automates ChatGPT's web DOM, which OpenAI changes without notice.  The CSS
 selectors are centralized in the ``SEL_*`` constants for easy updating.  On any
 failure during :func:`ask` a screenshot + HTML snapshot is written to
-``data/chatgpt-debug/`` to make re-discovering current selectors fast.
+``data/chatgpt-debug/`` to make re-discovering current selectors fast.  A
+capture holds the chat on the page, so it is kept ``_DEBUG_KEEP_DAYS`` days
+and ``_DEBUG_KEEP_FILES`` files at most, never taken of a page that may be a
+sign-in, and switched off with ``VIBENODE_CHATGPT_DEBUG=0``.
 """
 
 import logging
 import math
+import os
 import queue
+import re
 import secrets
 import threading
 import time
@@ -82,10 +87,16 @@ SEL_ASSISTANT_MSG = ('div[data-message-author-role="assistant"], '
 SEL_USER_MSG = ('div[data-message-author-role="user"], '
                 'div[data-user-message-bubble]')
 _PROMPT_HEAD_CHARS = 60         # how much of the prompt must open that message
-# Hidden <input type=file> behind the "+"/attach control and drag-drop zone.
-SEL_FILE_INPUT = 'input[type="file"]'
-# An attachment chip/thumbnail in the composer once a file is added.
-SEL_ATTACHMENT = '[data-testid$="attachment"], .group\\/attachment, div[class*="attachment"]'
+# The hidden upload fields behind the "+" control.  The page has several: a
+# camera field and photo fields that take pictures only, and one for files of
+# any kind.  They are tried in this order, so the field for any kind of file
+# is used when the page has one; the first field in the page is the camera.
+SEL_FILE_INPUTS = ('input[type="file"][multiple]:not([accept])',
+                   'input[type="file"]:not([accept])',
+                   'input[type="file"][multiple]',
+                   'input[type="file"]')
+# Where the message box shows the files added to it.
+SEL_ATTACH_AREA = '[data-composer-attachments]'
 # A Cloudflare interstitial is present if any of these match.
 SEL_CLOUDFLARE_HINTS = ["text=Verifying", "text=Just a moment", "#challenge-running"]
 
@@ -101,6 +112,9 @@ _GEN_FINISH_TIMEOUT = 240_000   # wait for generation to finish (stop btn gone)
 _UPLOAD_TIMEOUT = 180           # seconds to wait for file upload+processing
 _LOGIN_WAIT_SECONDS = 600       # max lifetime of the login window
 _LOCK_ACQUIRE_TIMEOUT = 300     # seconds ask() will wait for the profile lock
+_ATTACH_SEEN_TWICE = 2          # reads in a row that must show every file attached
+_DEBUG_KEEP_DAYS = 7            # a capture older than this is removed
+_DEBUG_KEEP_FILES = 20          # and no more than this many files are kept
 
 _LAUNCH_ARGS = [
     "--disable-blink-features=AutomationControlled",
@@ -116,6 +130,47 @@ _login_active = threading.Event()
 
 _SETTLED_SECONDS = 12           # a reply unchanged this long, no stop button: done
 _SETTLE_LIMIT_SECONDS = 180     # longest extra wait for a reply to settle
+_MARK_QUIET_SECONDS = 36        # a finished-looking reply without its mark: stop waiting
+# A closing mark the caller asked ChatGPT to end its answer with.
+_DONE_MARK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{5,63}$")
+
+
+def _has_mark(text: str, mark: str) -> bool:
+    """Whether the answer ends with the mark: it is on the last line that has
+    any text.  A mark quoted earlier in the answer does not count."""
+    lines = [ln for ln in (text or "").splitlines() if ln.strip()]
+    return bool(mark) and bool(lines) and mark in lines[-1]
+
+
+def _wait_for_mark(page, old_answer: str, mark: str) -> bool:
+    """Wait for the newest reply to end with ``mark``; True once it does.
+
+    The mark is the answer's own word that it is whole, so nothing is
+    inferred from silence: it must be on the last line, with no stop button,
+    on two reads a second apart (a line still being written moves on).  A
+    reply that has looked finished for _MARK_QUIET_SECONDS without the mark
+    is not waited on further; the caller reports it as not whole."""
+    deadline = time.monotonic() + _SETTLE_LIMIT_SECONDS
+    last, since, marked = None, time.monotonic(), None
+    while time.monotonic() < deadline:
+        try:
+            text = _newest_text(page.locator(SEL_ASSISTANT_MSG))
+            text = "" if text == old_answer else text
+            busy = page.locator(SEL_STOP_BUTTON).count() > 0
+        except Exception:
+            text, busy = last, True
+        if text and not busy and _has_mark(text, mark):
+            if marked == text:
+                return True
+            marked = text
+        else:
+            marked = None
+        if text != last or busy or not text:
+            last, since = text, time.monotonic()
+        elif time.monotonic() - since >= _MARK_QUIET_SECONDS:
+            return False
+        time.sleep(1.0)
+    return False
 
 
 def _wait_until_settled(page, old_answer: str) -> bool:
@@ -142,9 +197,14 @@ def _wait_until_settled(page, old_answer: str) -> bool:
     return False
 
 
+def _debug_dir() -> Path:
+    """Where captures are kept (``VIBENODE_CHATGPT_DEBUG_DIR`` moves it)."""
+    return Path(os.environ.get("VIBENODE_CHATGPT_DEBUG_DIR") or _DEBUG_DIR)
+
+
 def _ensure_dirs() -> None:
     _PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-    _DEBUG_DIR.mkdir(parents=True, exist_ok=True)
+    _debug_dir().mkdir(parents=True, exist_ok=True)
 
 
 def _launch_context(p, headless: bool):
@@ -555,6 +615,7 @@ def status() -> dict:
             return dict(value)
         return None
 
+    _prune_debug()      # a capture's week runs out whether or not anything is sent
     # What the browser is doing now comes before any answer kept from earlier.
     if _login_active.is_set():
         return busy("login_open")
@@ -683,40 +744,108 @@ def open_login() -> dict:
     }
 
 
-def _upload_files(page, files: list) -> None:
-    """Attach ``files`` to the composer via the hidden <input type=file>, then
-    wait until ChatGPT finishes processing them.
+# What the message box shows of the files added to it: the text and labels of
+# its attachments area (or, on a page without one, of its form), leaving out
+# what is typed in the box itself, which may name a file too.  Text pieces are
+# joined as they are, so a name the page draws in two parts still reads whole.
+_ATTACH_MARKS_JS = """([boxSel, areaSel]) => {
+  const boxes = document.querySelectorAll(boxSel);
+  const box = boxes.length ? boxes[boxes.length - 1] : null;
+  const form = box ? box.closest('form') : null;
+  const areas = (form || document).querySelectorAll(areaSel);
+  const root = areas.length ? areas[areas.length - 1] : form;
+  if (!root) return null;
+  const parts = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (!box || !box.contains(n)) parts.push(n.nodeValue);
+  }
+  for (const el of root.querySelectorAll('[aria-label], [title], [alt]')) {
+    if (box && box.contains(el)) continue;
+    for (const a of ['aria-label', 'title', 'alt']) {
+      const v = el.getAttribute(a);
+      if (v) parts.push(' ' + v + ' ');
+    }
+  }
+  return {text: parts.join(''), area: areas.length > 0};
+}"""
+# Words an attachment shows when its upload went wrong.
+_UPLOAD_TROUBLE = re.compile(r"fail|error|couldn.t|could not|unable|too large|too big|"
+                             r"unsupported|not supported|try again", re.IGNORECASE)
 
-    Uses ``set_input_files`` (more reliable than simulating drag-drop).  The
-    completion signal is the send button becoming enabled: ChatGPT keeps it
-    disabled while attachments are still processing.
+
+def _attach_marks(page) -> str | None:
+    """The text the message box shows for its attachments, lower-cased with
+    spaces squeezed, or None when the page has no place for them."""
+    try:
+        got = page.evaluate(_ATTACH_MARKS_JS, [SEL_COMPOSER, SEL_ATTACH_AREA])
+    except Exception:
+        return None
+    if not isinstance(got, dict):
+        return None
+    return _squash(str(got.get("text") or "")).lower()
+
+
+def _file_input(page):
+    """The upload field to use: the one that takes any kind of file."""
+    for sel in SEL_FILE_INPUTS:
+        loc = page.locator(sel)
+        try:
+            if loc.count():
+                return loc.last
+        except Exception:
+            continue
+    return page.locator(SEL_FILE_INPUTS[-1]).last
+
+
+def _missing_files(names: list, before: str, now: str | None) -> list:
+    """The names the message box does not show as newly attached."""
+    if now is None:
+        return list(names)
+    return [n for n in names
+            if now.count(_squash(n).lower()) <= before.count(_squash(n).lower())]
+
+
+def _upload_files(page, files: list) -> str:
+    """Attach ``files`` to the message box and wait until ChatGPT has taken
+    them.  Returns "" when every file is attached, else what is wrong; the
+    caller then sends nothing.
+
+    A file counts as attached when the message box newly shows its name, the
+    send button is enabled (ChatGPT keeps it disabled while a file is still
+    being taken in) and nothing there reports a failed upload, on
+    _ATTACH_SEEN_TWICE reads in a row.  When that cannot be seen within
+    _UPLOAD_TIMEOUT the files are reported as not attached: a message is
+    never sent on the hope that they went along.
     """
+    names = [Path(f).name for f in files]
+    before = _attach_marks(page) or ""
+    _file_input(page).set_input_files(files, timeout=30_000)
 
-    file_input = page.locator(SEL_FILE_INPUT).first
-    # The input exists in the DOM but is hidden; set_input_files works anyway.
-    file_input.set_input_files(files, timeout=30_000)
-
-    # Wait for each file to register as an attachment chip.
     deadline = time.monotonic() + _UPLOAD_TIMEOUT
-    want = len(files)
+    missing, ready, trouble, seen = list(names), False, "", 0
     while time.monotonic() < deadline:
+        now = _attach_marks(page)
+        missing = _missing_files(names, before, now)
+        rest = now or ""
+        for n in names:
+            rest = rest.replace(_squash(n).lower(), " ")
+        found = _UPLOAD_TROUBLE.search(rest)
+        trouble = found.group(0) if found else ""
         try:
-            if page.locator(SEL_ATTACHMENT).count() >= want:
-                break
+            ready = page.locator(SEL_SEND_BUTTON).first.is_enabled(timeout=1_000)
         except Exception:
-            pass
+            ready = False
+        seen = seen + 1 if (not missing and ready and not trouble) else 0
+        if seen >= _ATTACH_SEEN_TWICE:
+            return ""
         time.sleep(1.0)
-
-    # Wait for processing to finish: send button enabled means uploads are done.
-    # (We type the prompt before calling this, so empty-composer is not the
-    # reason the button would be disabled.)
-    while time.monotonic() < deadline:
-        try:
-            if page.locator(SEL_SEND_BUTTON).first.is_enabled(timeout=1_000):
-                break
-        except Exception:
-            pass
-        time.sleep(1.0)
+    if missing:
+        return ("ChatGPT's message box does not show " + ", ".join(missing) +
+                " as attached.")
+    if trouble:
+        return f"ChatGPT reports a problem with an attached file (it says \"{trouble}\")."
+    return "ChatGPT was still taking in the files when the wait ran out."
 
 
 def _is_chatgpt_url(url: str) -> bool:
@@ -734,7 +863,7 @@ def _is_chatgpt_url(url: str) -> bool:
 
 
 def ask(prompt: str, files=None, headless: bool = False,
-        chat_url: str = "") -> dict:
+        chat_url: str = "", done_mark: str = "") -> dict:
     """Send ``prompt`` (and optional ``files``) to ChatGPT and return the reply.
 
     ``chat_url`` (optional) targets a specific ChatGPT conversation or a
@@ -749,6 +878,15 @@ def ask(prompt: str, files=None, headless: bool = False,
     to the message exactly as a drag-and-drop would.  Runs HEADED (visible) —
     Cloudflare blocks headless, so ``headless`` is accepted for API
     compatibility but ignored.
+
+    ``done_mark`` (optional) is a closing mark the prompt asks ChatGPT to end
+    its answer with.  With it, an answer is whole when its last line carries
+    the mark, and one that ends without it is reported as not whole (with
+    what was there under ``partial``); nothing is inferred from the page
+    going quiet.
+
+    A file that the message box does not show as attached means nothing is
+    sent (``_upload_files``).
 
     Returns ``{"ok", "result", "error", "chat_url"}``.  ``chat_url`` is the
     conversation's canonical URL after the reply lands, which the caller can
@@ -768,6 +906,23 @@ def ask(prompt: str, files=None, headless: bool = False,
     if missing:
         return {"ok": False, "result": None, "chat_url": "",
                 "error": "File(s) not found: " + ", ".join(missing)}
+    names = [Path(f).name.lower() for f in files]
+    if len(set(names)) != len(names):
+        # A file is told to be attached by its name showing in the message
+        # box; two with one name cannot be told apart there.
+        return {"ok": False, "result": None, "chat_url": "",
+                "error": "Two of the files share a name, so it could not be told "
+                         "whether both attached. Rename one."}
+    done_mark = done_mark or ""
+    if done_mark:
+        if not isinstance(done_mark, str) or not _DONE_MARK.match(done_mark):
+            return {"ok": False, "result": None, "chat_url": "",
+                    "error": "The closing mark must be 6 to 64 letters, digits, "
+                             "hyphens or underscores."}
+        if done_mark not in prompt:
+            return {"ok": False, "result": None, "chat_url": "",
+                    "error": "The message never names its closing mark, so no "
+                             "answer could end with it."}
 
     # Validate chat_url up front so we fail cleanly before launching Chrome.
     target_url = CHATGPT_URL
@@ -790,6 +945,7 @@ def ask(prompt: str, files=None, headless: bool = False,
                 "error": "A login window is open — finish logging in first."}
     _ask_active.set()
     try:
+        _prune_debug()
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
             # Headed always: Cloudflare blocks headless regardless of channel.
@@ -833,11 +989,17 @@ def ask(prompt: str, files=None, headless: bool = False,
                 # upload-done signal) and wait for processing to complete.
                 if files:
                     try:
-                        _upload_files(page, files)
+                        not_attached = _upload_files(page, files)
                     except Exception as e:
                         _dump_debug(page, "upload-error")
+                        _clear_typed(page)
                         return {"ok": False, "result": None, "chat_url": "",
                                 "error": f"File upload failed: {e}"}
+                    if not_attached:
+                        _dump_debug(page, "upload-unconfirmed")
+                        _clear_typed(page)
+                        return {"ok": False, "result": None, "chat_url": "",
+                                "error": not_attached + " Nothing was sent."}
 
                 # Read before sending: an answer only counts as this message's
                 # if it differs from the newest answer already in the chat.
@@ -869,8 +1031,10 @@ def ask(prompt: str, files=None, headless: bool = False,
                 # name has changed before.  So the reply is also read only once
                 # it has stopped growing for _SETTLED_SECONDS: a renamed button
                 # then costs a short wait, never half an answer.
-                settled = _wait_until_settled(page, old_answer)
-                problem, text = _check_reply(page, old_answer, old_user, prompt, settled)
+                settled = (_wait_for_mark(page, old_answer, done_mark) if done_mark
+                           else _wait_until_settled(page, old_answer))
+                problem, text = _check_reply(page, old_answer, old_user, prompt, settled,
+                                             done_mark)
                 if problem:
                     _dump_debug(page, "ask-incomplete")
                     return {"ok": False, "result": None, "partial": text or None,
@@ -894,6 +1058,107 @@ def ask(prompt: str, files=None, headless: bool = False,
     except Exception as e:
         logger.exception("chatgpt ask launch failed")
         return {"ok": False, "result": None, "chat_url": "", "error": str(e)}
+    finally:
+        _ask_active.clear()
+        _PROFILE_LOCK.release()
+
+
+def _is_chat_url(url: str) -> bool:
+    """A chatgpt.com address of one conversation (``/c/<id>``, also inside a
+    project)."""
+    if not _is_chatgpt_url(url):
+        return False
+    try:
+        return "/c/" in urlsplit(url.strip()).path
+    except ValueError:
+        return False
+
+
+_LATEST_LOAD_SECONDS = 20       # how long a chat may take to show its answers
+
+
+def latest(chat_url: str, prompt: str = "", done_mark: str = "") -> dict:
+    """Read the newest answer in a chat.  Nothing is typed, clicked or sent.
+
+    For an answer that was written but not read: a wait that ran out, a
+    browser that closed.  ``prompt`` (optional) is the message the answer
+    should belong to: the newest message of the person in that chat must open
+    with it.  ``done_mark`` (optional) is the closing mark that message asked
+    for.
+
+    Returns ``{"ok", "result", "error", "chat_url"}`` as :func:`ask` does,
+    with what was there under ``partial`` when the answer is not whole.
+    """
+    def no(error, **more):
+        return {"ok": False, "result": None, "error": error,
+                "chat_url": chat_url if isinstance(chat_url, str) else "", **more}
+
+    if not _is_chat_url(chat_url):
+        return no("chat_url must be the address of one chatgpt.com chat.")
+    prompt = (prompt or "").strip()
+    done_mark = done_mark or ""
+    if done_mark and (not isinstance(done_mark, str) or not _DONE_MARK.match(done_mark)):
+        return no("The closing mark must be 6 to 64 letters, digits, hyphens or underscores.")
+    if _login_active.is_set():
+        return no("A login window is open — finish logging in first.")
+    if not _PROFILE_LOCK.acquire(timeout=_LOCK_ACQUIRE_TIMEOUT):
+        return no("ChatGPT browser is busy with another request.")
+    if _login_active.is_set():          # a sign-in window took it meanwhile
+        _PROFILE_LOCK.release()
+        return no("A login window is open — finish logging in first.")
+    _ask_active.set()
+    try:
+        _prune_debug()
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            # Headed, as every visit to the chat page is: see the module's notes.
+            ctx = _launch_context(p, False)
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            try:
+                if not _has_session_cookie(ctx):
+                    return no("Not logged in to ChatGPT. Click 'Log in to ChatGPT' first.")
+                page.goto(chat_url, timeout=_NAV_TIMEOUT, wait_until="domcontentloaded")
+                if not _wait_cloudflare_clear(page):
+                    _dump_debug(page, "cloudflare-blocked")
+                    return no("Cloudflare blocked the request. Try again, "
+                              "or re-run the login to refresh clearance.")
+                # Waited for, never touched: the box may hold the person's draft.
+                page.wait_for_selector(SEL_COMPOSER, timeout=_COMPOSER_TIMEOUT)
+                deadline = time.monotonic() + _LATEST_LOAD_SECONDS
+                while (time.monotonic() < deadline
+                       and not _newest_text(page.locator(SEL_ASSISTANT_MSG))):
+                    time.sleep(0.5)
+                if not _newest_text(page.locator(SEL_ASSISTANT_MSG)):
+                    return no("That chat shows no answer.")
+                if prompt:
+                    users = page.locator(SEL_USER_MSG)
+                    head = _squash(prompt)[:_PROMPT_HEAD_CHARS]
+                    if not users.count() or not _squash(_newest_text(users)).startswith(head):
+                        return no("The newest message in that chat is not the one given, "
+                                  "so its answer is another message's.")
+                settled = (_wait_for_mark(page, "", done_mark) if done_mark
+                           else _wait_until_settled(page, ""))
+                text = _newest_text(page.locator(SEL_ASSISTANT_MSG))
+                if done_mark and not _has_mark(text, done_mark):
+                    return no("ChatGPT's answer does not end with its closing mark, so it is "
+                              "not whole. What was there is under 'partial'.",
+                              partial=text or None)
+                if page.locator(SEL_STOP_BUTTON).count() or not settled:
+                    return no("ChatGPT's answer had not finished when the wait ran out. "
+                              "What was there is under 'partial'.", partial=text or None)
+                return {"ok": True, "result": text, "error": None,
+                        "chat_url": _url_of(page) or chat_url}
+            except Exception as e:
+                logger.warning("chatgpt read of the newest answer failed: %s", e)
+                return no(str(e))
+            finally:
+                try:
+                    ctx.close()
+                except Exception:
+                    pass
+    except Exception as e:
+        logger.exception("chatgpt read launch failed")
+        return no(str(e))
     finally:
         _ask_active.clear()
         _PROFILE_LOCK.release()
@@ -930,7 +1195,8 @@ def _newest_text(loc) -> str:
         return ""
 
 
-def _check_reply(page, old_answer: str, old_user: str, prompt: str, settled: bool):
+def _check_reply(page, old_answer: str, old_user: str, prompt: str, settled: bool,
+                 done_mark: str = ""):
     """Whether the newest answer is this message's, whole.  Returns
     ``(problem, text)``: ``problem`` is "" when it is, else what is wrong,
     with whatever text is there.
@@ -938,7 +1204,8 @@ def _check_reply(page, old_answer: str, old_user: str, prompt: str, settled: boo
     The newest answer must differ from the newest one before the send; the
     person's newest message must differ from theirs before the send and open
     with this prompt; and the answer must have finished: no stop button, and
-    settled."""
+    settled.  With a closing mark, finished means its last line carries the
+    mark."""
     text = _newest_text(page.locator(SEL_ASSISTANT_MSG))
     if not text or text == old_answer:
         return ("ChatGPT gave no new answer to this message, so nothing was "
@@ -956,6 +1223,9 @@ def _check_reply(page, old_answer: str, old_user: str, prompt: str, settled: boo
     else:
         logger.warning("chatgpt: no message marked as the person's; the answer "
                        "is tied to this send by its being new only")
+    if done_mark and not _has_mark(text, done_mark):
+        return ("ChatGPT's answer does not end with its closing mark, so it is not "
+                "whole. What was there is under 'partial'.", text)
     if page.locator(SEL_STOP_BUTTON).count() or not settled:
         return ("ChatGPT's answer had not finished when the wait ran out. "
                 "What was there is under 'partial'.", text)
@@ -964,13 +1234,90 @@ def _check_reply(page, old_answer: str, old_user: str, prompt: str, settled: boo
     return "", text
 
 
+def _clear_typed(page) -> None:
+    """Empty the message box of the message this call typed, so a send that
+    was refused leaves no draft behind.  Only ever called after the box was
+    found empty or holding this message's own leftover."""
+    try:
+        page.locator(SEL_COMPOSER).last.click()
+        page.keyboard.press("ControlOrMeta+a")
+        page.keyboard.press("Delete")
+    except Exception:
+        pass
+
+
+def _debug_on() -> bool:
+    return os.environ.get("VIBENODE_CHATGPT_DEBUG", "1") != "0"
+
+
+_SIGNIN_FIELDS = ('input[type="password"], input[name="password"], '
+                  'input[autocomplete="current-password"], input[autocomplete="one-time-code"]')
+
+
+def _maybe_signin_page(page) -> bool:
+    """Whether the page could be a sign-in: anything but a chatgpt.com page
+    outside its sign-in paths, or any page with a password or code field.
+    When it cannot be told, it could be."""
+    try:
+        parts = urlsplit(page.url or "")
+        host = (parts.hostname or "").lower()
+        if parts.scheme != "https" or host != "chatgpt.com" or parts.path.startswith("/auth"):
+            return True
+        return page.locator(_SIGNIN_FIELDS).count() > 0
+    except Exception:
+        return True
+
+
+def _prune_debug(now: float | None = None) -> None:
+    """Remove captures older than _DEBUG_KEEP_DAYS, then the oldest beyond
+    _DEBUG_KEEP_FILES.  Only capture files in the capture folder itself are
+    touched; a link is never followed."""
+    now = time.time() if now is None else now
+    kept = []
+    try:
+        entries = list(_debug_dir().iterdir())
+    except OSError:
+        return
+    for path in entries:
+        try:
+            if path.is_symlink() or not path.is_file() or path.suffix not in (".png", ".html"):
+                continue
+            age = now - path.stat().st_mtime
+        except OSError:
+            continue
+        if age > _DEBUG_KEEP_DAYS * 86400:
+            _remove(path)
+        else:
+            kept.append((age, path.name, path))
+    kept.sort()
+    for _, _, path in kept[_DEBUG_KEEP_FILES:]:
+        _remove(path)
+
+
+def _remove(path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
 def _dump_debug(page, tag: str) -> None:
-    """Save a screenshot + HTML so selectors can be re-discovered after a break."""
+    """Save a screenshot + HTML so selectors can be re-discovered after a break.
+
+    Nothing is saved while captures are switched off, or of a page that could
+    be a sign-in: a capture is a copy of everything on the page."""
+    if not _debug_on():
+        return
+    if _maybe_signin_page(page):
+        logger.info("chatgpt: no capture for %s (the page could be a sign-in)", tag)
+        return
     try:
         _ensure_dirs()
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        page.screenshot(path=str(_DEBUG_DIR / f"{tag}-{stamp}.png"), full_page=True)
-        (_DEBUG_DIR / f"{tag}-{stamp}.html").write_text(
+        folder = _debug_dir()
+        page.screenshot(path=str(folder / f"{tag}-{stamp}.png"), full_page=True)
+        (folder / f"{tag}-{stamp}.html").write_text(
             page.content(), encoding="utf-8", errors="replace")
     except Exception:
         pass
+    _prune_debug()

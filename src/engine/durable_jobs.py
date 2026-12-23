@@ -29,6 +29,25 @@ write their own log).  ``last_line`` restricts a
 pattern to the file's last non-empty line (a state file whose history may
 contain the words).
 
+**The result line.**  A job may say how it ended.  The last line of its log
+that starts with ``RESULT`` and a JSON object is read once the done test
+matches (register such a job with the done test ``^RESULT \\{``)::
+
+    RESULT {"state": "partial", "relaunch": true, "processed": 40, "remaining": 60}
+
+``state`` is ``ok`` (all of it is done), ``partial`` (it ended with work left),
+``failed`` or ``stopped`` (ended on purpose; nobody is told).  ``relaunch``
+true says repeating the command is safe: the job itself knows what may be
+done twice, the supervisor only manages the repeat.  Optional numbers:
+``requested``, ``processed`` (finished so far, counted across launches),
+``successful``, ``errors``, ``remaining``, ``changed``, ``calls``, ``tokens``,
+``cost_usd``, ``seconds``, and ``external`` (a small map of name to number
+for anything else it used).  ``needs_person`` true brings it to a person
+whatever the state; ``note`` is one short sentence for them.  A line that
+cannot be read, or holds a value of the wrong kind, is never guessed at: the
+job comes to a person (``parse_result``).  A job without the line is judged by
+its done test alone, as before.
+
 Nothing here touches session state.  The supervisor reads logs and process
 lists and only writes this registry and launches processes.
 """
@@ -58,6 +77,15 @@ VERSION = 1
 MAX_RELAUNCHES_WITHOUT_PROGRESS = 3
 # A log is read from its tail only; a marker older than this is not "the end".
 TAIL_BYTES = 256 * 1024
+# How a job may say it ended (see "The result line" above).
+RESULT_STATES = ("ok", "partial", "failed", "stopped")
+# A job relaunched because its result asked for it starts no sooner than this
+# after its last launch: one that fails at once must not spin.
+RESULT_RELAUNCH_WAIT_SECONDS = 60.0
+RESULT_NUMBERS = ("requested", "processed", "successful", "errors", "remaining",
+                  "changed", "calls", "tokens", "cost_usd", "seconds")
+RESULT_NOTE_CHARS = 300
+RESULT_EXTERNAL_MAX = 12
 
 _local = threading.local()
 
@@ -274,6 +302,18 @@ def new_record(*, name: str, command: str, cwd: str, done_test, job_id: str = ""
         # Size of the log when the last relaunch was made: "progress" means
         # the log grew past this before the job died again.
         "log_size_at_relaunch": -1,
+        # The file that size was read from.  A relaunch that writes a new log
+        # is judged by that log alone (``output_since_relaunch``).
+        "log_at_relaunch": None,
+        # Set when a job is launched again although its done test already
+        # matched (its result asked for it, or a person pressed Relaunch):
+        # the done test and the result line then count only past this byte of
+        # that same file, so the earlier run's ending is never read again.
+        "done_floor": None,
+        # The last result line acted on, and how many relaunches in a row it
+        # asked for without finishing any more records.
+        "result": None,
+        "result_tries": 0,
         "state": "running",
         "reason": "",
         "progress_value": None,
@@ -426,6 +466,7 @@ def relaunch_job(job_id: str, *, by: str = "supervisor", launch=None,
             raise JobError(f"no job {job_id!r}")
         if by == "user":
             rec["relaunches_without_progress"] = 0
+            rec["result_tries"] = 0
             rec["acknowledged"] = False
         result = apply_relaunch(rec, by=by, launch=launch)
         return dict(rec), result
@@ -436,7 +477,10 @@ def apply_relaunch(rec: dict, *, by: str, launch=None, streak: int | None = None
     record).  ``streak`` is the new count of relaunches without progress
     (the supervisor's bookkeeping); the launch marks where the log and the
     progress stood, so the next death can tell whether anything moved."""
+    was_done = is_done(rec)
     rec["log_size_at_relaunch"] = log_size(rec)
+    rec["log_at_relaunch"] = resolve_log(rec, rec.get("done_test"))
+    rec["done_floor"] = rec["log_size_at_relaunch"] if was_done else None
     p = parse_progress(rec)
     rec["progress_at_relaunch"] = p["n"] if p else None
     result = _launch_record(rec, launch)
@@ -545,15 +589,40 @@ def resolve_log(rec: dict, spec: dict | None) -> str:
     return os.path.expandvars(tmpl)
 
 
-def read_tail(path: str, limit: int = TAIL_BYTES) -> str:
+def read_tail(path: str, limit: int = TAIL_BYTES, start: int = 0) -> str:
+    """The last ``limit`` bytes of the file, and nothing before byte ``start``."""
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as fh:
-            if size > limit:
-                fh.seek(size - limit)
+            begin = max(size - limit, start, 0)
+            if begin:
+                fh.seek(begin)
             return fh.read().decode("utf-8", "replace")
     except OSError:
         return ""
+
+
+def _same_file(a: str, b: str) -> bool:
+    if not a or not b:
+        return False
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _floor(rec: dict, path: str) -> int:
+    """Where this launch's own writing starts in ``path``: 0, unless the job
+    was launched again with its done test already matched and still writes
+    the same file (``done_floor``).  A file now shorter than that mark was
+    written anew, so all of it is this launch's."""
+    floor = rec.get("done_floor")
+    if floor is None or not _same_file(path, rec.get("log_at_relaunch") or ""):
+        return 0
+    try:
+        return int(floor) if os.path.getsize(path) >= int(floor) else 0
+    except (OSError, TypeError, ValueError):
+        return 0
 
 
 # Whole-file search reads this much at a time, and keeps this much of what it
@@ -591,10 +660,11 @@ def search_whole(path: str, rx) -> bool:
         return False
 
 
-def match_pattern(rec: dict, spec: dict | None, whole: bool = False):
+def match_pattern(rec: dict, spec: dict | None, whole: bool = False, fresh: bool = False):
     """The regex match for ``spec`` in its file (tail), or None.  ``whole``
     searches the entire file instead and returns True or None; a ``last_line``
-    spec is always its last line."""
+    spec is always its last line.  ``fresh`` reads only what this launch wrote
+    (``_floor``)."""
     if not spec:
         return None
     path = resolve_log(rec, spec)
@@ -603,7 +673,8 @@ def match_pattern(rec: dict, spec: dict | None, whole: bool = False):
     if whole and not spec.get("last_line"):
         return True if search_whole(path, re.compile(spec["pattern"], re.MULTILINE)) else None
     # Windows text files end lines with CRLF; a ``$`` anchor must still match.
-    text = read_tail(path).replace("\r\n", "\n").replace("\r", "\n")
+    text = read_tail(path, start=_floor(rec, path) if fresh else 0)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     if not text:
         return None
     rx = re.compile(spec["pattern"], re.MULTILINE)
@@ -617,7 +688,130 @@ def match_pattern(rec: dict, spec: dict | None, whole: bool = False):
 
 
 def is_done(rec: dict) -> bool:
-    return match_pattern(rec, rec.get("done_test")) is not None
+    return match_pattern(rec, rec.get("done_test"), fresh=True) is not None
+
+
+# ── The result line ──────────────────────────────────────────────────────
+
+# Anything after ``RESULT {`` is taken as the result, so a line cut short is
+# found and refused, never mistaken for "no result".
+_RESULT_LINE = re.compile(r"^RESULT[ \t]+(\{.*)$", re.MULTILINE)
+
+
+def _unreadable(why: str) -> dict:
+    return {"unreadable": True, "why": why}
+
+
+def _plain_number(value) -> bool:
+    import math
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value >= 0)
+
+
+def parse_result(raw: str) -> dict:
+    """A result line's JSON as a checked dict, or ``{"unreadable": True,
+    "why": ...}``.
+
+    Only known fields are kept.  A known field holding the wrong kind of
+    value makes the whole line unreadable: dropping it could turn "12 left"
+    into "nothing left"."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return _unreadable("it is not valid JSON")
+    if not isinstance(data, dict):
+        return _unreadable("it is not a JSON object")
+    state = data.get("state")
+    if state not in RESULT_STATES:
+        return _unreadable("its state is not one of " + ", ".join(RESULT_STATES))
+    out = {"state": state, "relaunch": False}
+    for key in ("relaunch", "needs_person"):
+        if key in data:
+            if not isinstance(data[key], bool):
+                return _unreadable(f"{key} is not true or false")
+            out[key] = data[key]
+    for key in RESULT_NUMBERS:
+        if data.get(key) is not None:
+            if not _plain_number(data[key]):
+                return _unreadable(f"{key} is not a plain number")
+            out[key] = data[key]
+    if data.get("note") is not None:
+        if not isinstance(data["note"], str):
+            return _unreadable("note is not text")
+        out["note"] = " ".join(data["note"].split())[:RESULT_NOTE_CHARS]
+    if data.get("external") is not None:
+        ext = data["external"]
+        if (not isinstance(ext, dict) or len(ext) > RESULT_EXTERNAL_MAX
+                or not all(isinstance(k, str) and 0 < len(k) <= 40 and _plain_number(v)
+                           for k, v in ext.items())):
+            return _unreadable("external is not a small map of name to number")
+        out["external"] = dict(ext)
+    return out
+
+
+def read_result(rec: dict) -> dict | None:
+    """The newest result line this launch wrote to the done test's file, as
+    ``parse_result`` gives it, or None when there is none."""
+    path = resolve_log(rec, rec.get("done_test"))
+    if not path:
+        return None
+    text = read_tail(path, start=_floor(rec, path)).replace("\r\n", "\n").replace("\r", "\n")
+    last = None
+    for m in _RESULT_LINE.finditer(text):
+        last = m
+    return parse_result(last.group(1).strip()) if last else None
+
+
+def result_progressed(before: dict | None, now: dict) -> bool:
+    """Did the job finish more records between two results?  Fewer left, or
+    more finished.  The first result always counts; two results that give
+    neither number show nothing, which is not progress."""
+    if not before or before.get("unreadable"):
+        return True
+    a, b = before.get("remaining"), now.get("remaining")
+    if a is not None and b is not None and b < a:
+        return True
+    a, b = before.get("processed"), now.get("processed")
+    return a is not None and b is not None and b > a
+
+
+def _count(value) -> str:
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def describe_result(result: dict) -> str:
+    """The counts of a result in words: "40 of 100 processed, 3 errors, 60
+    remaining"."""
+    parts = []
+    if result.get("processed") is not None:
+        of = f" of {_count(result['requested'])}" if result.get("requested") is not None else ""
+        parts.append(f"{_count(result['processed'])}{of} processed")
+    elif result.get("requested") is not None:
+        parts.append(f"{_count(result['requested'])} requested")
+    if result.get("errors"):
+        parts.append(f"{_count(result['errors'])} error" + ("" if result["errors"] == 1 else "s"))
+    if result.get("remaining") is not None:
+        parts.append(f"{_count(result['remaining'])} remaining")
+    return ", ".join(parts)
+
+
+def output_since_relaunch(rec: dict) -> int:
+    """Bytes the current launch has written to the done test's file.
+
+    Each launch writes a new log by default, so the new log's size is this
+    launch's output; set against the old log's size, a job that resumed and
+    wrote less than its first run read as having written nothing.  A launch
+    that appends to the file it had before is measured past the size it
+    had then.  A record relaunched before the file was noted keeps the old
+    comparison."""
+    size = log_size(rec)
+    mark = int(rec.get("log_size_at_relaunch", -1))
+    base = rec.get("log_at_relaunch")
+    if base is None:
+        return size - mark
+    if _same_file(resolve_log(rec, rec.get("done_test")), base) and size >= max(mark, 0):
+        return size - max(mark, 0)
+    return size
 
 
 def is_past_irreversible(rec: dict) -> bool:

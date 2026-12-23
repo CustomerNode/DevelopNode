@@ -2640,6 +2640,51 @@ def locked_handover_problems(card, facts) -> list:
     return out
 
 
+def private_copy_problems(card: dict, facts: TurnFacts) -> list:
+    """A summary may not say done on evidence from the private copy only.
+
+    A session with a private working copy (``src/shared/working_copy.py``)
+    changes code there; the app and every other session run the shared
+    folder.  So Done needs three things the copy's own record shows: nothing
+    left in the copy that has not landed, at least one check that ran on the
+    integrated code (the shared folder's plus this session's) and passed, and
+    the shared folder matching what those checks ran on after the write.  A
+    session with no copy is not judged."""
+    if str(card.get("type") or "").lower() != "done":
+        return []
+    try:
+        import sys
+        from shared import working_copy
+        state = working_copy.done_state(getattr(facts, "cwd", "") or "",
+                                        getattr(facts, "session_id", "") or "")
+        if not state:
+            return []
+        tool = (f'"{sys.executable}" "{working_copy.__file__}" land --repo "{state.get("repo", "")}" '
+                '--check "<a command that proves it>"')
+    except Exception:  # noqa: BLE001 - a rule that cannot read its record says nothing
+        return []
+    pending = state.get("pending") or []
+    if pending:
+        names = ", ".join(pending[:4]) + (f" and {len(pending) - 4} more" if len(pending) > 4 else "")
+        return [f"Not in the shared folder yet: your private working copy holds {len(pending)} change(s) that "
+                f"have not landed ({names}), so the app and the other sessions do not have them and the "
+                f"summary cannot say done. Land them: {tool}. The check runs on the shared folder's code "
+                "plus yours. If the land is refused, end on a summary that says what stopped it."]
+    landed = state.get("landed") or {}
+    if not landed:
+        return []
+    checks = landed.get("checks") or []
+    if not checks or any(c.get("exit") != 0 for c in checks if isinstance(c, dict)):
+        return ["Proven in your private copy only: your changes landed with no check run on the integrated "
+                "code (the shared folder's code plus yours), so nothing shows they work beside the other "
+                f"sessions' landed work. Run the check there: {tool}. With nothing left to land it runs on "
+                "the shared folder as it stands."]
+    if not landed.get("verified"):
+        return ["The shared folder is not what your checks ran on: it was changed while your changes were "
+                f"being written, so the passing check proves a different set of files. Run it again: {tool}."]
+    return []
+
+
 def problems(card: dict, facts: Optional[TurnFacts]) -> list:
     if not isinstance(card, dict):
         return []
@@ -2656,4 +2701,5 @@ def problems(card: dict, facts: Optional[TurnFacts]) -> list:
             + (real_product_problems(card, facts) or screenshot_variants_problems(card, facts))
             + answer_after_work_problems(card, facts) + fresh_copy_problems(card, facts)
             + attempt_problems(card, facts) + refusal_problems(card, facts)
+            + private_copy_problems(card, facts)
             + ([p for _name, p in quality_findings(card, facts)] if quality_mode() == "enforce" else []))

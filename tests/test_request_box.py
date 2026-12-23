@@ -170,11 +170,12 @@ def _open(browser, tmp_path, body, width=390, sticky=False, tail="", before=""):
 def _box(page, i=0):
     return page.evaluate("""(i) => { const b = document.querySelectorAll('#live-log .lm-ya')[i];
         const shown = e => getComputedStyle(e).display !== 'none';
-        // The first row of Details: right after Summary, right before What was done.
+        // The row right above Summary: after the top block, before the Summary switch.
         const row = b.closest('.lm-asked');
         return {first: !!row && b.parentElement.classList.contains('dd') && row.querySelector('.dt').textContent === 'What you asked'
-                       && !!row.previousElementSibling && row.previousElementSibling.classList.contains('lm-answer')
-                       && !!row.nextElementSibling && row.nextElementSibling.classList.contains('lm-wdone'),
+                       && !!row.previousElementSibling && row.previousElementSibling.classList.contains('lm-head')
+                       && !!row.nextElementSibling && row.nextElementSibling.classList.contains('lm-answer')
+                       && !!row.nextElementSibling.querySelector('.lm-depth-b[data-depth="plain"]'),
                 label: b.querySelector('.lm-ya-l').textContent, short: b.querySelector('.lm-ya-s').textContent,
                 full: b.querySelector('.lm-ya-ft').textContent, fullShown: shown(b.querySelector('.lm-ya-full')),
                 arrow: shown(b.querySelector('.lm-ya-chev')), role: b.getAttribute('role'), open: b.classList.contains('open'),
@@ -182,7 +183,7 @@ def _box(page, i=0):
                 lines: Math.round(b.querySelector('.lm-ya-s').getBoundingClientRect().height / parseFloat(getComputedStyle(b.querySelector('.lm-ya-s')).lineHeight))}; }""", i)
 
 
-def test_the_request_is_the_first_row_of_details(browser, tmp_path):
+def test_the_request_sits_right_above_the_summary(browser, tmp_path):
     page, errors = _open(browser, tmp_path, _user(LONG) + _summary(CARD))
     b = _box(page)
     assert b["first"] and not b["hidden"] and b["label"] == "What you asked" and b["short"] == SHORT, b

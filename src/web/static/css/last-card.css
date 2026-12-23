@@ -1961,3 +1961,9 @@ html[data-finish="hairline"] body #live-log .lm.lm-answered > .hl-edge .hl-do.hl
 .lm .lm-sodots i:nth-child(3) { animation-delay: .36s; }
 @keyframes lm-sodot { 0%, 80%, 100% { opacity: .25; transform: none; } 40% { opacity: 1; transform: translateY(-2px); } }
 @media (prefers-reduced-motion: reduce) { .lm .lm-sodots i { animation: none; opacity: .6; } }
+
+/* What you asked sits right above the Summary switch: the rule that opens the
+   Summary group goes above it, and Summary follows with no rule between. */
+.lm.skim > .lm-asked:has(+ .lm-answer) { border-top-color: rgba(var(--bt), .07) !important; padding-top: 20px !important; padding-bottom: 6px !important; }
+.lm.skim > .lm-asked + .lm-answer { border-top-color: transparent !important; padding-top: 12px !important; }
+.lm.skim > .lm-asked + .lm-answer::after { display: none !important; }

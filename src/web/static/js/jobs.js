@@ -244,6 +244,32 @@
     return Math.round(s / 86400) + ' d ago';
   }
 
+  function _num(n) {
+    return (typeof n === 'number' && isFinite(n)) ? n.toLocaleString('en-US') : '';
+  }
+
+  function _ran(s) {
+    if (s < 90) return Math.round(s) + ' s';
+    if (s < 5400) return Math.round(s / 60) + ' min';
+    return (Math.round(s / 360) / 10) + ' h';
+  }
+
+  // What a job's own result line reported, and how long it ran: plain text
+  // for the row's small line.  A job without a result line adds only the time.
+  function _measures(j) {
+    var r = j.result || {}, out = [];
+    if (typeof r.processed === 'number') {
+      out.push(_num(r.processed) + (typeof r.requested === 'number' ? ' of ' + _num(r.requested) : '') + ' processed');
+    }
+    if (r.errors) out.push(_num(r.errors) + (r.errors === 1 ? ' error' : ' errors'));
+    if (typeof r.remaining === 'number') out.push(_num(r.remaining) + ' remaining');
+    if (typeof r.cost_usd === 'number') out.push('$' + r.cost_usd.toFixed(2));
+    if (typeof r.calls === 'number') out.push(_num(r.calls) + (r.calls === 1 ? ' call' : ' calls'));
+    if (typeof r.tokens === 'number') out.push(_num(r.tokens) + ' tokens');
+    if (typeof j.run_seconds === 'number' && j.run_seconds > 0) out.push('ran ' + _ran(j.run_seconds));
+    return out.join(' \u00b7 ');
+  }
+
   function jobRowHtml(j) {
     var p = j.progress_value || {};
     var pct = _pct(p);
@@ -252,6 +278,8 @@
     if (pct) meta.push('<span class="vn-job-pct">' + pct + '</span>' + (p.text ? ' <span class="vn-job-ptext">' + _esc(p.text) + '</span>' : ''));
     if (j.last_seen_alive) meta.push('seen ' + _ago(j.last_seen_alive));
     if (j.relaunch_count) meta.push('relaunched ' + j.relaunch_count + '×');
+    var measures = _measures(j);
+    if (measures) meta.push(_esc(measures));
     if (j.project) meta.push(_esc(j.project));
     return '<div class="vn-job-row" data-job-id="' + _esc(j.id) + '">' +
       '<div class="vn-job-row-head"><span class="vn-job-state vn-job-state-' + _esc(j.state) + '">' + _esc(j.state.replace('_', ' ')) + '</span>' +

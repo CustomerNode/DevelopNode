@@ -106,7 +106,7 @@ def _sections(h):
 
 # The request section's label, kept apart from the rest of the list.
 REQUEST_LABEL = "What you asked"
-SIX = ["Summary", REQUEST_LABEL, "What was done", "Checked", "History", "Review &amp; respond"]
+SIX = [REQUEST_LABEL, "Summary", "What was done", "Checked", "History", "Review &amp; respond"]
 
 
 def test_the_same_question_draws_the_same_sections(out):

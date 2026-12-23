@@ -11,20 +11,55 @@ only when every file applies cleanly.
 The landing rule matches Update's (``do_git_sync``): on a clash nothing is
 written and the clashing files are reported.  A side is never picked.
 
+A land stays an applied change: it writes files in the shared working tree,
+never its index or a commit.  The shared tree holds work that is not
+committed yet (other sessions' landed work, a person's own edits) and Publish
+is the one step that commits, scans and pushes; a land that committed would
+have to commit that work too, or set it aside.  What makes an applied change
+safe is that it is one exact set of files, so the shared tree can be compared
+with it before and after the write.  The comparison is on the files as git
+reads them (a tree id), not on raw bytes: a checkout made on another system
+can hold the same code with other line endings, which git does not count as
+a change, and a byte comparison against a freshly built folder would then
+never match.
+
+Three guarantees.
+
+1. One writer at a time.  Every write to the shared tree goes through
+   ``writer_lock``: lands here, and Update.
+2. What was tested is what lands.  A land with checks first builds the
+   INTEGRATED RESULT in a folder of its own: the shared tree as it stands,
+   other sessions' landed work included, plus this copy's changes.  The
+   checks run there.  Under the lock the shared tree is compared with what
+   the integrated result was built from; if it moved, the result is built
+   and checked again.  The files written are the integrated result's own.
+   After the write the shared tree is compared with the integrated result
+   the checks ran on; a mismatch is recorded as not verified.
+3. An interrupted land is never left half done.  A land writes its intent
+   (``landing.json``) before it touches a file.  Whoever takes the lock next
+   finds it and puts back every file the land had written.
+
+A folder a person can edit by hand cannot be made atomic; the comparison
+after the write is what makes such an edit visible.
+
 Bookkeeping.  Each copy has a record in ``<home>/copies.json``:
 
 * ``base``: the shared commit the copy is built on (``behind`` counts from it).
 * ``base_tree``: the tree everything the copy changed is measured from.  It
-  starts as ``base``'s tree; after a land it becomes the copy's tree at that
-  moment, so a second land of the same state does nothing and the next land
-  carries only the new part.  Nothing in the copy's files, index or branch is
-  changed by a land.
+  starts as the shared tree as it stood when the copy was made (its
+  uncommitted work included, so a new copy sees what has landed); after a
+  land it becomes the copy's tree at that moment, so a second land of the
+  same state does nothing and the next land carries only the new part.
+  Nothing in the copy's files, index or branch is changed by a land.
 * ``links``: the private folders and files linked in (git ignores them, so a
   fresh worktree lacks them).  They are never part of a patch.
+* ``landed``: the last land's evidence: the files, each check with its exit
+  code, the integrated result the checks ran on (``integrated``, a tree id),
+  whether the shared tree matched it afterwards (``verified``), and the
+  shared tree's fingerprint after the write, which is the one Publish
+  computes (``shared/code_fingerprint.py``).
 
-Landing writes files in the shared working tree only, never its index or a
-commit: the shared tree holds other sessions' uncommitted work and Publish
-commits later.  A file the shared tree also changed is merged three ways with
+A file the shared tree also changed is merged three ways with
 ``git merge-file``; overlapping changes, binary files changed on both sides,
 symlinks or submodules changed on both sides, a new file that already exists
 with other content, and a deletion of a file the shared tree changed are all
@@ -49,7 +84,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
+
+if __package__ in (None, ""):      # run by its path: make ``shared`` importable
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from shared import code_fingerprint  # noqa: E402
 
 KNOBS = [
     ("VIBENODE_COPIES_DIR", "Working copies", "~/.vibenode-copies",
@@ -60,10 +101,20 @@ KNOBS = [
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}\Z")
 RECORD = "copies.json"
 BRANCH_PREFIX = "copy/"
+INTEGRATED = ".integrated"     # <home>/.integrated/<name>: one copy's integrated result
+JOURNAL = "landing.json"       # a land's intent, written before it touches a file
+LOCK_INFO = ".lock.json"       # who holds the writer lock, for whoever waits on it
+PROJECTS_PREF = "working_copy_projects"   # the preference: project folders with copies on
+SESSION_ENV = "CLAUDE_CODE_SESSION_ID"   # a session's copy is named after its own id
+LOCK_WAIT_S = 600              # how long Update waits for a land before it says so
+CHECK_TIMEOUT = 1800           # one check on the integrated result
+MAX_ATTEMPTS = 3               # builds of the integrated result before a land gives up
+OUTPUT_KEPT = 1500             # characters of a check's output kept in the record
+SWEEP_DAYS = 7                 # a copy with nothing unlanded is removed after this long
 
 # Linked into a copy when present in the repository and absent in the copy.
 # Git ignores them, so a fresh worktree would not have them.
-LINKS = ("docs/plans", "kanban_config.json")
+LINKS = ("docs/plans", "kanban_config.json", "src/web/static/scratch")
 # Never linked: runtime state and interpreters stay per checkout or shared by
 # their own path, and a link would let a copy's tests write the real data.
 NEVER_LINK = ("data", "logs", ".venv", "venv")
@@ -205,34 +256,124 @@ _thread_locks: dict = {}
 _thread_locks_guard = threading.Lock()
 
 
+class Busy(Exception):
+    """The writer lock was not free within the time allowed."""
+
+
+def _try_file_lock(f) -> bool:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _file_unlock(f) -> None:
+    if os.name == "nt":
+        import msvcrt
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def holder(h: Path) -> dict:
+    """Who last took the writer lock: ``{pid, what, since}``, or nothing known."""
+    try:
+        data = json.loads((h / LOCK_INFO).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 @contextlib.contextmanager
-def _locked(h: Path):
-    """One operation per repository at a time, across threads and processes."""
+def _locked(h: Path, what: str = "", wait=None, on_wait=None):
+    """One operation per repository at a time, across threads and processes.
+    ``wait``: seconds before ``Busy`` is raised (None waits for as long as it
+    takes).  ``on_wait`` is called once, with the holder, if it has to wait."""
     h.mkdir(parents=True, exist_ok=True)
     with _thread_locks_guard:
         tl = _thread_locks.setdefault(str(h), threading.Lock())
-    with tl:
+    deadline = None if wait is None else time.monotonic() + wait
+    told = []
+
+    def waiting():
+        if not told:
+            told.append(True)
+            if on_wait:
+                with contextlib.suppress(Exception):
+                    on_wait(holder(h))
+
+    def left():
+        return -1 if deadline is None else max(0.0, deadline - time.monotonic())
+
+    if not tl.acquire(blocking=False):
+        waiting()
+        if not tl.acquire(timeout=left()):
+            raise Busy(f"another write to the shared folder is still running ({holder(h).get('what') or 'unnamed'})")
+    try:
         f = open(h / ".lock", "a+b")
         try:
-            if os.name == "nt":
-                import msvcrt
-                f.seek(0)
-                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-            yield
-        finally:
+            while not _try_file_lock(f):
+                waiting()
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise Busy("another write to the shared folder is still running "
+                               f"({holder(h).get('what') or 'unnamed'})")
+                time.sleep(0.05)
             try:
-                if os.name == "nt":
-                    import msvcrt
-                    f.seek(0)
-                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                with contextlib.suppress(OSError):
+                    (h / LOCK_INFO).write_text(json.dumps(
+                        {"pid": os.getpid(), "what": what, "since": _now()}), encoding="utf-8")
+                yield
             finally:
-                f.close()
+                _file_unlock(f)
+        finally:
+            f.close()
+    finally:
+        tl.release()
+
+
+def in_use(repo) -> bool:
+    """Has this repository ever had a working copy, or are copies switched on
+    for it?  Only then is there a lock for Update to take."""
+    repo = Path(repo).resolve()
+    return home(repo).is_dir() or on_for(repo) is not None
+
+
+@contextlib.contextmanager
+def writer_lock(repo, what: str = "", wait=LOCK_WAIT_S, on_wait=None):
+    """The ONE lock every write to the shared folder goes through: a land
+    takes it, and so does Update.  Raises ``Busy`` when it is not free within
+    ``wait`` seconds.  A land a crash left half done is put back first."""
+    repo = Path(repo).resolve()
+    h = home(repo)
+    with _locked(h, what=what, wait=wait, on_wait=on_wait):
+        with contextlib.suppress(Exception):
+            _recover(repo, h)
+        yield
+
+
+def on_for(folder):
+    """The project folder private copies are switched on for that holds
+    ``folder`` (the preference lists project folders), or None."""
+    try:
+        from shared.config import get_kanban_config
+        listed = get_kanban_config().get(PROJECTS_PREF) or []
+        p = Path(folder).resolve()
+        for item in listed:
+            root = Path(str(item)).expanduser().resolve()
+            if p == root or _inside(p, root):
+                return root
+    except Exception:  # noqa: BLE001 - no preference to read means off
+        return None
+    return None
 
 
 def _load(h: Path, repo: Path) -> dict:
@@ -294,6 +435,8 @@ def _safe(fn):
             return fn(*a, **kw)
         except _GitError as e:
             return {"ok": False, "error": str(e)}
+        except Busy as e:
+            return {"ok": False, "busy": True, "error": str(e)}
         except Exception as e:  # noqa: BLE001 - the contract is "never raises"
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
     wrapper.__name__ = fn.__name__
@@ -321,10 +464,25 @@ def _link_private(repo: Path, dest: Path):
     return linked, skipped
 
 
+def _carry(path: Path, have: str, want: str) -> None:
+    """Move the files of the worktree ``path`` from tree ``have`` (what they
+    are now) to tree ``want``, through an index of its own so the real index
+    and whatever is staged there stay as they are."""
+    if have == want:
+        return
+    with tempfile.TemporaryDirectory(prefix="vn-wc-") as td:
+        env = {"GIT_INDEX_FILE": str(Path(td) / "index")}
+        _ok(path, "read-tree", have, env=env)
+        _git(path, "update-index", "-q", "--refresh", env=env)
+        _ok(path, "read-tree", "-m", "-u", have, want, env=env)
+
+
 @_safe
 def create(repo, name) -> dict:
     """Make (or return) the copy ``name``: a linked worktree on branch
-    ``copy/<name>`` started from the shared HEAD."""
+    ``copy/<name>`` started from the shared HEAD, with its files brought to
+    the shared tree as it stands, so work that has landed and is not yet
+    committed is there too."""
     _check_name(name)
     repo = Path(repo).resolve()
     top = _line(repo, "rev-parse", "--show-toplevel")
@@ -335,7 +493,8 @@ def create(repo, name) -> dict:
         raise _GitError(f"{h} is inside the repository; copies must live outside it")
     dest = h / name
     branch = BRANCH_PREFIX + name
-    with _locked(h):
+    with _locked(h, what=f"making copy {name}"):
+        _recover(repo, h)
         data = _load(h, repo)
         rec = data["copies"].get(name)
         if rec:
@@ -351,11 +510,19 @@ def create(repo, name) -> dict:
         if rc == 0:
             raise _GitError(f"branch {branch} already exists; it was left alone")
         head = _line(repo, "rev-parse", "--verify", "HEAD^{commit}")
+        head_tree = _line(repo, "rev-parse", f"{head}^{{tree}}")
+        seed = _worktree_tree(repo, [])
         _ok(repo, "worktree", "add", "-q", "-b", branch, str(dest), head,
             timeout=SLOW_GIT_TIMEOUT)
+        try:
+            _carry(dest, head_tree, seed)
+        except _GitError:
+            _git(repo, "worktree", "remove", "--force", str(dest), timeout=SLOW_GIT_TIMEOUT)
+            _git(repo, "branch", "-D", "-q", branch)
+            raise
         linked, skipped = _link_private(repo, dest)
         rec = {"name": name, "path": str(dest), "branch": branch, "base": head,
-               "base_tree": _line(repo, "rev-parse", f"{head}^{{tree}}"),
+               "base_tree": seed,
                "created": _now(), "links": linked, "skipped": skipped}
         data["repo"] = str(repo)
         data["copies"][name] = rec
@@ -565,80 +732,353 @@ def _prune_dirs(p: Path, repo: Path) -> None:
         d = d.parent
 
 
+def _kind(mode) -> str:
+    return "link" if mode == SYMLINK_MODE else "file"
+
+
+def _tree_with(repo: Path, tree: str, plan) -> str:
+    """``tree`` with a land's plan applied to it: the integrated result as a
+    tree, built in an index of its own."""
+    if not plan:
+        return tree
+    with tempfile.TemporaryDirectory(prefix="vn-wc-") as td:
+        env = {"GIT_INDEX_FILE": str(Path(td) / "index")}
+        _ok(repo, "read-tree", tree, env=env)
+        for action, rel, payload in plan:
+            if action == "delete":
+                _ok(repo, "update-index", "--force-remove", "--", rel, env=env)
+                continue
+            if action == "chmod":
+                mode = payload
+                sha = _shared_state(repo, rel)[1]
+            else:
+                data, mode = payload
+                how = ("--no-filters",) if mode == SYMLINK_MODE else (f"--path={rel}",)
+                sha = _line(repo, "hash-object", "-w", "--stdin", *how, data=data)
+            _ok(repo, "update-index", "--add", "--cacheinfo", f"{mode},{sha},{rel}", env=env)
+        return _line(repo, "write-tree", env=env)
+
+
+def _integrated(repo: Path, path: Path, rec: dict) -> dict:
+    """The integrated result of one copy, as trees: the shared tree as it
+    stands plus what the copy changed.  The caller holds the lock."""
+    shared = _worktree_tree(repo, [])
+    copy, changes = _pending(path, rec)
+    repo_real = repo.resolve()
+    plan, clashes, reasons, already = [], [], {}, []
+    for ch in changes:
+        rel = ch[5]
+        dest = repo / rel
+        if not _inside(dest.parent.resolve() / dest.name, repo_real) or \
+                rel.split("/", 1)[0] == ".git":
+            action, payload, why = "clash", None, "outside the shared tree"
+        else:
+            action, payload, why = _plan_one(repo, ch)
+        if action == "clash":
+            clashes.append(rel)
+            reasons[rel] = why
+        elif action == "skip":
+            already.append(rel)
+        else:
+            plan.append((action, rel, payload))
+    return {"shared": shared, "copy": copy, "base_tree": rec["base_tree"],
+            "changes": len(changes), "clashes": clashes, "reasons": reasons,
+            "already": already,
+            "integrated": shared if clashes else _tree_with(repo, shared, plan)}
+
+
+def _drop_integration(repo: Path, h: Path, name: str) -> None:
+    """Remove one copy's integrated-result folder.  If git cannot remove it,
+    it is left where it is and the next build reports that."""
+    dest = h / INTEGRATED / name
+    if not _inside(dest, h):
+        return
+    for rel in LINKS:
+        link = dest / rel
+        if link.is_symlink():
+            os.unlink(link)
+    if dest.is_dir():
+        _git(repo, "worktree", "remove", "--force", str(dest), timeout=SLOW_GIT_TIMEOUT)
+    if not dest.is_dir():
+        _drop_admin(repo, dest)
+
+
+def _integration_folder(repo: Path, h: Path, name: str, tree: str) -> Path:
+    """A folder holding exactly the integrated result, for the checks to run
+    in: a detached worktree of a commit that wraps the tree."""
+    dest = h / INTEGRATED / name
+    _drop_integration(repo, h, name)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _ok(repo, "worktree", "add", "-q", "--detach", str(dest), _commit_of_tree(repo, tree),
+        timeout=SLOW_GIT_TIMEOUT)
+    _link_private(repo, dest)
+    return dest
+
+
+def _run_checks(folder: Path, checks, timeout) -> list:
+    """Run each check in ``folder``, stopping at the first that fails."""
+    env = {k: v for k, v in os.environ.items() if k not in _ENV_DROP}
+    results = []
+    for command in checks:
+        began = time.monotonic()
+        kw = {"start_new_session": True} if os.name != "nt" else {}
+        try:
+            proc = subprocess.Popen(command, shell=True, cwd=str(folder), env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+        except OSError as e:
+            results.append({"command": command, "exit": -1, "seconds": 0.0, "output": str(e)})
+            break
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+            code = proc.returncode
+        except subprocess.TimeoutExpired:
+            if os.name != "nt" and proc.pid > 1:
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, 9)
+            else:
+                proc.kill()
+            out, _ = proc.communicate()
+            code, out = -1, (out or b"") + f"\n[stopped after {timeout}s]".encode()
+        results.append({"command": command, "exit": code,
+                        "seconds": round(time.monotonic() - began, 1),
+                        "output": (out or b"").decode("utf-8", "replace")[-OUTPUT_KEPT:]})
+        if code != 0:
+            break
+    return results
+
+
+# The journal: a land's intent, on disk before the first file is touched.
+
+def _journal_write(h: Path, entry: dict) -> None:
+    tmp = h / f".{JOURNAL}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(entry, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, h / JOURNAL)
+
+
+def _journal_clear(h: Path) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(h / JOURNAL)
+
+
+def _recover(repo: Path, h: Path):
+    """Put back what a land that never finished had written.  The caller holds
+    the lock, so a journal still on disk belongs to a land that stopped
+    partway.  A file is put back only when it is exactly what that land
+    wrote; a file somebody changed since is left alone and named."""
+    try:
+        entry = json.loads((h / JOURNAL).read_text(encoding="utf-8"))
+        changes = _changes(repo, entry["shared"], entry["integrated"])
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, _GitError):
+        # A journal that cannot be read names nothing to put back.  It is set
+        # aside, not deleted, and the shared folder is left as it is.
+        with contextlib.suppress(OSError):
+            os.replace(h / JOURNAL, h / (JOURNAL + ".unreadable"))
+        return {"unreadable": True, "undone": [], "left": []}
+    undone, left = [], []
+    for om, nm, osha, nsha, st, rel in changes:
+        p = repo / rel
+        cur = _shared_state(repo, rel)
+        before = None if st == "A" else (om, osha)
+        after = None if st == "D" else (nm, nsha)
+        if cur == after and cur != before:
+            if before is None:
+                os.unlink(p)
+                _prune_dirs(p, repo)
+            elif osha == nsha:
+                _chmod(p, om)
+            else:
+                _write(p, _blob_for_tree(repo, rel, osha, om), om)
+            undone.append(rel)
+        elif cur is None and before is None:
+            continue
+        elif cur is not None and before is not None and cur[1] == osha and _kind(cur[0]) == _kind(om):
+            continue
+        else:
+            left.append(rel)
+    report = {"name": entry.get("name", ""), "started": entry.get("at", ""),
+              "recovered": _now(), "undone": undone, "left": left}
+    with contextlib.suppress(Exception):
+        data = _load(h, repo)
+        data["interrupted"] = report
+        _save(h, data)
+    _journal_clear(h)
+    return report
+
+
 @_safe
-def land(repo, name) -> dict:
-    """Apply everything the copy changed to the SHARED working tree, all files
-    or none.  Not a commit, and the shared index is not touched."""
+def recover(repo) -> dict:
+    """Put back every file a land that a crash stopped partway had written."""
     repo = Path(repo).resolve()
     h = home(repo)
-    with _locked(h):
-        h, data, rec, path = _record(repo, name)
-        if not path.is_dir():
-            raise _GitError(f"the folder of copy {name!r} is gone")
-        tree, changes = _pending(path, rec)
-        if not changes:
-            return {"ok": True, "files": [], "clashes": [], "reasons": {},
-                    "already": [], "applied": False}
-        repo_real = repo.resolve()
-        plan, clashes, reasons, already = [], [], {}, []
-        for ch in changes:
-            rel = ch[5]
-            dest = repo / rel
-            if not _inside(dest.parent.resolve() / dest.name, repo_real) or \
-                    rel.split("/", 1)[0] == ".git":
-                action, payload, why = "clash", None, "outside the shared tree"
+    if not h.is_dir():
+        return {"ok": True, "undone": [], "left": []}
+    with _locked(h, what="recovering an interrupted land"):
+        report = _recover(repo, h) or {}
+    return {"ok": True, "undone": report.get("undone", []), "left": report.get("left", []),
+            "name": report.get("name", "")}
+
+
+class _Moved(Exception):
+    """The shared folder is no longer what the integrated result was built from."""
+
+
+def _apply(repo: Path, h: Path, name: str, att: dict) -> list:
+    """Write the integrated result's files into the shared tree, all or none.
+    The caller holds the lock."""
+    changes = _changes(repo, att["shared"], att["integrated"])
+    for om, nm, osha, nsha, st, rel in changes:
+        cur = _shared_state(repo, rel)
+        if st == "A":
+            moved = cur is not None
+        else:
+            moved = cur is None or cur[0] == "dir" or cur[1] != osha or _kind(cur[0]) != _kind(om)
+        if moved:
+            raise _Moved(rel)
+    if not changes:
+        return []
+    _journal_write(h, {"name": name, "at": _now(), "pid": os.getpid(),
+                       "shared": att["shared"], "integrated": att["integrated"]})
+    snaps, done, rel = {}, [], ""
+    try:
+        for om, nm, osha, nsha, st, rel in changes:
+            p = repo / rel
+            snaps[rel] = _snapshot(p)
+            if st == "D":
+                os.unlink(p)
+                _prune_dirs(p, repo)
+            elif osha == nsha:
+                _chmod(p, nm)
             else:
-                action, payload, why = _plan_one(repo, ch)
-            if action == "clash":
-                clashes.append(rel)
-                reasons[rel] = why
-            elif action == "skip":
-                already.append(rel)
-            else:
-                plan.append((action, rel, payload))
-        if clashes:
-            return {"ok": False, "files": [], "clashes": clashes, "reasons": reasons,
-                    "already": already, "applied": False,
-                    "error": f"{len(clashes)} file(s) clash; nothing was applied"}
-        patch_sha = hashlib.sha256(
-            _patch_text(path, rec["base_tree"], tree).encode("utf-8", "surrogateescape")
-        ).hexdigest()
-        snaps, done = {}, []
-        try:
-            for action, rel, payload in plan:
-                p = repo / rel
-                snaps[rel] = _snapshot(p)
-                if action == "write":
-                    _write(p, *payload)
-                elif action == "chmod":
-                    _chmod(p, payload)
-                elif action == "delete":
-                    os.unlink(p)
-                    _prune_dirs(p, repo)
-                done.append(rel)
-        except Exception as e:
-            for rel in reversed(done + ([rel] if rel not in done else [])):
+                _write(p, _blob_for_tree(repo, rel, nsha, nm), nm)
+            done.append(rel)
+    except Exception as e:
+        for back in reversed(done + ([rel] if rel not in done else [])):
+            with contextlib.suppress(Exception):
+                _restore(repo / back, snaps.get(back))
+        _journal_clear(h)
+        raise _GitError(f"writing {rel} failed ({e}); every file was put back")
+    return done
+
+
+@_safe
+def land(repo, name, checks=None, check_timeout=CHECK_TIMEOUT) -> dict:
+    """Apply everything the copy changed to the SHARED working tree, all files
+    or none.  Not a commit, and the shared index is not touched.
+
+    With ``checks`` (shell commands), each is run on the integrated result
+    first, in a folder of its own, and nothing lands unless all pass.  The
+    result then carries ``verified`` (after the write the shared tree is the
+    integrated result the checks ran on, as git reads the files) and
+    ``fingerprint`` (the shared tree's, as Publish computes it).  Checks given
+    with nothing left to land are run on the shared tree as it stands."""
+    repo = Path(repo).resolve()
+    h = home(repo)
+    checks = [str(c) for c in (checks or []) if str(c).strip()]
+    attempts = 0
+    while True:
+        attempts += 1
+        with _locked(h, what=f"land of {name}: building the integrated result"):
+            _recover(repo, h)
+            h, data, rec, path = _record(repo, name)
+            if not path.is_dir():
+                raise _GitError(f"the folder of copy {name!r} is gone")
+            att = _integrated(repo, path, rec)
+            if att["clashes"]:
+                return {"ok": False, "files": [], "clashes": att["clashes"],
+                        "reasons": att["reasons"], "already": att["already"], "applied": False,
+                        "error": f"{len(att['clashes'])} file(s) clash; nothing was applied"}
+            if not att["changes"] and not checks:
+                return {"ok": True, "files": [], "clashes": [], "reasons": {},
+                        "already": [], "applied": False}
+            folder = None
+            if checks:
+                folder = _integration_folder(repo, h, name, att["integrated"])
+            patch_sha = hashlib.sha256(
+                _patch_text(path, rec["base_tree"], att["copy"]).encode("utf-8", "surrogateescape")
+            ).hexdigest()
+        # The checks run with the lock free: they can take minutes, and the
+        # comparison below is what notices a write that happened meanwhile.
+        results = _run_checks(folder, checks, check_timeout) if checks else []
+        if any(r["exit"] != 0 for r in results):
+            return {"ok": False, "files": [], "clashes": [], "reasons": {}, "already": att["already"],
+                    "applied": False, "checks": results,
+                    "integrated": str(folder), "attempts": attempts,
+                    "error": "a check failed on the integrated code; nothing was landed"}
+        with _locked(h, what=f"land of {name}: writing"):
+            _recover(repo, h)
+            h, data, rec, path = _record(repo, name)
+            try:
+                if _worktree_tree(repo, []) != att["shared"] or rec["base_tree"] != att["base_tree"]:
+                    raise _Moved("")
+                done = _apply(repo, h, name, att)
+            except _Moved:
+                if attempts < MAX_ATTEMPTS:
+                    continue          # the shared folder moved: build and check again
+                return {"ok": False, "files": [], "clashes": [], "reasons": {},
+                        "already": att["already"], "applied": False, "rerun": True,
+                        "checks": results, "attempts": attempts,
+                        "error": "the shared folder kept changing while the checks ran; "
+                                 "nothing was landed. Land again."}
+            # As git reads the files, not byte for byte: see the module's note
+            # on line endings.
+            verified = bool(checks) and _worktree_tree(repo, []) == att["integrated"]
+            fingerprint = code_fingerprint.digest_of(repo) if checks else ""
+            rec["base_tree"] = att["copy"]
+            rec["landed"] = {"patch_sha256": patch_sha, "tree": att["copy"], "at": _now(),
+                             "files": done, "integrated": att["integrated"] if checks else "",
+                             "fingerprint": fingerprint,
+                             "verified": verified, "attempts": attempts,
+                             "checks": [{k: r[k] for k in ("command", "exit", "seconds")}
+                                        for r in results]}
+            data["copies"][name] = rec
+            _save(h, data)
+            _journal_clear(h)
+            if folder is not None:
                 with contextlib.suppress(Exception):
-                    _restore(repo / rel, snaps.get(rel))
-            raise _GitError(f"writing {rel} failed ({e}); every file was put back")
-        rec["base_tree"] = tree
-        rec["landed"] = {"patch_sha256": patch_sha, "tree": tree, "at": _now(),
-                         "files": done}
-        data["copies"][name] = rec
-        _save(h, data)
-    return {"ok": True, "files": done, "clashes": [], "reasons": {},
-            "already": already, "applied": True}
+                    _drop_integration(repo, h, name)
+        out = {"ok": True, "files": done, "clashes": [], "reasons": {},
+               "already": att["already"], "applied": bool(att["changes"]), "attempts": attempts}
+        if checks:
+            out.update(checks=results, fingerprint=fingerprint, verified=verified)
+            if not verified:
+                out["error"] = ("the shared folder is not what the checks ran on "
+                                "(it was changed during the land); land again so the "
+                                "checks run on what is there")
+        return out
 
 
 # ── refresh ────────────────────────────────────────────────────────────────
 
+def _take_uncommitted(repo: Path, path: Path, rec: dict):
+    """Bring what the shared tree holds beyond its commits (work that landed
+    and is not committed yet) into the copy.  ``(moved, clashes)``; on a clash
+    nothing in the copy changes."""
+    target = _worktree_tree(repo, [])
+    if target == rec["base_tree"]:
+        return False, []
+    work = _worktree_tree(path, rec.get("links", []))
+    work2, clash = _merge_trees(repo, rec["base_tree"], work, target)
+    if clash:
+        return False, clash
+    _carry(path, work, work2)
+    rec["base_tree"] = target
+    return True, []
+
+
 @_safe
 def refresh(repo, name) -> dict:
-    """Bring the shared tree's newer commits into the copy, keeping the copy's
-    uncommitted work on top.  On a clash nothing in the copy changes."""
+    """Bring the shared tree as it stands into the copy: its newer commits,
+    then the work that has landed there and is not committed yet.  The copy's
+    own work stays on top.  On a clash nothing in the copy changes."""
     repo = Path(repo).resolve()
     h = home(repo)
-    with _locked(h):
+    with _locked(h, what=f"refreshing copy {name}"):
+        _recover(repo, h)
         h, data, rec, path = _record(repo, name)
         if not path.is_dir():
             raise _GitError(f"the folder of copy {name!r} is gone")
@@ -647,7 +1087,16 @@ def refresh(repo, name) -> dict:
         own = _line(path, "rev-parse", "--verify", "HEAD^{commit}")
         rc, _, _ = _git(repo, "merge-base", "--is-ancestor", shared, own)
         if rc == 0:
-            return {"ok": True, "clashes": [], "moved": False}
+            moved, clash = _take_uncommitted(repo, path, rec)
+            if clash:
+                return {"ok": False, "clashes": clash, "moved": False,
+                        "error": "the copy's changes clash with work that landed in the "
+                                 "shared folder; the copy was left exactly as it was"}
+            if moved:
+                rec["refreshed"] = _now()
+                data["copies"][name] = rec
+                _save(h, data)
+            return {"ok": True, "clashes": [], "moved": moved}
         tree_of = lambda c: _line(repo, "rev-parse", f"{c}^{{tree}}")  # noqa: E731
         work = _worktree_tree(path, links)
         rc, out, err = _git(path, "write-tree")
@@ -704,8 +1153,13 @@ def refresh(repo, name) -> dict:
         rec["refreshed"] = _now()
         data["copies"][name] = rec
         _save(h, data)
+        # The commits are in.  Now what the shared tree holds beyond them.
+        _, later = _take_uncommitted(repo, path, rec)
+        if not later:
+            data["copies"][name] = rec
+            _save(h, data)
     return {"ok": True, "clashes": [], "moved": True, "head": new_head,
-            "staging_kept": not sclash}
+            "staging_kept": not sclash, "uncommitted_clashes": later}
 
 
 # ── remove, list, find ─────────────────────────────────────────────────────
@@ -736,7 +1190,8 @@ def remove(repo, name, force=False) -> dict:
     changes not yet landed, unless ``force``."""
     repo = Path(repo).resolve()
     h = home(repo)
-    with _locked(h):
+    with _locked(h, what=f"removing copy {name}"):
+        _recover(repo, h)
         h, data, rec, path = _record(repo, name)
         if path.is_dir() and not force:
             _, changes = _pending(path, rec)
@@ -755,6 +1210,8 @@ def remove(repo, name, force=False) -> dict:
                 raise _GitError(f"git worktree remove failed: {err}")
         else:
             _drop_admin(repo, path)
+        with contextlib.suppress(Exception):
+            _drop_integration(repo, h, name)
         branch = rec.get("branch", BRANCH_PREFIX + name)
         if branch.startswith(BRANCH_PREFIX):
             _git(repo, "branch", "-D", "-q", branch)
@@ -791,62 +1248,209 @@ def find(path):
     return None
 
 
+# ── a session's own copy ───────────────────────────────────────────────────
+
+def _session_name(session_id=None) -> str:
+    sid = str(session_id or os.environ.get(SESSION_ENV) or "").strip().lower()
+    if not NAME_RE.match(sid):
+        raise _GitError("no session id to name the copy after (pass a name)")
+    return sid
+
+
+def mine(repo, session_id=None) -> dict:
+    """The copy of the session asking, made the first time it asks.  It is
+    named after the session's own id, so a session keeps its home in the
+    project (its transcript, its place in the list) and only its edits move."""
+    try:
+        name = _session_name(session_id)
+    except _GitError as e:
+        return {"ok": False, "error": str(e)}
+    out = create(repo, name)
+    if out.get("ok") and not out.get("existed"):
+        with contextlib.suppress(Exception):
+            sweep(repo)
+    return out
+
+
+def _owner(folder, name: str):
+    """``(repo, record)`` for the copy ``name`` of the repository that holds
+    ``folder``, or None."""
+    p = Path(folder).resolve()
+    inside = find(p)
+    candidates = [Path(inside["repo"])] if inside and inside.get("repo") else [p, *p.parents]
+    for repo in candidates:
+        h = home(repo)
+        if not (h / RECORD).is_file():
+            continue
+        try:
+            rec = _load(h, repo)["copies"].get(name)
+        except _GitError:
+            return None
+        if isinstance(rec, dict):
+            return repo, rec
+    return None
+
+
+def done_state(folder, session_id):
+    """What a session's copy says about calling its work done, or None when
+    the session has no copy: ``{name, path, pending, landed}``.  ``pending``
+    lists what the copy changed that has not landed; ``landed`` is the last
+    land's evidence.  Never raises."""
+    try:
+        # The id given, never this process's own: the stop rule asks from the
+        # engine about a session that is not the one running this code.
+        name = str(session_id or "").strip().lower()
+        found = _owner(folder, name) if NAME_RE.match(name) else None
+        if not found:
+            return None
+        repo, rec = found
+        path = Path(rec.get("path", ""))
+        if not path.is_dir():
+            return {"name": name, "path": str(path), "pending": [], "landed": rec.get("landed"),
+                    "gone": True}
+        _, changes = _pending(path, rec)
+        return {"name": name, "path": str(path), "repo": str(repo),
+                "pending": sorted(c[5] for c in changes), "landed": rec.get("landed")}
+    except Exception:  # noqa: BLE001 - a rule that reads this must never trap a turn
+        return None
+
+
+def _age_days(stamp: str) -> float:
+    try:
+        then = datetime.datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return 0.0
+    return (datetime.datetime.now(datetime.timezone.utc) - then).total_seconds() / 86400
+
+
+@_safe
+def sweep(repo, days=SWEEP_DAYS) -> dict:
+    """Remove copies nobody has landed from or made for ``days`` and that hold
+    nothing unlanded.  A copy holding work is never removed here."""
+    repo = Path(repo).resolve()
+    removed, kept = [], []
+    for rec in list_copies(repo).get("copies", []):
+        name = rec.get("name", "")
+        last = (rec.get("landed") or {}).get("at") or rec.get("refreshed") or rec.get("created") or ""
+        if _age_days(last) < days:
+            continue
+        out = remove(repo, name)
+        (removed if out.get("ok") else kept).append(name)
+    return {"ok": True, "removed": removed, "kept": kept}
+
+
 # ── CLI ────────────────────────────────────────────────────────────────────
 
 def _default_repo() -> Path:
-    return Path(__file__).resolve().parents[2]
+    """The repository this file belongs to.  Run from inside a copy, that is
+    the repository the copy was made from, not the copy."""
+    here = Path(__file__).resolve().parents[2]
+    owner = find(here)
+    return Path(owner["repo"]) if owner and owner.get("repo") else here
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m shared.working_copy",
                                  description="Private working copies of a repository.")
-    ap.add_argument("action", choices=["create", "status", "land", "refresh",
-                                       "remove", "list", "patch"])
-    ap.add_argument("name", nargs="?")
+    ap.add_argument("action", choices=["mine", "create", "status", "land", "refresh",
+                                       "remove", "list", "patch", "evidence", "recover", "sweep"])
+    ap.add_argument("name", nargs="?", help="the copy; left out, the asking session's own")
     ap.add_argument("--repo", default=str(_default_repo()))
     ap.add_argument("--force", action="store_true", help="remove even with unlanded changes")
+    ap.add_argument("--check", action="append", default=[], metavar="COMMAND",
+                    help="land: a command that must pass on the integrated code (repeatable)")
     a = ap.parse_args(argv)
-    if a.action != "list" and not a.name:
-        print(f"{a.action} needs a copy name")
-        return 2
+    if a.action in ("list", "recover", "sweep"):
+        name = ""
+    elif a.name:
+        name = a.name
+    else:
+        try:
+            name = _session_name()
+        except _GitError:
+            print(f"{a.action} needs a copy name")
+            return 2
     if a.action == "patch":
-        sys.stdout.write(patch(a.repo, a.name))
+        sys.stdout.write(patch(a.repo, name))
         return 0
     if a.action == "list":
         r = list_copies(a.repo)
         for c in r.get("copies", []):
             print(f"{c.get('name')}  {c.get('path')}  base {str(c.get('base', ''))[:10]}")
-    elif a.action == "create":
-        r = create(a.repo, a.name)
+    elif a.action == "recover":
+        r = recover(a.repo)
+        for f in r.get("undone", []):
+            print(f"put back  {f}")
+        for f in r.get("left", []):
+            print(f"left as it is (changed since)  {f}")
+        if r.get("ok") and not r.get("undone") and not r.get("left"):
+            print("nothing to recover")
+    elif a.action == "sweep":
+        r = sweep(a.repo)
+        for n in r.get("removed", []):
+            print(f"removed   {n}")
+        for n in r.get("kept", []):
+            print(f"kept (holds unlanded work)  {n}")
+    elif a.action in ("create", "mine"):
+        r = create(a.repo, name) if a.action == "create" else mine(a.repo, name)
         if r.get("ok"):
             print(("exists " if r.get("existed") else "created ") + r["path"])
             print(f"branch {r['branch']}  base {r['base'][:10]}")
             for s in r.get("skipped", []):
                 print(f"not linked (no symlinks here): {s}")
     elif a.action == "status":
-        r = status(a.repo, a.name)
+        r = status(a.repo, name)
         if r.get("ok"):
             print(f"{r['path']}  base {r['base'][:10]}  shared is {r['behind']} commit(s) ahead")
             for f in r["changed"]:
                 print(f"changed   {f}")
             for f in r["untracked"]:
                 print(f"new       {f}")
+    elif a.action == "evidence":
+        state = done_state(a.repo, name)
+        r = {"ok": state is not None, "error": f"no working copy named {name!r}"}
+        if state:
+            landed = state.get("landed") or {}
+            for f in state["pending"]:
+                print(f"not landed  {f}")
+            for c in landed.get("checks", []):
+                print(f"check     exit {c['exit']}  {c['seconds']}s  {c['command']}")
+            if landed:
+                print(f"last land {landed.get('at', '')}  {len(landed.get('files', []))} file(s)  "
+                      f"fingerprint {str(landed.get('fingerprint', ''))[:12] or 'none'}  "
+                      + ("matches the shared folder" if landed.get("verified")
+                         else "NOT proven on the shared folder"))
+            else:
+                print("nothing has landed from this copy")
     elif a.action == "land":
-        r = land(a.repo, a.name)
+        r = land(a.repo, name, checks=a.check)
+        for c in r.get("checks", []):
+            print(f"check     {'passed' if c['exit'] == 0 else 'FAILED'} in {c['seconds']}s  {c['command']}")
+            if c["exit"] != 0 and c.get("output"):
+                print(c["output"].rstrip())
         for f in r.get("files", []):
             print(f"landed    {f}")
         for f in r.get("clashes", []):
             print(f"clash     {f}: {r['reasons'].get(f, '')}")
-        if r.get("ok") and not r.get("applied"):
+        if r.get("ok") and not r.get("applied") and not r.get("checks"):
             print("nothing to land")
+        if r.get("fingerprint") and r.get("ok"):
+            print(f"fingerprint {r['fingerprint'][:12]}  "
+                  + ("the shared folder matches what the checks ran on" if r.get("verified")
+                     else "the shared folder does NOT match what the checks ran on"))
+        if r.get("integrated") and not r.get("ok"):
+            print(f"the integrated code is in {r['integrated']}")
+        if r.get("ok") and r.get("error"):
+            print(f"error: {r['error']}")
+            return 1
     elif a.action == "refresh":
-        r = refresh(a.repo, a.name)
+        r = refresh(a.repo, name)
         for f in r.get("clashes", []):
             print(f"clash     {f}")
         if r.get("ok"):
             print("refreshed" if r.get("moved") else "already up to date")
     else:
-        r = remove(a.repo, a.name, force=a.force)
+        r = remove(a.repo, name, force=a.force)
         for f in r.get("unlanded", []):
             print(f"unlanded  {f}")
         if r.get("ok"):

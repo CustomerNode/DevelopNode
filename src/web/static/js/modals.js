@@ -131,6 +131,7 @@ var _SX_ICONS = {
   'Bulk Operations': '<rect x="3" y="4" width="18" height="5" rx="1.5"/><rect x="3" y="15" width="18" height="5" rx="1.5"/><path d="M7 9v6M17 9v6"/>',
   'Keyboard Shortcuts': '<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7 14h10"/>',
   'Playbooks': '<path d="M5 4h10a4 4 0 0 1 4 4v12H9a4 4 0 0 1-4-4z"/><path d="M10 9l4 2.5-4 2.5z"/>',
+  'Download code': '<path d="M12 4v11"/><path d="m7.5 11 4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/>',
   'Recently Deleted': '<path d="M4 7h16M10 3h4M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
   'Recovery & Watchdog': '<path d="M3 12h4l2-5 4 10 2-5h6"/>',
   'Server': '<rect x="3.5" y="4" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.5"/><path d="M7 7.25h.01M7 16.75h.01"/>',
@@ -455,6 +456,71 @@ function openRecoveryWatchdog() {
     list.innerHTML = _rwBodyHtml(d.knobs);
   }).catch(function() {
     if (list.isConnected) list.innerHTML = '<div class="rw-empty">Could not read the settings.</div>';
+  });
+}
+
+// System → Download code: one zip of this app's own code, built by the server
+// at the moment of the tap (GET /api/code-download, the owner's devices only).
+//
+// The download starts inside the tap itself, as a link the click handler
+// follows at once: a browser on a touch device treats anything started after
+// a wait as not the person's own action and can drop it.  So nothing is
+// fetched on the tap.  What can be known beforehand is asked when the pane
+// opens (/api/code-download/info): a server that cannot build the zip, or one
+// that refuses this device, switches the button off and says why, because a
+// link with a file name saves whatever comes back under that name, an error
+// message included.
+//
+// The card carries its own class names for the list: the Sync section redraws
+// every `.gsx-rows` inside a `.gsx-card` with its own rows on a status change.
+var _CODE_DOWNLOAD_URL = '/api/code-download';
+var _CODE_DOWNLOAD_NAME = 'DevelopNode-code.zip';
+function _codeDownloadGo(btn) {
+  if (!btn || btn.disabled) return;
+  var a = document.createElement('a');
+  a.href = _CODE_DOWNLOAD_URL;
+  a.download = _CODE_DOWNLOAD_NAME;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  showToast('Preparing the code…');
+}
+function _codeDownloadOff(card, why) {
+  var btn = card.querySelector('.cdl-go');
+  var hint = card.querySelector('.cdl-hint');
+  if (btn) btn.disabled = true;
+  if (hint) hint.textContent = why;
+}
+function openCodeDownload() {
+  var overlay = document.getElementById('pm-overlay');
+  if (!overlay) return;
+  overlay.innerHTML = '<div class="pm-card pm-enter cdl-card" style="width:440px;">'
+    + '<h2 class="pm-title">Download code</h2>'
+    + '<div class="pref-list cdl-rows"><div class="pref-row gsx-row">'
+    + '<span class="gsx-ico cdl-ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    + 'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + _SX_ICONS['Download code'] + '</svg></span>'
+    + '<div class="pref-row-text"><div class="pref-row-label">DevelopNode\'s code, as it is now</div>'
+    + '<div class="pref-row-hint cdl-hint">One zip with every code file and test. Private and local files are left out.</div></div>'
+    + '<button type="button" class="pm-btn pm-btn-primary cdl-go" onclick="_codeDownloadGo(this)">Download</button>'
+    + '</div></div>'
+    + '<div class="pm-actions"><button type="button" class="pm-btn pm-btn-secondary" onclick="_closePm()">Close</button></div>'
+    + '</div>';
+  overlay.classList.add('show');
+  requestAnimationFrame(function() { var c = overlay.querySelector('.pm-card'); if (c) c.classList.remove('pm-enter'); });
+  overlay.onclick = function(e) { if (e.target === overlay) _closePm(); };
+  var card = overlay.querySelector('.cdl-card');
+  fetch(_CODE_DOWNLOAD_URL + '/info').then(function(r) {
+    if (r.status === 403) return { ok: false, error: 'Downloading the code is only available from your own devices.' };
+    // The page reaches a browser before its server restarts: no such address yet.
+    if (r.status === 404) return { ok: false, error: 'Available once the web server has restarted.' };
+    if (!r.ok) return { ok: false, error: 'The code cannot be downloaded right now.' };
+    return r.json();
+  }).then(function(d) {
+    if (!card.isConnected || (d && d.ok)) return;
+    _codeDownloadOff(card, (d && d.error) || 'The code cannot be downloaded right now.');
+  }).catch(function() {
+    if (card.isConnected) _codeDownloadOff(card, 'The code cannot be downloaded right now.');
   });
 }
 

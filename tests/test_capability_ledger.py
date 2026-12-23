@@ -22,7 +22,7 @@ NOW = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
 # The rule set in the module's docstring, by version.  Changing a rule means
 # bumping UNIT_VERSION and adding the new text's digest here, so a changed
 # definition never passes for the old one.
-RULES_DIGEST = {1: "a1a7cbb1ad89"}
+RULES_DIGEST = {1: "a1a7cbb1ad89", 2: "bb4619b72679"}
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +31,7 @@ def _own_card_store(tmp_path, monkeypatch):
     monkeypatch.setattr(cl, "FLAGS_PATH", tmp_path / "no-flags.jsonl")
     monkeypatch.setattr(cl, "KANBAN_DB", tmp_path / "no-workflow.db")
     monkeypatch.setattr(cl, "WINDOW_PATH", tmp_path / "no-window.json")
+    monkeypatch.setattr(cl, "REPLY_SAMPLE_PATH", tmp_path / "no-sample.json")
 
 
 def _summary(**over):
@@ -212,6 +213,142 @@ def test_a_redo_after_problem_adds_no_capability_and_lands_on_the_original(tmp_p
     assert first["starting_min"] == 1 and first["steering_min"] == 0 and first["reviewing_min"] == 8 + 2
     assert first["tokens"]["written"] == 100                                  # the redo's reply is charged here
     assert second["capability"] == "Import" and not second["came_back"]
+
+
+# ── Rule 8: a reply that reads as a complaint ───────────────────────────
+
+def _export_then(reply, **first_card):
+    return [
+        _user("2026-11-01T10:00:00Z", "add an export button"),
+        _reply("2026-11-01T10:01:00Z", "m1", 40),
+        _bot("2026-11-01T10:05:00Z", _card(**first_card)),
+        _user("2026-11-01T10:08:00Z", reply),
+        _reply("2026-11-01T10:09:00Z", "m2", 60),
+        _bot("2026-11-01T10:20:00Z", _card(title="Second summary")),
+    ]
+
+
+def test_a_complaint_reply_comes_back_by_reply_and_is_kept_apart_from_taps(tmp_path):
+    _write(tmp_path, "P", "s", _export_then("It is still not working on the phone") + [
+        _user("2026-11-01T10:40:00Z", "now add an import button"),
+        _bot("2026-11-01T10:45:00Z", _card(title="Import")),
+    ])
+    first, second = cl.build(tmp_path)
+    assert first["capability"] == "Export button"          # the redo is no new capability
+    assert first["came_back_reply"] and first["came_back_reply_how"] == "phrase"
+    assert first["came_back_reply_words"] == "It is still not working on the phone"
+    assert first["came_back_reply_after_days"] == 0.0
+    assert not first["came_back"] and first["came_back_how"] == ""     # never counted as a tap
+    assert first["redos"] == 1 and first["delivered_at"].startswith("2026-11-01T10:05")
+    assert first["reviewing_min"] == 8 and first["tokens"]["written"] == 100
+    assert second["capability"] == "Import" and not second["came_back_reply"]
+    total = cl.tally([first, second], NOW, 14)
+    assert total["delivered"] == 2 and total["came_back"] == 0 and total["came_back_reply"] == 1
+    assert total["redos"] == 1
+
+
+def test_a_tapped_comeback_is_never_also_a_reply_comeback(tmp_path):
+    _write(tmp_path, "P", "s", _export_then("Problem: it is still not working"))
+    [row] = cl.build(tmp_path)
+    assert row["came_back"] and row["came_back_how"] == "problem"
+    assert not row["came_back_reply"] and row["redos"] == 1
+
+
+def test_an_accepting_reply_is_never_a_complaint_whatever_it_asks_for_next(tmp_path):
+    _write(tmp_path, "P", "s", _export_then("That's done. Next: fix the import, which is still broken"))
+    first, second = cl.build(tmp_path)
+    assert first["accepted"] and not first["came_back_reply"] and first["redos"] == 0
+    assert second["request"] == "fix the import, which is still broken"
+
+
+@pytest.mark.parametrize("reply", [
+    "Now add a csv export",                               # an ordinary next request
+    "Why does the footer not show a date",                # a question that names no failure
+    "x" * 200 + " and by the way it is not working",      # a complaint leads the message; this one is buried
+])
+def test_a_reply_that_is_no_complaint_opens_a_new_request(tmp_path, reply):
+    _write(tmp_path, "P", "s", _export_then(reply))
+    first, second = cl.build(tmp_path)
+    assert not first["came_back_reply"] and first["redos"] == 0
+    assert second["capability"] == "Second summary"
+
+
+def test_only_a_delivery_can_come_back_by_reply(tmp_path):
+    # While the request is open the same words are steering on it.
+    _write(tmp_path, "P", "open", [
+        _user("2026-11-01T10:00:00Z", "add an export button"),
+        _bot("2026-11-01T10:05:00Z", _card(type="needs_you")),
+        _user("2026-11-01T10:08:00Z", "that is wrong, use the second sheet"),
+        _bot("2026-11-01T10:20:00Z", _card()),
+    ])
+    # After an answer there is no delivery to come back.
+    _write(tmp_path, "P", "answered", _export_then("the link does not work", type="explain"))
+    rows = {r["session"]: [x for x in cl.build(tmp_path) if x["session"] == r["session"]]
+            for r in cl.build(tmp_path)}
+    [steered] = rows["open"]
+    assert steered["status"] == "delivered" and not steered["came_back_reply"] and steered["interventions"] == 2
+    answered, after = rows["answered"]
+    assert answered["status"] == "answered" and not answered["came_back_reply"]
+    assert after["request"] == "the link does not work"
+
+
+def test_a_strong_word_is_read_from_the_publish_scans_own_list(tmp_path, monkeypatch):
+    from web import git_scanner
+    # The real list is reachable: a refactor of the scan must not drop it in silence.
+    monkeypatch.setattr(cl, "_strong", [])
+    rule = cl._strong_rule()
+    assert rule is not None and rule.fingerprints and rule.label == "Swearing"
+    # A made-up word stands in for it here: no real one is written in this file.
+    made_up = git_scanner._IdentityRule.of("Swearing", "", ["blarghish"])
+    monkeypatch.setattr(cl, "_strong", [made_up])
+    assert cl.reads_as_complaint("what the BLARGHISH did you just do") == "word"
+    assert cl.reads_as_complaint("what did you just do") == ""
+    _write(tmp_path, "P", "s", _export_then("what the blarghish did you just do"))
+    [row] = cl.build(tmp_path)
+    assert row["came_back_reply"] and row["came_back_reply_how"] == "word" and not row["came_back"]
+    # Without the scan's list only the failure phrases are read.
+    monkeypatch.setattr(cl, "_strong", [None])
+    assert cl.reads_as_complaint("what the blarghish did you just do") == ""
+    assert cl.reads_as_complaint("you broke the export") == "phrase"
+
+
+def test_the_two_came_back_rates_are_never_added_and_replies_never_set_the_window(tmp_path):
+    entries = []
+    for i in range(25):
+        entries += [_user(f"2026-11-{1 + i:02d}T10:00:00Z", f"build part {i}"),
+                    _bot(f"2026-11-{1 + i:02d}T10:05:00Z", _card(title=f"Part {i}"))]
+        if i < 5:
+            entries += [_user(f"2026-11-{1 + i:02d}T10:06:00Z", "this is still broken"),
+                        _bot(f"2026-11-{1 + i:02d}T10:09:00Z", _card())]
+        if i == 6:
+            entries += [_user(f"2026-11-{1 + i:02d}T10:06:00Z", "Problem: wrong colour"),
+                        _bot(f"2026-11-{1 + i:02d}T10:09:00Z", _card())]
+    _write(tmp_path, "P", "s", entries)
+    ledger = cl.build(tmp_path, window=14)
+    total = cl.tally(ledger, dt.datetime(2026, 12, 31, tzinfo=dt.timezone.utc), 14)
+    assert total["delivered"] == 25 and total["came_back"] == 1 and total["came_back_reply"] == 5
+    assert total["came_back_rate"] == round(1 / 25, 3)
+    assert total["came_back_reply_rate"] == round(5 / 25, 3)
+    # Twenty-five reply comebacks would still fix no window: only verdicts do.
+    replies = [{"came_back": False, "came_back_reply": True, "came_back_reply_after_days": 0.0,
+                "came_back_after_days": None} for _ in range(25)]
+    assert cl.window_from_history(replies) is None
+
+
+def test_the_page_shows_both_numbers_and_what_a_hand_read_found(tmp_path, monkeypatch):
+    _write(tmp_path, "P", "s", _export_then("you broke the export"))
+    ledger = cl.build(tmp_path)
+    text = cl.report_html(ledger, NOW)
+    assert "0 came back by a tap or flag · 1 by a complaint reply" in text
+    assert "Came back: tapped or flagged" in text and "Came back: complaint reply" in text
+    assert "you broke the export" in text and "Read by hand" not in text
+    sample = tmp_path / "sample.json"
+    monkeypatch.setattr(cl, "REPLY_SAMPLE_PATH", sample)
+    sample.write_text(json.dumps({"unit": cl.UNIT_VERSION, "real": 5, "read": 6}), encoding="utf-8")
+    assert "Read by hand, 5 of 6 hits were complaints about that delivery." in cl.report_html(ledger, NOW)
+    # A record made under another rule set says nothing about this one.
+    sample.write_text(json.dumps({"unit": cl.UNIT_VERSION + 1, "real": 5, "read": 6}), encoding="utf-8")
+    assert "Read by hand" not in cl.report_html(ledger, NOW)
 
 
 def test_a_capability_younger_than_the_window_is_in_no_rate(tmp_path):
@@ -433,7 +570,8 @@ def test_the_report_page_is_written(tmp_path):
     row = json.loads(out.read_text(encoding="utf-8").splitlines()[0])
     assert row["capability"] == "Export button" and row["unit"] == cl.UNIT_VERSION
     text = page.read_text(encoding="utf-8")
-    assert "1 delivered of 1 requested · 1 verified · 0 accepted · 0 came back" in text
+    assert ("1 delivered of 1 requested · 1 verified · 0 accepted · "
+            "0 came back by a tap or flag · 0 by a complaint reply") in text
     assert cl.VERIFIED_WORDS[1] in text and "By model and reasoning level" in text
     assert "no rate" in text or "none old enough" in text
 

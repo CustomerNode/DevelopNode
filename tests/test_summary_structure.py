@@ -90,7 +90,9 @@ def test_the_groups_summary_details_and_review_and_respond(page):
     appears before the first .lm-status / .lm-checked / .lm-hist band."""
     assert page.inner_text("#done .lm-answer > .dt") == "Summary"
     assert 'class="lm-depth' in page.inner_html("#done .lm-answer > .dd")
-    assert _style(page, "#done .lm > .lm-answer + .lm-asked", "content", "::before") == '"Details"'
+    assert _style(page, "#done .lm > .lm-answer + .lm-status", "content", "::before") == '"Details"'
+    # What you asked sits right above Summary, outside Details.
+    assert _style(page, "#done .lm > .lm-asked", "content", "::before") in (None, "none", "normal")
 
 
 def test_status_words_keep_their_colour(page):

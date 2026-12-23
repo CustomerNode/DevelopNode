@@ -89,6 +89,14 @@ def _rel(raw: str, root: Path, cwd: str):
     try:
         return Path(os.path.realpath(p)).relative_to(os.path.realpath(root)).as_posix()
     except (ValueError, OSError):
+        pass
+    try:
+        # An edit made in a private working copy of this repository is an
+        # edit of the project's file: without this the turn looks as if it
+        # changed nothing.
+        from shared import working_copy
+        return working_copy.project_path(p, root)
+    except Exception:   # noqa: BLE001
         return None
 
 

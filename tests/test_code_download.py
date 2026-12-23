@@ -12,7 +12,10 @@ Three layers, each against the real thing:
 * the page (``tests/_fake_app.py``, the real ``index.html`` and scripts with
   only the network faked): the entry in the System list, the pane's words, a
   download that starts inside the tap, and a button that is switched off with
-  the reason when the server cannot hand the zip over.
+  the reason when the server cannot hand the zip over;
+* the same page as the home-screen app on an iPhone or iPad, where a link
+  saves nothing: the zip is in hand before the tap and one tap opens the share
+  sheet with it.
 """
 
 from __future__ import annotations
@@ -21,13 +24,14 @@ import io
 import json
 import os
 import subprocess
+import threading
 import zipfile
 from pathlib import Path
 
 import pytest
 
 from tests._browser import shared_browser_scope
-from tests._fake_app import FakeApp, fake_sessions
+from tests._fake_app import FakeApp, fake_sessions, init_script
 
 XDIST_SPLITTABLE = True
 
@@ -373,5 +377,174 @@ def test_on_a_phone_it_is_a_line_in_the_system_sheet(browser):
         got = app.eval(TAP)
         assert got["link"] == {"name": "DevelopNode-code.zip", "href": "/api/code-download"}
         assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+# ── the page, as the home-screen app on an iPhone or iPad ────────────────────
+# That app saves nothing from a link: its app-wide rule takes a followed
+# download link and holds the file for a second tap.  A hidden link has no way
+# to ask for one, so a single tap on Download did nothing at all.  What saves
+# a file there is the share sheet, which iOS opens only inside a tap.
+
+HOME_SCREEN = """
+Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true, configurable: true });
+localStorage.setItem('vnRebrandLater', String(Date.now()));        // the rename notice is not under test
+localStorage.setItem('vnPhoneIconSwapShown', String(Date.now()));
+window.__shares = []; window.__opened = []; window.__canShare = true;
+Navigator.prototype.canShare = function (d) { return window.__canShare && !!(d && d.files && d.files.length); };
+Navigator.prototype.share = function (d) {
+  window.__shares.push((d.files || []).map(f => ({ name: f.name, type: f.type, size: f.size })));
+  return Promise.resolve();
+};
+window.open = function (u) { window.__opened.push(u); return null; };
+"""
+
+# One tap, and everything it caused before the click handler returned.
+HOME_TAP = """() => {
+    let link = null;
+    const real = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () { link = this.getAttribute('href'); };
+    try { document.querySelector('#pm-overlay .cdl-go').click(); }
+    finally { HTMLAnchorElement.prototype.click = real; }
+    return { link, shares: window.__shares.slice(), opened: window.__opened.slice(),
+             toast: document.getElementById('toast').classList.contains('show') };
+}"""
+
+BUTTON = """() => { const b = document.querySelector('#pm-overlay .cdl-go');
+    return b ? { text: b.textContent, off: b.disabled } : null; }"""
+
+
+def _home_screen_app(browser, routes):
+    return FakeApp(browser, fake_sessions(3), extra_routes=routes, init=init_script(extra=HOME_SCREEN),
+                   viewport={"width": 390, "height": 844}, context={"has_touch": True, "is_mobile": True})
+
+
+def _zip_requests(app):
+    return [r for r in app.requests if r == "/api/code-download"]
+
+
+@pytest.mark.slow
+def test_in_the_home_screen_app_one_tap_opens_the_share_sheet_with_the_zip(browser):
+    release = threading.Event()
+
+    def the_zip(req):
+        release.wait(20)                       # the zip is still on its way
+        return 200, {"stand-in": "for the zip"}
+    app = _home_screen_app(browser, {"/api/code-download/info": lambda req: READY, "/api/code-download": the_zip})
+    try:
+        assert app.eval("() => vnHomeScreenApp()") is True
+        app.eval("() => openCodeDownload()")
+        # Fetched when the pane opens, so the file is in hand before any tap.
+        app.page.wait_for_function("document.querySelector('#pm-overlay .cdl-go').textContent === 'Getting it ready…'",
+                                   timeout=5000)
+        for _ in range(100):
+            if _zip_requests(app):
+                break
+            app.page.wait_for_timeout(50)      # the request list lives on the test side: look again shortly
+        assert len(_zip_requests(app)) == 1
+        assert app.eval(BUTTON) == {"text": "Getting it ready…", "off": True}, "no tap can land before the file is here"
+        release.set()
+        app.page.wait_for_function("!document.querySelector('#pm-overlay .cdl-go').disabled", timeout=8000)
+        assert app.eval(BUTTON) == {"text": "Download", "off": False}
+        got = app.eval(HOME_TAP)
+        assert len(got["shares"]) == 1, "the sheet opened inside the tap itself"
+        (shared,) = got["shares"][0]
+        assert shared["name"] == "DevelopNode-code.zip" and shared["type"] == "application/zip" and shared["size"] > 0
+        assert got["link"] is None, "no link is followed: that app would hold it for a second tap"
+        assert got["opened"] == [] and not got["toast"]
+        assert len(_zip_requests(app)) == 1, "the tap fetches nothing"
+        assert not app.errors, app.errors
+    finally:
+        release.set()
+        app.close()
+
+
+@pytest.mark.slow
+def test_in_the_home_screen_app_a_zip_that_cannot_be_fetched_switches_the_button_off(browser):
+    app = _home_screen_app(browser, {"/api/code-download/info": lambda req: READY,
+                                     "/api/code-download": lambda req: (503, {})})
+    try:
+        app.eval("() => openCodeDownload()")
+        app.page.wait_for_function("document.querySelector('#pm-overlay .cdl-hint').textContent === "
+                                   "'The code could not be fetched.'", timeout=8000)
+        assert app.eval(BUTTON) == {"text": "Download", "off": True}
+        got = app.eval(HOME_TAP)
+        assert got["shares"] == [] and got["opened"] == [] and got["link"] is None
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_in_the_home_screen_app_a_refused_download_is_never_fetched(browser):
+    app = _home_screen_app(browser, _routes((403, {"ok": False, "error": "local_only"})))
+    try:
+        app.eval("() => openCodeDownload()")
+        app.page.wait_for_function("document.querySelector('#pm-overlay .cdl-hint').textContent === "
+                                   "'Downloading the code is only available from your own devices.'", timeout=8000)
+        assert app.eval(BUTTON) == {"text": "Download", "off": True}, "not left reading Getting it ready…"
+        assert _zip_requests(app) == []
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_in_the_home_screen_app_without_a_share_sheet_the_zip_opens_beside_the_app(browser):
+    # An older system whose sheet takes no files: a separate browser view, so
+    # the app is not swapped for the file viewer.
+    app = _home_screen_app(browser, _routes(READY))
+    try:
+        app.eval("() => { window.__canShare = false; openCodeDownload(); }")
+        app.page.wait_for_function("document.querySelector('#pm-overlay .cdl-go').textContent === 'Download' && "
+                                   "!document.querySelector('#pm-overlay .cdl-go').disabled", timeout=8000)
+        got = app.eval(HOME_TAP)
+        assert got["opened"] == ["/api/code-download"]
+        assert got["shares"] == [] and got["link"] is None
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_a_browser_fetches_nothing_until_the_tap(browser):
+    # Outside the home-screen app the browser's own download asks for the zip:
+    # opening the pane must not pull the whole archive.
+    app = FakeApp(browser, fake_sessions(3), extra_routes=_routes(READY),
+                  viewport={"width": 390, "height": 844}, context={"has_touch": True, "is_mobile": True})
+    try:
+        assert app.eval("() => vnHomeScreenApp()") is False
+        app.eval("() => openCodeDownload()")
+        app.page.wait_for_function("!!document.querySelector('#pm-overlay .cdl-go')", timeout=5000)
+        app.page.wait_for_function("performance.getEntriesByType('resource').some(e => e.name.endsWith('/api/code-download/info'))",
+                                   timeout=5000)
+        assert app.eval(BUTTON) == {"text": "Download", "off": False}
+        assert _zip_requests(app) == []
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_a_page_framed_inside_the_home_screen_app_counts_as_that_app(browser):
+    # The app frames its own pages (the viewer, the review windows).  Only the
+    # top page here carries the flag; the framed copy must still take the
+    # share-sheet path, or a tap in it follows a link that saves nothing.
+    top_only = HOME_SCREEN.replace(
+        "Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true, configurable: true });",
+        "if (window.top === window) Object.defineProperty(Navigator.prototype, 'standalone', "
+        "{ get: () => true, configurable: true });")
+    assert top_only != HOME_SCREEN
+    app = FakeApp(browser, fake_sessions(3), extra_routes=_routes(READY), init=init_script(extra=top_only),
+                  viewport={"width": 390, "height": 844}, context={"has_touch": True, "is_mobile": True})
+    try:
+        got = app.eval("""() => new Promise((resolve, reject) => {
+            const f = document.createElement('iframe');
+            f.srcdoc = '<!doctype html><html><body><div class="toast" id="toast"></div>'
+                     + '<script src="/static/js/utils.js"></' + 'script></body></html>';
+            f.onload = () => { try {
+                const w = f.contentWindow;
+                resolve({ own: w.navigator.standalone === true, counts: w.vnHomeScreenApp(), top: vnHomeScreenApp() });
+            } catch (e) { reject(e); } };
+            document.body.appendChild(f);
+        })""")
+        assert got == {"own": False, "counts": True, "top": True}
     finally:
         app.close()

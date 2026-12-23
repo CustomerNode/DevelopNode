@@ -208,7 +208,18 @@ def instructions_for(freeform: bool = False) -> str:
     """The launch instructions for a session whose Freeform switch was
     captured ``freeform``: ``INSTRUCTIONS`` itself when off (byte for byte),
     with the Freeform block inserted before the schema example when on."""
-    return _ff.instructions_for(INSTRUCTIONS, True) if freeform else INSTRUCTIONS
+    base = _ff.instructions_for(INSTRUCTIONS, True) if freeform else INSTRUCTIONS
+    return base + _bar_instructions()
+
+
+def _bar_instructions() -> str:
+    """The bar's paragraph (``src/engine/done_bar.py``) while that rule is not
+    off, so a session told nothing is never asked for a bar; '' otherwise."""
+    try:
+        db = _done_bar()
+        return db.INSTRUCTIONS if db.mode(db.PREF_BAR) != "off" else ""
+    except Exception:   # noqa: BLE001 - the launch never fails on this
+        return ""
 
 
 # ── The check is not optional ─────────────────────────────────────────────
@@ -523,6 +534,12 @@ def _after_review(reason, message, *, facts=None, self_check: bool = True,
             pass
     if self_check and reason is None and message:
         _watch_quality(message, facts, session_id)
+        try:
+            card, _prose, err = _rules.extract(_norm(message).strip())
+            if isinstance(card, dict) and not err:
+                _done_bar().watch(facts, card, session_id=session_id)
+        except Exception:  # noqa: BLE001 - watching never changes a verdict
+            pass
     if reason is None and message:
         try:
             card, _prose, err = _rules.extract(_norm(message).strip())
@@ -632,6 +649,9 @@ def _review(message: str, *, continued: bool, sendbacks: int,
     # Tests before done and the independent check on a risky change: a claim
     # of finished work with neither behind it is not polish either.
     gated = turn_gate_problems(facts, full_card, session_id) if not err else []
+    # The bar set for the work and the depth rule on its edits
+    # (src/engine/done_bar.py): a done with a proof not shown is not polish.
+    gated += smart_start_problems(facts, full_card, session_id) if not err else []
     if sendbacks >= MAX_SENDBACKS:
         # The polish rules have had their two tries; only a summary the user
         # cannot use at all goes back again.
@@ -760,6 +780,33 @@ def turn_gate_problems(facts, card, session_id: str = "") -> list:
         except Exception:   # noqa: BLE001 - a gate never traps a turn
             continue
     return out
+
+
+def _done_bar():
+    """``engine.done_bar`` as it is on disk now, like the gates above."""
+    import importlib
+    from engine import done_bar as db
+    try:
+        mtime = os.stat(db.__file__).st_mtime_ns
+    except OSError:
+        return db
+    if getattr(db, "_vn_mtime", None) != mtime:
+        try:
+            db = importlib.reload(db)
+        except Exception:   # noqa: BLE001 - keep the running copy
+            pass
+        db._vn_mtime = mtime
+    return db
+
+
+def smart_start_problems(facts, card, session_id: str = "") -> list:
+    """What the work's bar and the depth rule on its edits hold against a
+    summary (``src/engine/done_bar.py``): nothing while a rule only records.
+    Never raises."""
+    try:
+        return [str(p) for p in (_done_bar().problems(facts, card, session_id=session_id) or [])]
+    except Exception:   # noqa: BLE001 - a rule never traps a turn
+        return []
 
 
 def addon_problems(card, message: str, facts=None) -> list:

@@ -27,13 +27,22 @@ def browser():
         yield b
 
 
-def _page(lang="bash"):
+# The home-screen app on an iPhone or iPad, with the share sheet recorded.
+HOME_SCREEN = """Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true, configurable: true });
+window.__shares = [];
+Navigator.prototype.canShare = function (d) { return !!(d && d.files && d.files.length); };
+Navigator.prototype.share = function (d) { window.__shares.push(d.files[0]); return Promise.resolve(); };"""
+
+
+def _page(lang="bash", before=""):
     style = (STATIC / "style.css").read_text(encoding="utf-8")
     markdown = (STATIC / "js" / "markdown.js").read_text(encoding="utf-8")
     smart = (STATIC / "js" / "smart-copy.js").read_text(encoding="utf-8")
     return f"""<!doctype html><html data-theme="dark"><head><meta charset="utf-8">
 <style>{style}</style></head><body>
+<div class="toast" id="toast"></div>
 <div class="msg assistant"><div class="msg-body msg-content" id="asst"></div></div>
+{before}
 <script>{markdown}</script>
 <script>{smart}</script>
 <script>
@@ -45,10 +54,10 @@ def _page(lang="bash"):
 </script></body></html>"""
 
 
-def _open(browser, touch, lang="bash"):
+def _open(browser, touch, lang="bash", before=""):
     options = {"has_touch": True, "is_mobile": True} if touch else {}
     pg = browser.new_page(viewport={"width": 834, "height": 1194}, **options)
-    pg.set_content(_page(lang))
+    pg.set_content(_page(lang, before))
     pg.wait_for_selector(".code-copy-row", state="attached")
     return pg
 
@@ -110,5 +119,24 @@ def test_download_saves_the_block_as_a_text_file_named_by_its_language(browser, 
         assert saved["text"] == CODE
         assert saved["type"].startswith("text/plain"), "a page type would open in the browser instead of saving"
         assert saved["left"] == 0, "the helper link is removed"
+    finally:
+        pg.close()
+
+
+def test_in_the_home_screen_app_download_hands_the_block_to_the_share_sheet(browser):
+    # That app saves nothing from a link, and its app-wide rule holds a followed
+    # link for a second tap; a fresh link per tap never matches the held one.
+    # So the text goes to the share sheet, inside the tap.
+    utils = (STATIC / "js" / "utils.js").read_text(encoding="utf-8")
+    pg = _open(browser, touch=True, before=f"<script>{HOME_SCREEN}</script><script>{utils}</script>")
+    try:
+        got = pg.evaluate("""async () => { let link = null;
+            HTMLAnchorElement.prototype.click = function () { link = this.download; };
+            document.querySelector('.code-download-bar').click();
+            const shared = window.__shares.length, f = window.__shares[0];
+            return { link, shared, name: f && f.name, type: f && f.type, text: f && await f.text() }; }""")
+        assert got["shared"] == 1, "the sheet opened before the click handler returned"
+        assert got["name"] == "code.sh" and got["text"] == CODE and got["type"] == "text/plain"
+        assert got["link"] is None, "no link is followed there"
     finally:
         pg.close()

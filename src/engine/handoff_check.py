@@ -99,7 +99,7 @@ def template_note(session_id: str, prompt: str, cwd: str = "", freeform: bool = 
     return ("⟦VN-NOTE⟧\n" + TEMPLATE_MARK + " Hidden from the user; do not mention it. This is the skeleton "
             "--start would print for the message above, so do NOT run --start this turn: fill this in when "
             "you write your final summary (run --start <type> only when another card type fits better).\n"
-            + body + "\n⟦/VN-NOTE⟧")
+            + _bar_reminder() + body + "\n⟦/VN-NOTE⟧")
 
 
 def _entries(session_id: str, cwd: str, started: list | None = None, extra_user: str = "") -> list:
@@ -189,6 +189,50 @@ def freeform_on() -> bool:
         return False
 
 
+def _with_bar(card: dict, session_id: str, facts=None) -> dict:
+    """The card with its ``bar`` block as the session's history records it
+    (``src/engine/done_bar.py``): the bar set for the work, each proof's state,
+    each change.  Only when summaries are sent by reference, because then the
+    card this check stores is the card that is shown; a session that sends
+    its own text shows the card without the block."""
+    try:
+        from shared import card_refs
+        if not session_id or not card_refs.enabled():
+            return card
+        from engine import done_bar
+        return done_bar.attach_for(card, session_id, getattr(facts, "cwd", "") or "")
+    except Exception:   # noqa: BLE001 - the block never fails a check
+        return card
+
+
+def bar_text(facts) -> str:
+    """The work's bar as the session's history has it, said before the first
+    draft: each proof and whether it is shown, or that no bar was stated.
+    Nothing for a session with no open work, or while the rule is off."""
+    try:
+        from engine import done_bar
+        sid = getattr(facts, "session_id", "") or ""
+        if not sid or done_bar.mode(done_bar.PREF_BAR) == "off":
+            return ""
+        cwd = getattr(facts, "cwd", "") or ""
+        work = done_bar.work_for(sid, cwd)
+        if work is None or not work.any():
+            return ""
+        return ("THIS WORK'S BAR, AS YOUR HISTORY HAS IT (a summary that says done needs every proof shown "
+                "by a run after your last edit):\n" + done_bar.show_text(sid, cwd) + "\n")
+    except Exception:   # noqa: BLE001 - the skeleton never fails on this
+        return ""
+
+
+def _bar_reminder() -> str:
+    """One line asking for the bar before the first edit, while that rule is on."""
+    try:
+        from engine import done_bar
+        return done_bar.REMINDER if done_bar.mode(done_bar.PREF_BAR) != "off" else ""
+    except Exception:   # noqa: BLE001
+        return ""
+
+
 def check(draft: str, facts=None, session_id: str = "", freeform=None) -> dict:
     """{ok, words, limit, reason, table} for one draft.
 
@@ -202,6 +246,12 @@ def check(draft: str, facts=None, session_id: str = "", freeform=None) -> dict:
     message = as_message(draft)
     card, _prose, err = rules.extract(message)
     have_card = isinstance(card, dict) and not err
+    as_written = card
+    if have_card and not (_prose or "").strip():
+        barred = _with_bar(card, session_id, facts)
+        if barred != card:
+            card = barred
+            message = as_message(json.dumps(card, ensure_ascii=False))
     counted, ff_words = card, None
     if have_card and freeform:
         from engine import freeform_rules as ff
@@ -241,6 +291,12 @@ def check(draft: str, facts=None, session_id: str = "", freeform=None) -> dict:
         # The stamp the stop looks for: this exact card passed. Written only
         # on a pass, so a failing draft never satisfies the stop.
         st.stamp_card(card, session_id)
+        if as_written is not card:
+            # The card as the session wrote it passed too: the block added
+            # above is read by no rule.  A session that ends on its own text
+            # (a card another program must find word for word in the message)
+            # is then not told its card was never checked.
+            st.stamp_card(as_written, session_id)
         ref = stored_ref(card)
     return {"ok": reason is None, "words": words, "limit": rules.MAX_WORDS,
             "reason": reason, "table": table, "ref": ref, "card": card if have_card else None}
@@ -713,7 +769,7 @@ def start_text(kind: str, facts=None, limit: int = 120, freeform: bool = False) 
         from engine import freeform_rules as ff
         pre += ff.PREAMBLE_LINE
     return pre + project_guides(getattr(facts, "cwd", "") if facts else "") \
-        + gate_guides(getattr(facts, "cwd", "") if facts else "") + _split_hint(kind) \
+        + gate_guides(getattr(facts, "cwd", "") if facts else "") + bar_text(facts) + _split_hint(kind) \
         + asked_text(facts) + own_misses_text(getattr(facts, "session_id", "") if facts else "") \
         + json.dumps(card, indent=1, ensure_ascii=False)
 

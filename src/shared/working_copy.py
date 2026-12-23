@@ -1072,9 +1072,9 @@ def _take_uncommitted(repo: Path, path: Path, rec: dict):
 
 @_safe
 def refresh(repo, name) -> dict:
-    """Bring the shared tree as it stands into the copy: its newer commits,
-    then the work that has landed there and is not committed yet.  The copy's
-    own work stays on top.  On a clash nothing in the copy changes."""
+    """Bring the shared tree as it stands into the copy: its newer commits
+    and the work that has landed there and is not committed yet, in one step.
+    The copy's own work stays on top.  On a clash nothing in the copy changes."""
     repo = Path(repo).resolve()
     h = home(repo)
     with _locked(h, what=f"refreshing copy {name}"):
@@ -1115,22 +1115,22 @@ def refresh(repo, name) -> dict:
             new_head = _line(repo, "commit-tree", mtree, "-p", own, "-p", shared,
                              "-m", "Bring in the shared tree's commits")
         new_tree = tree_of(new_head)
-        work2, clash = _merge_trees(repo, tree_of(own), work, new_tree)
+        # ONE merge, from the tree the copy's own work is measured from
+        # (base_tree) to the shared tree as it stands, its commits and the
+        # work landed on top of them together.  Measured from the copy's HEAD
+        # instead, everything the copy was seeded with and everything it has
+        # landed reads as the copy's own change; once that work is committed
+        # in the shared tree in a later form, a file the copy holds exactly
+        # as the shared tree does clashes with itself and no refresh passes.
+        target = _worktree_tree(repo, [])
+        work2, clash = _merge_trees(repo, rec["base_tree"], work, target)
         if clash:
             return {"ok": False, "clashes": clash, "moved": False,
-                    "error": "the copy's changes clash with the shared commits; "
-                             "the copy was left exactly as it was"}
+                    "error": "the copy's changes clash with the shared folder as it "
+                             "stands; the copy was left exactly as it was"}
         staged2, sclash = _merge_trees(repo, tree_of(own), staged, new_tree)
         if sclash:
             staged2 = new_tree  # staging cannot be carried; the files are kept
-        old_base_tree = tree_of(rec["base"])
-        if rec["base_tree"] == old_base_tree:
-            base_tree2 = tree_of(shared)
-        else:
-            base_tree2, bclash = _merge_trees(repo, old_base_tree, rec["base_tree"],
-                                              tree_of(shared))
-            if bclash:
-                base_tree2 = tree_of(shared)
         with tempfile.TemporaryDirectory(prefix="vn-wc-") as td:
             env = {"GIT_INDEX_FILE": str(Path(td) / "index")}
             _ok(path, "read-tree", work, env=env)
@@ -1149,17 +1149,12 @@ def refresh(repo, name) -> dict:
                 _git(path, "read-tree", staged)
                 raise _GitError(f"{e}; the copy was put back as it was")
         rec["base"] = shared
-        rec["base_tree"] = base_tree2
+        rec["base_tree"] = target
         rec["refreshed"] = _now()
         data["copies"][name] = rec
         _save(h, data)
-        # The commits are in.  Now what the shared tree holds beyond them.
-        _, later = _take_uncommitted(repo, path, rec)
-        if not later:
-            data["copies"][name] = rec
-            _save(h, data)
     return {"ok": True, "clashes": [], "moved": True, "head": new_head,
-            "staging_kept": not sclash, "uncommitted_clashes": later}
+            "staging_kept": not sclash}
 
 
 # ── remove, list, find ─────────────────────────────────────────────────────
@@ -1243,6 +1238,24 @@ def find(path):
             rec = (data.get("copies") or {}).get(anc.name)
             if isinstance(rec, dict) and Path(rec.get("path", "")).resolve() == anc:
                 return {"repo": data.get("repo"), "name": anc.name}
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def project_path(path, repo=None):
+    """The path a file inside a recorded copy has in its project (relative,
+    forward slashes), or None.  With *repo*, only for a copy of that
+    repository.  A copy is a checkout of its project, so a rule that judges
+    a session's edits by project path reads an edit made in a copy this way."""
+    try:
+        p = Path(path).resolve()
+        hit = find(p)
+        if not hit or (repo is not None and Path(hit["repo"]).resolve() != Path(repo).resolve()):
+            return None
+        for anc in (p, *p.parents):
+            if anc.name == hit["name"] and (anc.parent / RECORD).is_file():
+                return p.relative_to(anc).as_posix()
     except Exception:  # noqa: BLE001
         return None
     return None

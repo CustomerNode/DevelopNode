@@ -144,6 +144,34 @@ function _updateFloatOffset() {
 }
 window.addEventListener('resize', _updateFloatOffset);
 
+// The home-screen app on an iPhone or iPad cannot save a file from a link: a
+// followed link swaps the whole app for iOS's file viewer, so the app-wide
+// rule for that app (last-card.js) takes every followed download link and
+// holds the file for a second tap.  What saves a file there is the share
+// sheet: its "Save to Files" asks where the file goes and its "Copy" puts the
+// file on the clipboard.  iOS opens the sheet only inside a tap, never after
+// a wait, so a caller needs the file in hand before the tap.
+//
+// vnHomeScreenApp(): this page is that app, or is shown in a frame inside it
+// (the app frames its own pages in the viewer and the review windows, and a
+// frame is not promised the flag its top page carries).  vnShareFile(file):
+// hand the file to the share sheet; false when the sheet cannot take it, so
+// the caller can fall back.  Closing the sheet without choosing is not an error.
+function vnHomeScreenApp() {
+  try { if (window.navigator.standalone === true) return true; } catch (e) { /* ask the top page */ }
+  try { return window.top !== window && window.top.navigator.standalone === true; } catch (e) { return false; }
+}
+function vnShareFile(file) {
+  try {
+    if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return false;
+    if (!navigator.canShare({ files: [file] })) return false;
+    navigator.share({ files: [file], title: file.name }).catch(function(err) {
+      if (!err || err.name !== 'AbortError') showToast('Could not open the share sheet.', true);
+    });
+    return true;
+  } catch (e) { return false; }
+}
+
 function showToast(msg, isError=false) {
   const t = document.getElementById('toast');
   t.textContent = msg;

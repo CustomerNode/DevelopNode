@@ -66,6 +66,25 @@ def test_only_code_this_turn_edited_inside_the_repository_counts(repo, tmp_path)
     assert tt.edited(acts, repo, str(repo)) == ["src/calc.py", "src/web/static/js/panel.js"]
 
 
+def test_an_edit_made_in_a_private_copy_is_an_edit_of_the_projects_file(repo, tmp_path, monkeypatch):
+    """A session whose changes go through its own copy still changed code:
+    placed only by the repository's folder, such a turn looked empty."""
+    from shared import working_copy as wc
+    monkeypatch.setenv("VIBENODE_COPIES_DIR", str(tmp_path / "copies"))
+    monkeypatch.delenv(wc.SESSION_ENV, raising=False)
+    copy = Path(wc.create(repo, "one")["path"])
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "-C", str(other), "init", "-q"], check=True, capture_output=True)
+    acts = [Action("Edit", str(copy / "src/calc.py"), True),
+            Action("Write", str(copy / "notes/plan.md"), True),          # ignored there as here
+            Action("Edit", str(repo / "src/other.py"), True)]
+    assert tt.edited(acts, repo, str(repo)) == ["src/calc.py", "src/other.py"]
+    assert tt.edited(acts[:1], other, str(other)) == []                  # a copy of another repository
+    assert wc.project_path(copy / "src/calc.py", repo) == "src/calc.py"
+    assert wc.project_path(copy / "src/calc.py", other) is None and wc.project_path(repo / "src/calc.py") is None
+
+
 def test_the_tests_picked_are_the_guards_the_namesakes_and_the_ones_that_mention_it(repo):
     assert tt.select(["src/calc.py"], repo) == [
         "tests/test_layering.py", "tests/test_engine_knobs.py",
@@ -233,6 +252,10 @@ def test_the_stop_and_the_summary_check_both_ask_for_the_run(repo, monkeypatch):
     monkeypatch.setattr(tt, "problems",
                         lambda facts, card=None, session_id="": real(facts, card, root=repo, session_id=session_id))
     monkeypatch.setattr(tt, "_vn_mtime", Path(tt.__file__).stat().st_mtime_ns, raising=False)
+    # The guard table too: its first load in a process reloads this module,
+    # which would put the real function back in place of the one above.
+    from shared import test_guards as tg
+    monkeypatch.setattr(tg, "_vn_mtime", Path(tg.__file__).stat().st_mtime_ns, raising=False)
     facts = _facts(repo, "src/calc.py")
     found = st.turn_gate_problems(facts, DONE)
     assert len(found) == 1 and "turn_tests.py" in found[0]

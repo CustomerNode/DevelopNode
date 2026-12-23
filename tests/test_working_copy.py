@@ -351,6 +351,57 @@ def test_refresh_after_a_land_that_was_published(repo):
     assert wc.status(repo, "one")["behind"] == 0
 
 
+def test_refresh_after_landed_work_was_committed_in_an_earlier_form(repo):
+    # Landed, committed, then landed again on the same lines: the copy holds
+    # the file exactly as the shared folder does, so there is nothing to clash.
+    path = make(repo)
+    (path / "a.txt").write_text(A_LINES.replace("line 7\n", "seven\n"))
+    assert wc.land(repo, "one")["applied"]
+    git(repo, "commit", "-qam", "publish the first form")
+    (path / "a.txt").write_text(A_LINES.replace("line 7\n", "seven, again\n"))
+    assert wc.land(repo, "one")["applied"]
+    (path / "b.txt").write_text("not landed yet\n")
+    res = wc.refresh(repo, "one")
+    assert res["ok"] and res["moved"], res
+    assert "seven, again\n" in (path / "a.txt").read_text()
+    st = wc.status(repo, "one")
+    assert st["behind"] == 0 and st["changed"] == ["b.txt"]
+    assert git(path, "rev-parse", "HEAD") == git(repo, "rev-parse", "HEAD")
+
+
+def test_refresh_when_work_the_copy_was_made_with_is_committed_in_a_later_form(repo):
+    # The copy never touched a.txt: it only started with what the shared
+    # folder held then.  A later form of that work is no clash for the copy.
+    (repo / "a.txt").write_text(A_LINES.replace("line 7\n", "landed, first form\n"))
+    path = make(repo)
+    assert "landed, first form\n" in (path / "a.txt").read_text()
+    (path / "b.txt").write_text("the copy's own edit\n")
+    (repo / "a.txt").write_text(A_LINES.replace("line 7\n", "landed, later form\n"))
+    git(repo, "commit", "-qam", "publish the later form")
+    res = wc.refresh(repo, "one")
+    assert res["ok"] and res["moved"], res
+    assert "landed, later form\n" in (path / "a.txt").read_text()
+    assert (path / "b.txt").read_text() == "the copy's own edit\n"
+    st = wc.status(repo, "one")
+    assert st["behind"] == 0 and st["changed"] == ["b.txt"]
+    assert wc.land(repo, "one")["files"] == ["b.txt"]
+
+
+def test_a_clash_with_landed_work_stops_the_whole_refresh(repo):
+    # New commits that fit and landed work that does not: nothing moves, so a
+    # copy is never left half way between two states of the shared folder.
+    path = make(repo)
+    (path / "a.txt").write_text(A_LINES.replace("line 4\n", "copy four\n"))
+    (repo / "b.txt").write_text("shared commit\n")
+    git(repo, "commit", "-qam", "shared moves on")
+    (repo / "a.txt").write_text(A_LINES.replace("line 4\n", "landed four\n"))
+    files, head = snapshot(path), git(path, "rev-parse", "HEAD")
+    res = wc.refresh(repo, "one")
+    assert res["ok"] is False and res["clashes"] == ["a.txt"]
+    assert snapshot(path) == files and git(path, "rev-parse", "HEAD") == head
+    assert wc.status(repo, "one")["behind"] == 1
+
+
 # ── remove ─────────────────────────────────────────────────────────────────
 
 def test_remove_refuses_unlanded_work_then_removes_folder_branch_and_record(repo):

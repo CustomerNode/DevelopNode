@@ -55,6 +55,18 @@ def test_a_key_written_from_the_shell_is_caught_when_the_command_names_the_file(
     assert probs and probs[0].startswith("notes.py: AWS Access Key")
 
 
+def test_a_key_that_landed_from_a_private_copy_belongs_to_the_turn_that_edited_it_there(repo, tmp_path, monkeypatch):
+    """The edit call names the file in the session's copy; what is scanned is
+    the project's file it landed in."""
+    from shared import working_copy as wc
+    monkeypatch.setenv("VIBENODE_COPIES_DIR", str(tmp_path / "copies"))
+    monkeypatch.delenv(wc.SESSION_ENV, raising=False)
+    copy = Path(wc.create(repo, "one")["path"])
+    (repo / "app.py").write_text(f"print('hello')\nKEY = '{KEY}'\n", encoding="utf-8")     # as it landed
+    probs = _problems(repo, Action("Edit", str(copy / "app.py"), True))
+    assert probs and probs[0].startswith("app.py: AWS Access Key")
+
+
 def test_a_file_this_turn_never_named_is_not_blamed_on_it(repo):
     (repo / "other.py").write_text(f"x = 1\nKEY = '{KEY}'\n", encoding="utf-8")   # another session's
     (repo / "app.py").write_text("print('hi')\n", encoding="utf-8")

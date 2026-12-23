@@ -85,8 +85,11 @@ def card_is_kind(card, key: str) -> bool:
 # commands, button keys, enum values, and the reply text a button sends AS
 # the user.
 # "image": a form option's picture, an address the popup draws, not words.
+# "bar": the work's bar as its history records it (engine/done_bar.py): proofs
+# are commands and the block is put on the card by the summary check, so it is
+# evidence to show, not wording to judge or count.
 _SKIP_KEYS = frozenset({"url", "href", "command", "key", "kind", "type", "when", "reply", "recommended", "ok", "image",
-                        "stands"})
+                        "stands", "bar"})
 
 # ── Phrase groups ─────────────────────────────────────────────────────────
 # (name, what to tell the session, regex).  Matching is case-insensitive on
@@ -274,13 +277,22 @@ def extract(message: str) -> tuple[Optional[dict], str, Optional[str]]:
     return card, prose, None
 
 
+def _bar_band(key, value, path: str) -> bool:
+    """The Approve band for a change to a work's bar (engine/done_bar.py).
+    The summary check writes it from the session's history, and what it asks
+    the user to approve is a proof, which is a command: evidence to show,
+    like the bar block, not the session's wording."""
+    return (not path and key == "approval" and isinstance(value, dict)
+            and str(value.get("id") or "").startswith("bar-"))
+
+
 def _strings(node, path: str = "") -> Iterator[tuple[str, str]]:
     """Every user-facing string in the card, with its path."""
     if isinstance(node, str):
         yield path, node
     elif isinstance(node, dict):
         for k, v in node.items():
-            if k in _SKIP_KEYS:
+            if k in _SKIP_KEYS or _bar_band(k, v, path):
                 continue
             yield from _strings(v, f"{path}.{k}" if path else k)
     elif isinstance(node, list):
@@ -2936,7 +2948,7 @@ def _words(s: str) -> int:
 def _lists(node, path: str = "") -> Iterator[tuple[str, list]]:
     if isinstance(node, dict):
         for k, v in node.items():
-            if k in _SKIP_KEYS:
+            if k in _SKIP_KEYS or _bar_band(k, v, path):
                 continue
             yield from _lists(v, f"{path}.{k}" if path else k)
     elif isinstance(node, list):

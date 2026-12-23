@@ -592,6 +592,10 @@ os.environ["VIBENODE_TURN_SCAN"] = "0"
 # tests/test_risk_review.py turn each on against their own repositories.
 os.environ["VIBENODE_TURN_TESTS"] = "0"
 os.environ["VIBENODE_RISK_REVIEW"] = "0"
+# The bar set for a piece of work and the depth rule on its edits read this
+# machine's preferences and the real history file of whoever runs the suite.
+# tests/test_done_bar.py turns them on against its own history files.
+os.environ["VIBENODE_SMART_START"] = "0"
 # The Publish gate's wait for edits in progress and its rerun of failed tests
 # read this repository's real working tree and start real pytest runs; off
 # here, and tests/test_publish_smart.py turns each on against its own fakes.

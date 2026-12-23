@@ -50,6 +50,11 @@ KNOBS = [
      "Set to 0 to turn off the independent review a turn must get before it may call a risky change finished, whatever the independent_check preference says."),
     ("VIBENODE_RISK_REVIEW_WATCH_FILE", "Tests before done", "",
      "Where observe mode records the changes it graded risky (default: data/risk_review_watch.jsonl)."),
+    # The bar set for a piece of work, and the depth rule on its edits (src/engine/done_bar.py)
+    ("VIBENODE_SMART_START", "Tests before done", "1",
+     "Set to 0 to turn off both Smart Start rules, whatever the smart_start_bar and smart_start_depth preferences say: the bar a session states before its first edit (what done means and what will prove it), and Code Pipeline's depth rule run on the session's own edits. The test suite sets it to 0."),
+    ("VIBENODE_SMART_START_WATCH_FILE", "Tests before done", "",
+     "Where the two Smart Start rules record what they saw while they only observe (default: data/smart_start_watch.jsonl)."),
     # Stall watchdog (health_monitor.py jobs 1-3)
     ("VIBENODE_STALL_MINUTES", "Stall watchdog", "10",
      "Minutes of zero output before a WORKING session counts as stalled."),

@@ -460,16 +460,24 @@ function openRecoveryWatchdog() {
 }
 
 // System → Download code: one zip of this app's own code, built by the server
-// at the moment of the tap (GET /api/code-download, the owner's devices only).
+// at the moment it is asked for (GET /api/code-download, the owner's devices only).
 //
-// The download starts inside the tap itself, as a link the click handler
-// follows at once: a browser on a touch device treats anything started after
-// a wait as not the person's own action and can drop it.  So nothing is
+// In a browser the download starts inside the tap itself, as a link the click
+// handler follows at once: a browser on a touch device treats anything started
+// after a wait as not the person's own action and can drop it.  So nothing is
 // fetched on the tap.  What can be known beforehand is asked when the pane
 // opens (/api/code-download/info): a server that cannot build the zip, or one
 // that refuses this device, switches the button off and says why, because a
 // link with a file name saves whatever comes back under that name, an error
 // message included.
+//
+// In the home-screen app on an iPhone or iPad a link saves nothing (see
+// vnHomeScreenApp in utils.js): a followed link is taken by the app-wide rule
+// for that app and held for a second tap, which a hidden link has no way to
+// ask for, so one tap did nothing at all.  There the zip is fetched when the
+// pane opens, the button reads "Getting it ready…" until the file is in hand,
+// and the tap opens the share sheet with it: "Save to Files" asks where it
+// goes, "Copy" puts it on the clipboard.
 //
 // The card carries its own class names for the list: the Sync section redraws
 // every `.gsx-rows` inside a `.gsx-card` with its own rows on a status change.
@@ -477,6 +485,14 @@ var _CODE_DOWNLOAD_URL = '/api/code-download';
 var _CODE_DOWNLOAD_NAME = 'DevelopNode-code.zip';
 function _codeDownloadGo(btn) {
   if (!btn || btn.disabled) return;
+  var card = btn.closest('.cdl-card');
+  if (typeof vnHomeScreenApp === 'function' && vnHomeScreenApp()) {
+    // The file is in hand (fetched when the pane opened): the sheet opens inside this tap.
+    if (card && card._cdlFile && vnShareFile(card._cdlFile)) return;
+    // No share sheet for this file: a separate browser view, so the app stays where it is.
+    window.open(_CODE_DOWNLOAD_URL, '_blank');
+    return;
+  }
   var a = document.createElement('a');
   a.href = _CODE_DOWNLOAD_URL;
   a.download = _CODE_DOWNLOAD_NAME;
@@ -489,8 +505,22 @@ function _codeDownloadGo(btn) {
 function _codeDownloadOff(card, why) {
   var btn = card.querySelector('.cdl-go');
   var hint = card.querySelector('.cdl-hint');
-  if (btn) btn.disabled = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Download'; }
   if (hint) hint.textContent = why;
+}
+// Home-screen app only: the zip, in hand before the tap.
+function _codeDownloadPrepare(card) {
+  var btn = card.querySelector('.cdl-go');
+  fetch(_CODE_DOWNLOAD_URL, { credentials: 'same-origin' }).then(function(r) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.blob();
+  }).then(function(b) {
+    if (!card.isConnected) return;
+    card._cdlFile = new File([b], _CODE_DOWNLOAD_NAME, { type: 'application/zip' });
+    if (btn) { btn.textContent = 'Download'; btn.disabled = false; }
+  }).catch(function() {
+    if (card.isConnected) _codeDownloadOff(card, 'The code could not be fetched.');
+  });
 }
 function openCodeDownload() {
   var overlay = document.getElementById('pm-overlay');
@@ -510,6 +540,12 @@ function openCodeDownload() {
   requestAnimationFrame(function() { var c = overlay.querySelector('.pm-card'); if (c) c.classList.remove('pm-enter'); });
   overlay.onclick = function(e) { if (e.target === overlay) _closePm(); };
   var card = overlay.querySelector('.cdl-card');
+  var inApp = typeof vnHomeScreenApp === 'function' && vnHomeScreenApp();
+  if (inApp) {
+    var go = card.querySelector('.cdl-go');
+    go.disabled = true;
+    go.textContent = 'Getting it ready…';
+  }
   fetch(_CODE_DOWNLOAD_URL + '/info').then(function(r) {
     if (r.status === 403) return { ok: false, error: 'Downloading the code is only available from your own devices.' };
     // The page reaches a browser before its server restarts: no such address yet.
@@ -517,8 +553,9 @@ function openCodeDownload() {
     if (!r.ok) return { ok: false, error: 'The code cannot be downloaded right now.' };
     return r.json();
   }).then(function(d) {
-    if (!card.isConnected || (d && d.ok)) return;
-    _codeDownloadOff(card, (d && d.error) || 'The code cannot be downloaded right now.');
+    if (!card.isConnected) return;
+    if (!(d && d.ok)) { _codeDownloadOff(card, (d && d.error) || 'The code cannot be downloaded right now.'); return; }
+    if (inApp) _codeDownloadPrepare(card);
   }).catch(function() {
     if (card.isConnected) _codeDownloadOff(card, 'The code cannot be downloaded right now.');
   });

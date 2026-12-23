@@ -152,6 +152,9 @@ function _codeFileName(code) {
 
 // Saves the block as a file.  iOS Safari honours <a download> on a blob link
 // (it offers Files / Downloads); a text/plain type keeps it from opening as a page.
+// The home-screen app saves nothing from a link (vnHomeScreenApp in utils.js),
+// and a fresh blob link per tap never matches the one that app's rule is
+// holding, so there the text goes to the share sheet, inside the tap.
 function _makeDownloadBar(text, code) {
   const btn = document.createElement('button');
   btn.type = 'button';
@@ -160,6 +163,8 @@ function _makeDownloadBar(text, code) {
   btn.onclick = (e) => {
     e.stopPropagation();
     e.preventDefault();
+    if (typeof vnHomeScreenApp === 'function' && vnHomeScreenApp()
+        && vnShareFile(new File([text], _codeFileName(code), { type: 'text/plain' }))) return;
     const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
     const a = document.createElement('a');
     a.href = url;

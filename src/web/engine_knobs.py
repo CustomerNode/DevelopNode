@@ -55,6 +55,11 @@ KNOBS = [
      "Set to 0 to turn off both Smart Start rules, whatever the smart_start_bar and smart_start_depth preferences say: the bar a session states before its first edit (what done means and what will prove it), and Code Pipeline's depth rule run on the session's own edits. The test suite sets it to 0."),
     ("VIBENODE_SMART_START_WATCH_FILE", "Tests before done", "",
      "Where the two Smart Start rules record what they saw while they only observe (default: data/smart_start_watch.jsonl)."),
+    # Safeguards: a correction turned into a check (src/engine/safeguards.py)
+    ("VIBENODE_SAFEGUARDS", "Tests before done", "1",
+     "Set to 0 to turn off the safeguards a project's sessions propose after work is sent back: nothing approved is asked, no Approve button is added to a summary, the note that rides with a Problem reply is left out, and the notes budget is not kept. The test suite sets it to 0."),
+    ("VIBENODE_SAFEGUARDS_DIR", "Tests before done", "",
+     "Where the safeguards, their cases and their counts are kept (default: data/safeguards)."),
     # Stall watchdog (health_monitor.py jobs 1-3)
     ("VIBENODE_STALL_MINUTES", "Stall watchdog", "10",
      "Minutes of zero output before a WORKING session counts as stalled."),
@@ -122,6 +127,8 @@ KNOBS = [
      "Set to 0 to stop the ChatGPT bridge saving a picture and a copy of the page when a send goes wrong. On: a capture is removed after 7 days, 20 files are kept at most, and none is taken of a page that could be a sign-in."),
     ("VIBENODE_CHATGPT_DEBUG_DIR", "ChatGPT bridge", "",
      "Folder the ChatGPT bridge keeps those captures in (default: data/chatgpt-debug, never published). The test suite points it at a temporary folder."),
+    ("VIBENODE_CHATGPT_SENDS_FILE", "ChatGPT bridge", "",
+     "File the ChatGPT bridge keeps its record of sends in: which chat each message went to and whether it went out, by the message's closing mark, never its text (default: data/chatgpt-sends.json, never published). Set to 0 to keep the record in memory only, which a restart loses; the test suite does."),
     # Durable Jobs
     ("VIBENODE_DURABLE_JOBS", "Durable Jobs", "1",
      "Set to 0 to stop the supervisor that relaunches long jobs after a reboot."),

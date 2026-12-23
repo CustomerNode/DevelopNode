@@ -330,6 +330,20 @@ def _project_switch_log_per_test(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _task_waits_per_test(tmp_path_factory, monkeypatch):
+    """What tasks wait on, and who gave each Complete, is kept under data/
+    (src/web/task_waits.py).  A test that marks a task Complete writes to a
+    test folder, never to the real one, and never sees another test's record."""
+    try:
+        from web import task_waits
+    except Exception:
+        yield
+        return
+    monkeypatch.setattr(task_waits, "_DIR", _box_path(tmp_path_factory) / "task_waits")
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_daemon_home(request, tmp_path_factory, monkeypatch):
     """Redirect ``Path.home()`` to a per-session tmp dir so daemon-owned state
     files land in a sandbox instead of the user's real ``~/.claude/``.
@@ -554,6 +568,9 @@ os.environ["VIBENODE_CARD_PICTURES"] = "0"
 # The ChatGPT bridge clears old captures on every status check and send: the
 # suite's checks must clear a folder of their own, never the machine's.
 os.environ["VIBENODE_CHATGPT_DEBUG_DIR"] = os.path.join(tempfile.gettempdir(), "vibenode-test-chatgpt-debug")
+# The bridge keeps which chat each send went to in a file (data/chatgpt-sends.json):
+# the suite's made-up sends are remembered in memory only, never in the machine's file.
+os.environ["VIBENODE_CHATGPT_SENDS_FILE"] = "0"
 # A test that calls /api/restart must never leave a restart note where the
 # real Start page reads it (src/shared/planned_restart.py): the page would
 # say "restarting" and could start VibeNode by itself.
@@ -596,6 +613,10 @@ os.environ["VIBENODE_RISK_REVIEW"] = "0"
 # machine's preferences and the real history file of whoever runs the suite.
 # tests/test_done_bar.py turns them on against its own history files.
 os.environ["VIBENODE_SMART_START"] = "0"
+# The safeguards this machine's user approved for a project, and the notes
+# budget, are that project's own; a made-up turn must meet neither.
+# tests/test_safeguards.py turns them on against its own folder.
+os.environ["VIBENODE_SAFEGUARDS"] = "0"
 # The Publish gate's wait for edits in progress and its rerun of failed tests
 # read this repository's real working tree and start real pytest runs; off
 # here, and tests/test_publish_smart.py turns each on against its own fakes.

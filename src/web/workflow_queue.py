@@ -28,6 +28,7 @@ from pathlib import Path
 from shared.paths import DATA_DIR
 
 from . import feed as _feed
+from . import task_waits as _tw
 
 GROUP_RANK = {"needs": 0, "working": 1, "new": 2, "standby": 3, "done": 4}
 LABEL = dict(_feed.LABEL, new="Not started")
@@ -56,12 +57,23 @@ def _session_row(it: dict) -> dict:
             "eta_minutes": it.get("eta_minutes"), "ts": it.get("ts") or 0, "card": it.get("card")}
 
 
-def _task_row(t: dict, kids: list, sessions: dict, items: dict) -> dict:
+def _task_row(t: dict, kids: list, sessions: dict, items: dict, waits: dict | None = None) -> dict:
     own = [items[s] for s in sessions.get(t["id"], []) if s in items]
     own.sort(key=lambda it: (_feed.RANK.get(it.get("verb"), 99), -(it.get("ts") or 0)))
     kid_rows = [_task_row(k, [], sessions, items) for k in kids]
     verb = task_verb([it.get("verb") for it in own], [k["verb"] for k in kid_rows], t.get("status"))
     most = own[0] if own else None
+    row = _row(t, verb, most, own, kid_rows)
+    if waits is not None:
+        # What it waits on and what it unblocks (src/web/task_waits.py).  A
+        # task with a linked session has started, card or no card.
+        began = row["has_session"] or bool(sessions.get(t["id"]))
+        row["wait"] = _tw.describe(waits["data"], t["id"], waits["statuses"], waits["titles"], began,
+                                   hold=waits.get("hold") or "")
+    return row
+
+
+def _row(t: dict, verb: str, most, own: list, kid_rows: list) -> dict:
     return {
         "id": t["id"], "title": t.get("title") or "", "verb": verb, "group": group_of(verb), "label": LABEL.get(verb, verb),
         "old_status": t.get("status"), "position": t.get("position") or 0,
@@ -73,12 +85,14 @@ def _task_row(t: dict, kids: list, sessions: dict, items: dict) -> dict:
     }
 
 
-def build(tasks: list, children: dict, sessions: dict, items: dict, order: list) -> list:
+def build(tasks: list, children: dict, sessions: dict, items: dict, order: list, waits: dict | None = None) -> list:
     """The queue rows.  *tasks*: top-level task dicts in board position
     order; *children*: parent id -> its child task dicts; *sessions*: task
     id -> the session ids linked to it; *items*: session id -> its feed
-    item; *order*: the saved task-id order."""
-    rows = [_task_row(t, children.get(t["id"], []), sessions, items) for t in tasks]
+    item; *order*: the saved task-id order; *waits*: what
+    ``task_waits.describe`` needs (``data``, ``statuses``, ``titles``,
+    ``hold``), or None to leave waits out."""
+    rows = [_task_row(t, children.get(t["id"], []), sessions, items, waits) for t in tasks]
     pos = {tid: i for i, tid in enumerate(order)}
     rows.sort(key=lambda r: (GROUP_RANK.get(r["group"], 9), pos.get(r["id"], 10 ** 9), r["position"]))
     return rows
@@ -148,6 +162,14 @@ Keep your own summary card about the whole task: which parts are done, which wai
 SUBSESSION_BRIEF = """## You are a subsession of this task
 
 Parent task id: {parent_task_id}; your part: "{title}". Do this part and nothing else. When it needs the person (a pick, a review, a sign-off), ask on your summary card and end the turn; the person answers on it. When you reach a conclusion, end your message with a short summary the orchestrator can act on and, on the line after it, the marker `<!-- subsession:report -->` so it reaches the orchestrator's inbox. Never open subsessions of your own."""
+
+
+# The first message of a task's orchestrator session, whoever starts it: the
+# Start button (the browser reads it from /api/queue/tasks/<id>/prompt) or an
+# automatic start (src/web/task_autostart.py).
+ORCHESTRATOR_START = ("Run this task as its orchestrator: split it into parts, open a subsession for each part "
+                      "that will need the person, use subagents for the rest, and keep your summary card about "
+                      "the whole task.")
 
 
 def orchestrator_prompt(task_id: str, session_id: str) -> str:

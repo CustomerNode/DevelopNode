@@ -86,10 +86,10 @@ class TestAskValidation:
 
     def test_empty_prompt(self):
         r = cg.ask("")
-        # ask() always returns chat_url (its documented return shape since the
-        # per-conversation targeting change); "" when no conversation was used.
+        # ask() always returns chat_url ("" when no conversation was used) and
+        # says whether the message was sent, so a caller never sends twice.
         assert r == {"ok": False, "result": None, "error": "Empty prompt.",
-                     "chat_url": ""}
+                     "chat_url": "", "sent": "no"}
 
     def test_whitespace_prompt(self):
         r = cg.ask("   \n\t ")
@@ -260,8 +260,13 @@ class _Msgs:
 
 
 class ReplyPage:
-    def __init__(self, answers, users, stop=False):
+    def __init__(self, answers, users, stop=False, answer_last=True):
         self.answers, self.users, self.stop = answers, users, stop
+        self.answer_last = answer_last      # the newest answer stands after the newest message
+
+    def evaluate(self, js, arg=None):
+        assert js == cg._ORDER_JS, "the only thing these checks ask the page"
+        return self.answer_last if (self.users and self.answers) else None
 
     def locator(self, sel):
         if sel == cg.SEL_ASSISTANT_MSG:
@@ -336,6 +341,29 @@ class TestCheckReply:
         shown = PROMPT[:80].replace(" ", "\n  ") + " … Show more"
         page = ReplyPage(["old", "new"], [shown])
         assert cg._check_reply(page, "old", "old ask", PROMPT, True) == ("", "new")
+
+    def test_an_answer_standing_above_the_message_is_an_earlier_messages(self):
+        # the newest answer changed (it was redrawn), but it stands before the
+        # message just sent: this message has no answer yet
+        page = ReplyPage(["old, redrawn"], ["old ask", PROMPT], answer_last=False)
+        problem, text = cg._check_reply(page, "old", "old ask", PROMPT, True)
+        assert "has not answered this message yet" in problem and text == ""
+
+    def test_nothing_of_another_messages_answer_is_handed_over(self):
+        for page, old_user in ((ReplyPage(["old", "new"], ["old ask"]), "old ask"),
+                               (ReplyPage(["old", "new"], ["a different message entirely"]), "old ask")):
+            assert cg._check_reply(page, "old", old_user, PROMPT, True)[1] == ""
+
+    def test_a_page_that_marks_no_message_as_the_persons_is_read_only_by_a_closing_mark(self):
+        mark = "DONE-7c1e22"
+        plain = ReplyPage(["old", "new"], [])
+        problem, text = cg._check_reply(plain, "old", "", PROMPT, True)
+        assert "could not be tied to this message" in problem and text == ""
+        ended = "new\n" + mark
+        marked = ReplyPage(["old", ended], [])
+        assert cg._check_reply(marked, "old", "", PROMPT, True, mark, ended) == ("", ended)
+        problem, text = cg._check_reply(ReplyPage(["old", "new, no mark"], []), "old", "", PROMPT, True, mark, "")
+        assert "could not be tied to this message" in problem and text == ""
 
 
 

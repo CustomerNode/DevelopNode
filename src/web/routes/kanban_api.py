@@ -184,6 +184,36 @@ def _task_response(task):
     return task
 
 
+def _board_and_folder(task=None):
+    """The board a task is on (its own record says) and the encoded folder
+    that board's sessions run in, when this request names that project."""
+    board = getattr(task, "project_id", "") or _get_project_id()
+    try:
+        from ..config import resolve_project_alias
+        from .sessions_api import _listing_project
+        folder = _listing_project(_requested_project())
+        if resolve_project_alias(folder) != board:
+            folder = ""
+    except Exception:
+        folder = ""
+    return board, folder
+
+
+def _after_status(repo, task, new_status, by):
+    """Tasks that wait on tasks (src/web/task_waits.py): record who gave a
+    Complete, then start what it released.  *by* is ``person`` for the
+    routes the board's own buttons use and ``session`` for the AI status
+    route.  Never fails the route that moved the task."""
+    try:
+        from .. import task_autostart
+        board, folder = _board_and_folder(task)
+        status = new_status.value if hasattr(new_status, "value") else str(new_status)
+        task_autostart.status_changed(current_app._get_current_object(), repo, board, folder,
+                                      getattr(task, "id", ""), status, by)
+    except Exception:
+        logging.getLogger(__name__).debug("task waits: the status hook failed", exc_info=True)
+
+
 def _build_task_tree_summary(repo, project_id, max_depth=4):
     """Build a compact text summary of the current task tree.
 
@@ -571,6 +601,7 @@ def update_task(task_id):
         new_status = data.pop("status", None)
         if new_status and new_status != task.status.value:
             task = transition_task(repo, task_id, new_status, force=True)
+            _after_status(repo, task, new_status, "person")
 
         # Update remaining fields (title, description, verification_url, etc.)
         if data:
@@ -590,7 +621,14 @@ def delete_task(task_id):
     """Delete a task and all its children (cascade)."""
     try:
         repo = _get_repo()
+        gone = repo.get_task(task_id)
         repo.delete_task(task_id)
+        if gone is not None:
+            try:
+                from .. import task_waits
+                task_waits.forget(gone.project_id, task_id)
+            except Exception:
+                pass
         _emit("kanban_board_refresh", {})
         return jsonify({"ok": True})
     except Exception as e:
@@ -618,6 +656,7 @@ def move_task(task_id):
         old_status = data.get("old_status", "")
         repo = _get_repo()
         updated = transition_task(repo, task_id, new_status, force=force)
+        _after_status(repo, updated, new_status, "person")
 
         # Only emit moved (not updated too — both trigger full board refresh)
         _emit("kanban_task_moved", {
@@ -1693,6 +1732,8 @@ def ai_status_change(task_id):
             return jsonify({"error": "Task not found"}), 404
 
         updated = transition_task(repo, task_id, new_status, force=False)
+        # A Complete a session gives meets no wait until the person confirms it.
+        _after_status(repo, updated, new_status, "session")
         _emit("kanban_task_updated", updated)
         return jsonify({"ok": True, "task": _task_response(updated)})
     except ValueError as e:
@@ -2473,6 +2514,25 @@ def _queue_sessions(repo, tasks, sessions_project):
     return out
 
 
+def _waits_view(board, folder, all_tasks):
+    """What the queue's rows need to say what each task waits on
+    (``task_waits.describe``), or None when nothing on the board waits and no
+    Complete is on record, so a board without waits costs one file read."""
+    from .. import task_autostart, task_waits
+    data = task_waits.load(board)
+    if not data["waits"] and not data["given"]:
+        return None
+    statuses = {t.id: t.status.value for t in all_tasks}
+    titles = {t.id: t.title or "" for t in all_tasks if not t.parent_id}
+    hold = ""
+    if any(task_waits.released(data, tid, statuses) and tid not in data["started"] for tid in data["waits"]):
+        try:
+            hold = task_autostart.hold_reason(current_app.session_manager, task_autostart._cwd(folder or data["folder"]))
+        except Exception:
+            hold = ""
+    return {"data": data, "statuses": statuses, "titles": titles, "hold": hold}
+
+
 @bp.route("/api/queue")
 def api_queue():
     """The Workflow queue: top-level tasks in the person's order, each with
@@ -2494,7 +2554,8 @@ def api_queue():
     sessions = _queue_sessions(repo, all_tasks, sessions_project)
     filed = {sid for ids in sessions.values() for sid in ids}
     items = {it["session_id"]: it for it in feed_items(sessions_project)}
-    rows = wq.build(tasks, children, sessions, items, wq.load_order(sessions_project))
+    rows = wq.build(tasks, children, sessions, items, wq.load_order(sessions_project),
+                    waits=_waits_view(project_id, sessions_project, all_tasks))
     return jsonify({"project": sessions_project, "tasks": rows, "unfiled": wq.unfiled(items, filed)})
 
 
@@ -2530,9 +2591,7 @@ def api_queue_prompt(task_id):
         return jsonify({"error": "Task not found"}), 404
     return jsonify({
         "task_id": task_id, "name": task.title,
-        "prompt": ("Run this task as its orchestrator: split it into parts, open a subsession for each part "
-                   "that will need the person, use subagents for the rest, and keep your summary card about "
-                   "the whole task."),
+        "prompt": wq.ORCHESTRATOR_START,
         "system_prompt": context + "\n\n" + wq.orchestrator_prompt(task_id, session_id),
     })
 
@@ -2586,3 +2645,105 @@ def api_queue_subsession(task_id):
         child = repo.get_task(child.id)
     _emit("kanban_task_created", child)
     return jsonify({"ok": True, "task_id": child.id, "session_id": new_id, "parent_task_id": task_id})
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Tasks that wait on tasks (src/web/task_waits.py, src/web/task_autostart.py)
+# ═══════════════════════════════════════════════════════════════════════════
+
+def _waits_board(repo, task):
+    from .. import task_autostart
+    return task_autostart.board_view(repo, task.project_id)
+
+
+def unblocks_by_session(sessions_project):
+    """session id -> how many unfinished tasks wait, directly or through
+    others, on the task that session works for (its own task, or the task
+    its part belongs to).  Empty when nothing on the board waits; the board
+    is read only then."""
+    from .. import task_waits
+    from ..config import resolve_project_alias
+    board = resolve_project_alias(sessions_project)
+    data = task_waits.load(board)
+    if not data["waits"]:
+        return {}
+    repo = _get_repo()
+    got = repo.get_board(board)
+    all_tasks = [t for group in (got.get("tasks") or {}).values() for t in group]
+    statuses = {t.id: t.status.value for t in all_tasks}
+    waited_on = {u for ids in data["waits"].values() for u in ids}
+    counts = {u: len([d for d in task_waits.unblocks_all(data["waits"], u)
+                      if statuses.get(d) not in (task_waits.COMPLETE, None)]) for u in waited_on}
+    relevant = [t for t in all_tasks if t.id in counts or t.parent_id in counts]
+    top_of = {t.id: (t.id if t.id in counts else t.parent_id) for t in relevant}
+    out = {}
+    for tid, sids in _queue_sessions(repo, relevant, sessions_project).items():
+        n = counts.get(top_of.get(tid), 0)
+        for sid in sids:
+            if n > out.get(sid, 0):
+                out[sid] = n
+    return out
+
+
+@bp.route("/api/queue/tasks/<task_id>/waits")
+def api_task_waits(task_id):
+    """What a task waits on and what it unblocks, plus the tasks it could
+    wait on without making a circle (for a picker)."""
+    from .. import task_waits
+    repo = _get_repo()
+    task = repo.get_task(task_id)
+    if task is None:
+        return jsonify({"error": "Task not found"}), 404
+    view = _waits_board(repo, task)
+    data = task_waits.load(task.project_id)
+    out = task_waits.describe(data, task_id, view["statuses"], view["tops"], view["has_session"](task_id))
+    current = data["waits"].get(task_id) or []
+    out["task_id"] = task_id
+    out["can_wait"] = task_id in view["tops"]
+    out["candidates"] = [
+        {"id": tid, "title": title, "status": view["statuses"].get(tid), "waits": tid in current}
+        for tid, title in view["tops"].items()
+        if tid != task_id and not task_waits.circle(data["waits"], task_id, [tid])]
+    return jsonify(out)
+
+
+@bp.route("/api/queue/tasks/<task_id>/waits", methods=["POST"])
+def api_task_waits_save(task_id):
+    """Save what a task waits on: ``{waits_on: [task ids]}`` (an empty list
+    clears it).  A circular wait is refused (409) with the tasks that form
+    it; nothing is saved then.  Saving starts nothing: an automatic start
+    follows a Complete given after the list was saved."""
+    from .. import task_waits
+    repo = _get_repo()
+    task = repo.get_task(task_id)
+    if task is None:
+        return jsonify({"error": "Task not found"}), 404
+    data = request.get_json(silent=True) or {}
+    view = _waits_board(repo, task)
+    board, folder = _board_and_folder(task)
+    saved, err = task_waits.set_waits(board, task_id, data.get("waits_on"), view["tops"], folder=folder)
+    if err:
+        return jsonify(err), 409 if err.get("code") == "circle" else 400
+    out = task_waits.describe(task_waits.load(board), task_id, view["statuses"], view["tops"],
+                              view["has_session"](task_id))
+    out.update({"ok": True, "task_id": task_id})
+    _emit("kanban_task_updated", task)
+    return jsonify(out)
+
+
+@bp.route("/api/queue/tasks/<task_id>/confirm-complete", methods=["POST"])
+def api_task_confirm_complete(task_id):
+    """The person confirms a Complete a session gave, so it meets the waits
+    on this task and starts what that releases."""
+    from .. import task_autostart, task_waits
+    repo = _get_repo()
+    task = repo.get_task(task_id)
+    if task is None:
+        return jsonify({"error": "Task not found"}), 404
+    if task.status != TaskStatus.COMPLETE:
+        return jsonify({"error": "This task is not Complete."}), 409
+    board, folder = _board_and_folder(task)
+    task_waits.confirm(board, task_id)
+    task_autostart._in_background(current_app._get_current_object(), board, folder)
+    _emit("kanban_task_updated", task)
+    return jsonify({"ok": True, "task_id": task_id})

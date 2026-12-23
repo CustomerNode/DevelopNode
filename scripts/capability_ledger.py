@@ -1058,6 +1058,45 @@ def headline(ledger, now=None, prices=None) -> dict:
             "verified_means": VERIFIED_WORDS[VERIFIED_MEANING]}
 
 
+def safeguard_lines() -> dict:
+    """What the approved safeguards cost (``src/engine/safeguards.py``): for
+    each one how often it caught something, how often it was let through
+    (its false alarms) and the wait its checks added; what is listed for
+    review; and each project's notes against their limit.  Empty parts when
+    nothing is on record or the record cannot be read."""
+    try:
+        from engine import safeguards as sg
+        if not sg.on():
+            return {"cost": [], "review": [], "notes": []}
+        notes = [dict(row, project=str(proj)) for proj, _reg in sg._all() for row in sg.notes_state(proj)]
+        return {"cost": sg.cost(), "review": sg.review(), "notes": notes}
+    except Exception:   # noqa: BLE001 - the scoreboard is still drawn without this part
+        return {"cost": [], "review": [], "notes": []}
+
+
+def _safeguards_html(data: dict) -> str:
+    e = html.escape
+    name = lambda p: Path(p).name  # noqa: E731
+    listed = {r["id"]: "; ".join(k for k, _v in r["reasons"]) for r in data["review"]}
+    if data["cost"]:
+        rows = [f"<tr><td>{e(name(r['project']))}</td><td>{e(r['what'])}<div class=s>{e(r['kind'].replace('_', ' '))}"
+                f"{', retired' if r['state'] == 'retired' else ''}</div></td><td>{e(r['class'])}</td>"
+                f"<td>{r['fired']}</td><td>{r['let_through']}</td>"
+                f"<td>{r['wait_seconds']:.2f} s over {r['asked']} checks"
+                + (f"<div class=s>each run about {r['each_run_seconds']} s</div>" if r.get("each_run_seconds") else "")
+                + f"</td><td>{e(listed.get(r['id'], ''))}</td></tr>" for r in data["cost"]]
+        table = _table(("Project", "Safeguard", "Class", "Caught something", "Let through by you (false alarms)",
+                        "Wait added", "Listed for review"), rows)
+    else:
+        table = "<p class=lead>No approved safeguards yet.</p>"
+    notes = "".join(f"<li>{e(name(n['project']))}, {e(n['file'])}: {n['size']:,} of {n['limit']:,} bytes"
+                    f"{' (over its limit)' if n['over'] else ''}</li>" for n in data["notes"])
+    return ("<h2>Safeguards: what each one costs</h2>\n"
+            "<p class=lead>A safeguard is a check you approved after sending work back. A serious one is never "
+            "listed for review only because it stays silent.</p>\n" + table
+            + (f"\n<h2>Notes against their limit</h2>\n<ul class=s>{notes}</ul>" if notes else ""))
+
+
 def report_html(ledger, now=None, prices=None) -> str:
     e = html.escape
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -1125,6 +1164,7 @@ li{{margin:2px 0}}
 <h2>By model and reasoning level</h2>
 <p class=lead>A view to read. Nothing switches a default from it. A request is filed under the model that wrote most of its output.</p>
 {_table(_COUNT_HEAD, rows_m)}
+{_safeguards_html(safeguard_lines())}
 <h2>How it is counted (definition {UNIT_VERSION})</h2>
 <ul class=s>
 <li>A capability is one request of yours, read from your own messages. One message opens one request, however much it lists. Whatever you send while a request is open is steering on it.</li>
@@ -1175,6 +1215,9 @@ def main(argv=None) -> int:
                   f"came back {line['came_back']:2d}  by reply {line['came_back_reply']:2d}  "
                   f"hours {line['active_hours']:5.1f}  "
                   f"min each {each.get('minutes', 0):5.1f}")
+        for r in safeguard_lines()["cost"]:
+            print(f"safeguard {r['id']}  stopped {r['fired']:3d}  let through {r['let_through']:2d}  "
+                  f"wait {r['wait_seconds']:.2f}s over {r['asked']} checks  {r['what']}")
     print(f"{len(ledger)} requests, {sum(1 for r in ledger if r.get('delivered_at'))} delivered -> {out}")
     return 0
 

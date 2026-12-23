@@ -1967,3 +1967,23 @@ html[data-finish="hairline"] body #live-log .lm.lm-answered > .hl-edge .hl-do.hl
 .lm.skim > .lm-asked:has(+ .lm-answer) { border-top-color: rgba(var(--bt), .07) !important; padding-top: 20px !important; padding-bottom: 6px !important; }
 .lm.skim > .lm-asked + .lm-answer { border-top-color: transparent !important; padding-top: 12px !important; }
 .lm.skim > .lm-asked + .lm-answer::after { display: none !important; }
+
+/* The bar inside Checked: what done means and each proof, read from the
+   session's record.  It closes the section under a hairline, in the section's
+   own quiet type: a recap, so no box, no colour of its own and nothing to
+   press.  The label is the section labels' voice; a proof left out is struck
+   through; a proof not shown keeps the open circle the lists already use.
+   The gaps are set here outright: the thread gives every paragraph and list
+   its own, and a summary opened full screen leaves the thread, so without
+   them the block would be spaced one way in the thread and another outside. */
+.lm .lm-checked .lm-barin { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(var(--bt), .07); }
+.lm .lm-checked .lm-barin:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.lm .lm-barlbl { margin: 0; font-size: 12px; font-weight: 500; line-height: 1.4; color: var(--text-faint); }
+.lm .lm-barin > :is(.lm-barmeans, .lm-barrows, .lm-barchg, .lm-barnone) { margin: 7px 0 0 !important; }
+.lm .lm-barmeans { font-size: 13.5px; line-height: 1.55; color: var(--text-primary); }
+.lm .lm-barmeans .late { font-size: 12.5px; color: var(--text-muted); }
+.lm .lm-barin code { font-size: 12.5px; overflow-wrap: anywhere; }
+.lm .lm-barrows li.dropped .w > .t { text-decoration: line-through; color: var(--text-muted); }
+.lm .lm-barrows li.not_proven .y { color: var(--text-secondary); }
+.lm .lm-barchg { font-size: 13px; line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
+.lm .lm-barnone { font-size: 13.5px; line-height: 1.55; color: var(--text-secondary); }

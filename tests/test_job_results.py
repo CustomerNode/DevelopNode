@@ -135,7 +135,8 @@ def test_ok_with_nothing_left_finishes_silently_and_keeps_its_measures(w):
     assert rec["state"] == "finished" and rec["reason"] == ""
     assert rec["result"]["processed"] == 40 and rec["result"]["cost_usd"] == 0.25
     assert rec["result"]["external"] == {"pages_fetched": 120}
-    assert rec["run_seconds"] == int(w.now - rec["registered_at"]) and rec["run_seconds"] > 0
+    assert 0 <= rec["run_seconds"] < 5, \
+        "it ended at once: the ten minutes before a pass found it are not time it ran"
     assert w.sm.pushes == [] and w.sm.emitted == [] and len(w.launches) == 1
 
 
@@ -197,7 +198,8 @@ def test_a_safe_job_is_relaunched_and_finishes_without_a_notice(w):
     assert d["action"] == "relaunch" and len(w.launches) == 2
     rec = w.job()
     assert rec["state"] == "relaunched" and rec["result"]["processed"] == 40
-    assert rec["relaunches_without_progress"] == 0 and rec["result_tries"] == 0
+    assert rec["relaunches_without_progress"] == 1 and rec["result_tries"] == 0, \
+        "a relaunch the job asked for is counted like any other"
     assert w.launches[1][1] != w.launches[0][1], "the new launch writes its own log"
 
     # The new launch is running: the result of the run before is not read again.
@@ -404,7 +406,7 @@ def test_a_job_that_appends_to_one_log_is_not_judged_by_its_earlier_ending(w):
     w.procs = []
     d = tick(w, sup, 30)
     assert d["action"] == "relaunch" and "process absent" in d["reason"]
-    assert w.job()["relaunches_without_progress"] == 1
+    assert w.job()["relaunches_without_progress"] == 2, "one count: the relaunch it asked for, then this one"
 
     w.result(state="ok", processed=100, remaining=0)
     assert tick(w, sup)["action"] == "finish" and w.job()["result"]["processed"] == 100
@@ -461,3 +463,490 @@ def test_a_record_relaunched_before_the_log_was_noted_keeps_the_old_comparison(w
     d = tick(w, sup)
     assert d["action"] == "relaunch" and "no progress" in d["reason"]
     assert dj.output_since_relaunch(w.job()) >= 0
+
+
+# ── Guarantees, each held on every path that could break it ──────────────
+
+CMD = "python -u sources.py --all"
+
+
+def by_id(decisions):
+    return {d["id"]: d for d in decisions}
+
+
+def test_no_later_launch_is_judged_by_an_earlier_ending_on_one_log(w):
+    """Every relaunch starts a fresh boundary in a log that is appended to,
+    whether or not the launch before it reached its done test."""
+    log = w.dir / "fixed.log"
+    w.register(log_path=str(log), done_test="ALL DONE")
+    w.write("ALL DONE\n")
+    sup = w.supervisor()
+    assert tick(w, sup)["action"] == "finish"
+    dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg)     # launch 2
+    assert tick(w, sup)["action"] == "relaunch"                        # it died: launch 3
+    w.procs = [CMD]
+    d = tick(w, sup, 30)
+    assert d["action"] == "alive" and w.job()["state"] == "relaunched", \
+        "launch 3 wrote nothing: launch 1's ALL DONE is not its ending"
+    w.procs = []
+    w.write("ALL DONE\n")
+    assert tick(w, sup, 30)["action"] == "finish"
+
+
+def test_a_result_from_two_launches_back_is_never_read_again(w):
+    log = w.dir / "fixed.log"
+    w.register(log_path=str(log))
+    w.result(state="partial", relaunch=True, processed=40, remaining=60)
+    sup = w.supervisor()
+    assert tick(w, sup)["action"] == "relaunch"                        # the job asked
+    assert tick(w, sup)["action"] == "relaunch"                        # launch 2 died silent
+    d = tick(w, sup)                                                   # launch 3 died silent
+    assert "process absent" in d["reason"], "launch 1's result is not launch 3's: %r" % d
+
+
+def test_a_log_written_anew_is_read_whole(w):
+    """A done file the job rewrites (a state file) is not an appended log:
+    past the old boundary there may be nothing, and the ending is before it."""
+    log = w.dir / "fixed.log"
+    w.register(log_path=str(log), done_test="ALL DONE")
+    w.write("x" * 5000 + "\nALL DONE\n")
+    sup = w.supervisor()
+    assert tick(w, sup)["action"] == "finish"
+    dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg)
+    log.write_text("ALL DONE\n" + "y" * 6000 + "\n")                   # written anew, and longer
+    assert dj.output_since_relaunch(w.job()) == log.stat().st_size, "all of it is this launch's"
+    assert tick(w, sup, 30)["action"] == "finish", "the ending sits before the old boundary"
+
+
+def test_a_job_s_refusal_holds_without_its_done_marker(w):
+    """The job said repeating it is not safe.  That holds even when its
+    registered done test never matched."""
+    w.register(done_test="JOB DONE")
+    w.result(state="failed", relaunch=False, processed=3, remaining=9)
+    d = tick(w, w.supervisor())
+    assert d["action"] == "fail" and "did not ask to be relaunched" in d["reason"], d
+    assert len(w.launches) == 1 and w.job()["state"] == "failed"
+    assert [ev for ev, _ in w.sm.pushes] == ["job_needs_person"]
+
+
+def test_a_result_without_the_done_marker_waits_for_the_process_to_go(w):
+    w.register(done_test="JOB DONE")
+    w.result(state="failed", relaunch=False)
+    w.procs = [CMD]
+    assert tick(w, w.supervisor())["action"] == "alive"
+
+
+@pytest.mark.parametrize("ending", [
+    'RESULT {"state": "ok", "processed": 9, "remaining": 0}',
+    'RESULT {"state": "stopped"}',
+    'RESULT {"state": "failed", "needs_person": true}',
+    'RESULT {"state": "ok", "processed": 9',                           # cannot be read
+])
+def test_an_irreversible_step_is_kept_whatever_the_ending(w, ending):
+    """The step and the ending can both land between two passes.  The step is
+    kept on the record all the same, so a later launch with a new log is
+    still never relaunched blind."""
+    w.register(irreversible_after="charged the card")
+    w.write("charged the card\n" + ending + "\n")
+    sup = w.supervisor()
+    tick(w, sup)
+    assert w.job()["irreversible_seen_at"], "the step was passed: %r" % w.job()["state"]
+    dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg)     # a person's own decision
+    d = tick(w, sup)                                                   # the new launch died
+    assert d["action"] == "needs_person" and "irreversible" in d["reason"], d
+    assert len(w.launches) == 2
+
+
+def test_a_done_marker_with_an_irreversible_step_keeps_the_step_too(w):
+    w.register(done_test="ALL DONE", irreversible_after="charged the card")
+    w.write("charged the card\nALL DONE\n")
+    assert tick(w, w.supervisor())["action"] == "finish"
+    assert w.job()["irreversible_seen_at"]
+
+
+@pytest.mark.parametrize("line", [
+    'RESULT {"state": "ok", "processed": ' + "9" * 400 + "}",          # too large for a float
+    'RESULT {"state": "ok", "external": ' + "[" * 100_000,             # nested past any limit
+])
+def test_a_malformed_result_stops_no_other_job(w, line):
+    w.register()
+    dj.run_job(launch=w.launch, path=w.reg, name="healthy", command="python healthy.py",
+               cwd=str(w.dir), done_test="ALL DONE", job_id="ok", log_path=str(w.dir / "ok-{ts}.log"))
+    w.write(line + "\n")
+    w.procs = ["python healthy.py"]
+    w.now += 600
+    d = by_id(w.supervisor().tick())
+    assert d["ok"]["action"] == "alive"
+    assert d["src"]["action"] == "needs_person" and "cannot be read" in d["src"]["reason"]
+
+
+def test_one_job_s_broken_decision_leaves_the_others_supervised(w, monkeypatch):
+    w.register()
+    dj.run_job(launch=w.launch, path=w.reg, name="healthy", command="python healthy.py",
+               cwd=str(w.dir), done_test="ALL DONE", job_id="ok", log_path=str(w.dir / "ok-{ts}.log"))
+    real = dj.parse_progress
+    monkeypatch.setattr(dj, "parse_progress",
+                        lambda rec: 1 / 0 if rec["id"] == "src" else real(rec))
+    w.procs = ["python healthy.py", CMD]
+    w.now += 600
+    d = by_id(w.supervisor().tick())
+    assert d["ok"]["action"] == "alive" and d["src"]["action"] == "unknown"
+    assert w.job()["state"] == "running", "nothing is decided for the job that could not be read"
+
+
+def test_a_result_still_being_written_is_waited_for(w):
+    w.register()
+    w.write('RESULT {"state": "ok", "proc')                            # the line is not whole yet
+    w.procs = [CMD]
+    sup = w.supervisor()
+    d = tick(w, sup)
+    assert d["action"] == "alive" and w.job()["state"] == "running" and w.sm.pushes == []
+    w.write('essed": 9, "remaining": 0}\n')
+    w.procs = []
+    assert tick(w, sup, 30)["action"] == "finish" and w.sm.pushes == []
+
+
+def test_a_result_cut_short_reaches_a_person_once_the_process_is_gone(w):
+    w.register()
+    w.write('RESULT {"state": "ok", "proc')
+    assert tick(w, w.supervisor())["action"] == "needs_person"
+
+
+def test_a_first_result_is_not_progress_for_a_job_already_out_of_tries(w):
+    """Relaunches without progress are counted once, whichever way each was
+    asked for: a job that starts writing results gets no extra tries."""
+    w.register()
+    sup = w.supervisor()
+    for streak in (1, 2, 3):
+        assert tick(w, sup)["action"] == "relaunch"                    # died, wrote nothing
+        assert w.job()["relaunches_without_progress"] == streak
+    w.result(state="partial", relaunch=True)
+    d = tick(w, sup)
+    assert d["action"] == "needs_person" and len(w.launches) == 4, d
+
+
+def test_a_result_relaunch_and_a_silent_death_share_one_count(w):
+    w.register()
+    sup = w.supervisor()
+    w.result(state="failed", relaunch=True, processed=4, remaining=6)
+    assert tick(w, sup)["action"] == "relaunch"                        # first run: counts
+    assert tick(w, sup)["action"] == "relaunch"                        # died silent
+    w.result(state="failed", relaunch=True, processed=4, remaining=6)
+    assert tick(w, sup)["action"] == "relaunch"                        # same record again
+    assert w.job()["relaunches_without_progress"] == 3
+    assert tick(w, sup)["action"] == "needs_person" and len(w.launches) == 4
+
+
+def test_counts_from_an_earlier_launch_are_not_kept_as_this_ending_s(w):
+    w.register()
+    sup = w.supervisor()
+    w.result(state="partial", relaunch=True, processed=40, remaining=60)
+    assert tick(w, sup)["action"] == "relaunch"
+    w.write('RESULT {"state": "ok", "proc\n')
+    assert tick(w, sup)["action"] == "needs_person"
+    assert w.job()["result"] is None, "the launch that ended reported nothing readable"
+
+
+def test_a_relaunch_clears_the_ending_s_time(w):
+    w.register()
+    sup = w.supervisor()
+    w.result(state="ok", processed=9, remaining=0)
+    assert tick(w, sup)["action"] == "finish" and w.job()["ended_at"]
+    rec, _ = dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg)
+    assert rec["ended_at"] is None and rec["run_seconds"] is None
+
+
+def test_run_time_is_the_time_it_ran_not_the_time_since_it_was_registered(w):
+    """Seen running for ten minutes, then the machine is off for a day and the
+    job is found ended: it ran ten minutes."""
+    w.register()
+    w.procs = [CMD]
+    sup = w.supervisor()
+    assert tick(w, sup, 600)["action"] == "alive"
+    w.procs = []
+    w.result(state="ok", processed=9, remaining=0)
+    assert tick(w, sup, 86_400)["action"] == "finish"
+    assert 590 <= w.job()["run_seconds"] <= 700, w.job()["run_seconds"]
+
+
+def test_run_time_adds_up_over_relaunches_and_leaves_the_waits_out(w):
+    w.register()
+    w.procs = [CMD]
+    sup = w.supervisor()
+    assert tick(w, sup, 300)["action"] == "alive"
+    w.procs = []
+    w.result(state="partial", relaunch=True, processed=4, remaining=6)
+    assert tick(w, sup, 7_200)["action"] == "relaunch"                 # found two hours later
+    w.procs = [CMD]
+    launched = w.job()["last_launch_at"]
+    w.now = launched + 200
+    assert sup.tick()[0]["action"] == "alive"
+    w.procs = []
+    w.result(state="ok", processed=10, remaining=0)
+    w.now = launched + 9_000
+    assert sup.tick()[0]["action"] == "finish"
+    assert 480 <= w.job()["run_seconds"] <= 620, w.job()["run_seconds"]
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ('{"state": "ok", "remaining": null, "note": null, "external": null}', {"state": "ok", "relaunch": False}),
+    ('{"state": "ok", "relaunch": null}', None),                       # safety is never guessed
+    ('{"state": "ok", "needs_person": null}', None),
+])
+def test_null_means_not_given_except_for_the_two_switches(raw, expected):
+    got = dj.parse_result(raw)
+    assert (got == expected) if expected else got.get("unreadable"), got
+
+
+# ── Without its done marker a result can hold a relaunch back, no more ────
+
+def test_a_result_cut_short_without_the_done_marker_is_not_relaunched(w):
+    """The job died while writing its result.  What it was saying about a
+    relaunch is unknown, and what is safe is never guessed."""
+    w.register(done_test="JOB DONE")
+    w.write('RESULT {"state": "failed", "relaunch": fal')
+    d = tick(w, w.supervisor())
+    assert d["action"] == "needs_person" and "cannot be read" in d["reason"], d
+    assert len(w.launches) == 1
+
+
+@pytest.mark.parametrize("ending", [
+    'RESULT {"state": "ok"}\nTraceback (most recent call last):\n  boom\n',
+    'RESULT {"state": "ok", "processed": 9, "remaining": 0}\n',
+    'RESULT {"state": "stopped"}\n',
+])
+def test_a_result_never_finishes_a_job_whose_done_marker_is_missing(w, ending):
+    """A result line for one piece of the work, then a crash: the registered
+    done test never matched, so the job is not recorded as finished."""
+    w.register(done_test="JOB DONE")
+    w.write(ending)
+    d = tick(w, w.supervisor())
+    assert d["action"] == "needs_person" and "done marker never appeared" in d["reason"], d
+    assert w.job()["state"] == "needs_person" and len(w.launches) == 1
+
+
+def test_a_result_that_says_a_relaunch_is_safe_holds_without_the_done_marker(w):
+    w.register(done_test="JOB DONE")
+    w.result(state="partial", relaunch=True, processed=4, remaining=6)
+    d = tick(w, w.supervisor())
+    assert d["action"] == "relaunch" and "as it asked" in d["reason"], d
+
+
+def test_a_job_with_no_result_line_and_no_done_marker_is_relaunched_as_ever(w):
+    w.register(done_test="JOB DONE")
+    w.write("company 3 of 40\nTraceback (most recent call last):\n  boom\n")
+    d = tick(w, w.supervisor())
+    assert d["action"] == "relaunch" and "process absent" in d["reason"], d
+
+
+def test_the_done_marker_and_the_result_come_from_one_look_at_the_file(w, monkeypatch):
+    """Two looks can see two versions of a file that is being written anew: a
+    done marker from one and no result from the other reads as a clean end."""
+    w.register()
+    w.result(state="failed", relaunch=False, processed=1, remaining=9)
+    real, looks = dj.read_tail, []
+
+    def changing(path, *args, **kwargs):
+        looks.append(path)
+        return real(path, *args, **kwargs) if len(looks) == 1 else ""
+
+    monkeypatch.setattr(dj, "read_tail", changing)
+    d = tick(w, w.supervisor())
+    assert d["action"] == "fail", d
+
+
+# ── The irreversible step, however far behind the ending ─────────────────
+
+def test_an_irreversible_step_far_behind_the_ending_is_still_kept(w):
+    """The step, then more output than the tail holds, then a clean ending,
+    all between two passes."""
+    w.register(irreversible_after="charged the card")
+    w.write("charged the card\n" + ("x" * 99 + "\n") * 4000)
+    w.result(state="ok", processed=9, remaining=0)
+    assert tick(w, w.supervisor())["action"] == "finish"
+    assert w.job()["irreversible_seen_at"]
+
+
+# ── The boundary's digest belongs to one launch and covers what it can ───
+
+def test_a_digest_from_another_launch_is_not_set_against_this_boundary(w):
+    """A relaunch written by older code moves the boundary and keeps no
+    digest.  A digest left from an earlier launch says nothing about it, even
+    at the same byte: the boundary is then trusted on file and length, as
+    that code trusted it, and never read as a file written anew."""
+    log = w.dir / "fixed.log"
+    w.register(log_path=str(log), done_test="ALL DONE")
+    w.write("ALL DONE\n")
+    sup = w.supervisor()
+    assert tick(w, sup)["action"] == "finish"
+    dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg)     # digest kept for byte 9
+    log.write_text("ALL GONE\n")                                       # the launch wrote its own 9 bytes
+    with dj.edit_registry(w.reg) as reg:                               # then older code relaunched it
+        rec = reg["jobs"]["src"]
+        rec["relaunch_count"] += 1
+        rec["log_size_at_relaunch"] = rec["done_floor"] = 9
+    assert dj._floor(w.job(), str(log)) == 9
+
+
+def test_a_file_written_anew_that_keeps_its_closing_lines_is_read_whole(w):
+    """Same length, same closing lines, another beginning: the digest covers
+    more than the last line or two, so this is seen as written anew."""
+    log = w.dir / "state.txt"
+    closing = "-- end of the notes, the same closing words every time --\n" * 2
+    w.register(log_path=str(log), done_test="ALL DONE")
+    w.write("step 1 of 3\n" + closing)
+    sup = w.supervisor()
+    assert tick(w, sup)["action"] == "relaunch"
+    log.write_text("ALL DONE 3!\n" + closing)
+    assert tick(w, sup, 30)["action"] == "finish"
+
+
+# ── A relaunch that cannot start ─────────────────────────────────────────
+
+def test_a_relaunch_that_cannot_start_is_an_ending_of_its_own(w):
+    w.register()
+    w.result(state="partial", relaunch=True, processed=40, remaining=60)
+    assert tick(w, w.supervisor())["action"] == "relaunch"             # launch 2, which dies silent
+    broken = js.JobSupervisor(w.sm, proc_lister=lambda: w.procs, path=w.reg, clock=lambda: w.now,
+                              launch=lambda *a: {"ok": False, "pid": 0, "error": "no such program"})
+    assert tick(w, broken)["action"] == "relaunch"
+    rec = w.job()
+    assert rec["state"] == "failed" and "no such program" in rec["reason"]
+    assert rec["result"] is None, "launch 2 reported nothing; launch 1's counts are not this ending's"
+    assert rec["ended_at"] and isinstance(rec["run_seconds"], int)
+
+
+def test_a_launch_s_time_is_added_once_whatever_happens_to_the_next_start(w):
+    env = w.dir / "job.env"
+    env.write_text("MODE=all\n")
+    w.register(env_file=str(env))
+    w.procs = [CMD]
+    sup = w.supervisor()
+    assert tick(w, sup, 300)["action"] == "alive"
+    w.procs = []
+    env.unlink()                                                       # the next start cannot read it
+    assert tick(w, sup, 300)["action"] == "relaunch"
+    assert w.job()["state"] == "failed" and "env_file" in w.job()["reason"]
+    for _ in range(2):                                                 # two more tries, on this test's clock
+        with dj.edit_registry(w.reg) as reg:
+            dj.apply_relaunch(reg["jobs"]["src"], by="user", launch=w.launch, now=w.now)
+    assert 290 <= w.job()["ran_seconds"] <= 320, w.job()["ran_seconds"]
+
+
+# ── A log that cannot be read authorizes nothing ─────────────────────────
+
+def unreadable_to(monkeypatch, reader=None):
+    """Make the job's log unreadable to the supervisor's own reads (all of
+    them, or only those made inside ``reader``), as a file held by another
+    program or with its permissions taken away is.  Returns a switch that
+    makes it readable again."""
+    import builtins
+    import sys
+    state = {"on": True}
+
+    def refusing(path, *args, **kwargs):
+        inside = reader is None or sys._getframe(1).f_code.co_name == reader
+        if state["on"] and inside and str(path).endswith(".log"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return builtins.open(path, *args, **kwargs)
+
+    monkeypatch.setattr(dj, "open", refusing, raising=False)
+    return lambda: state.update(on=False)
+
+
+def test_a_log_that_cannot_be_read_authorizes_nothing(w, monkeypatch):
+    """The log is there and says a relaunch is not safe, but this pass cannot
+    read it.  That is not an empty log: nothing is decided until it reads."""
+    w.register(done_test="JOB DONE")
+    w.result(state="failed", relaunch=False, processed=3, remaining=9)
+    readable_again = unreadable_to(monkeypatch)
+    sup = w.supervisor()
+    d = tick(w, sup)
+    assert d["action"] == "unknown" and "could not be read" in d["reason"], d
+    assert w.job()["state"] == "running" and len(w.launches) == 1 and w.sm.pushes == []
+    readable_again()
+    assert tick(w, sup, 30)["action"] == "fail" and len(w.launches) == 1
+
+
+def test_a_log_that_is_not_there_is_an_empty_log_as_ever(w):
+    w.register(done_test="JOB DONE")
+    Path(w.job()["last_log"]).unlink()
+    d = tick(w, w.supervisor())
+    assert d["action"] == "relaunch" and "process absent" in d["reason"], d
+
+
+def test_a_boundary_that_cannot_be_checked_is_not_dropped(w, monkeypatch):
+    """The bytes before the boundary cannot be read this pass.  That does not
+    make the file one written anew, with the earlier ending back in view."""
+    log = w.dir / "fixed.log"
+    w.register(log_path=str(log), done_test="ALL DONE")
+    w.write("ALL DONE\n")
+    sup = w.supervisor()
+    assert tick(w, sup)["action"] == "finish"
+    dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg)
+    unreadable_to(monkeypatch, reader="_mark_before")
+    d = tick(w, sup)
+    assert d["action"] == "unknown", "launch 2 wrote nothing: %r" % d
+    assert w.job()["state"] == "relaunched"
+
+
+def test_an_irreversible_step_that_cannot_be_looked_for_stops_the_relaunch(w, monkeypatch):
+    w.register(irreversible_after="charged the card")
+    w.write("charged the card\n" + ("x" * 99 + "\n") * 4000)           # the step is behind the tail
+    unreadable_to(monkeypatch, reader="search_whole")
+    d = tick(w, w.supervisor())
+    assert d["action"] == "unknown" and len(w.launches) == 1, d
+
+
+# ── A result cut short at its first word ─────────────────────────────────
+
+def test_a_result_cut_short_after_its_first_word_is_not_relaunched(w):
+    w.register(done_test="JOB DONE")
+    w.write("company 3 of 40\nRESULT ")
+    d = tick(w, w.supervisor())
+    assert d["action"] == "needs_person" and "cannot be read" in d["reason"], d
+    assert len(w.launches) == 1
+
+
+def test_a_line_that_only_says_result_and_ends_is_not_a_result_cut_short(w):
+    """A heading a job prints, with its line ended, then more output."""
+    w.register(done_test="JOB DONE")
+    w.write("RESULT\ncompany 3 of 40\n")
+    assert tick(w, w.supervisor())["action"] == "relaunch"
+
+
+# ── A start that fails, whoever asked for it and however it fails ────────
+
+def test_a_person_s_relaunch_that_cannot_start_shows_no_counts_from_before(w):
+    w.register()
+    w.result(state="ok", processed=40, remaining=0)
+    assert tick(w, w.supervisor())["action"] == "finish"
+    rec, res = dj.relaunch_job("src", by="user", path=w.reg,
+                               launch=lambda *a: {"ok": False, "pid": 0, "error": "no such program"})
+    assert not res["ok"] and rec["state"] == "failed" and rec["ended_at"]
+    assert rec["result"] is None, "the start that failed reported nothing"
+    assert any("40 processed" in h["text"] for h in rec["history"]), \
+        "what the launch before it reported is kept, as history"
+
+
+def test_a_launcher_that_raises_is_a_start_that_failed(w):
+    """Its log folder cannot be made, say.  The job fails with the reason and
+    a notice; the pass goes on to every other job."""
+    w.register()
+    dj.run_job(launch=w.launch, path=w.reg, name="other", command="python other.py",
+               cwd=str(w.dir), done_test="ALL DONE", job_id="ok", log_path=str(w.dir / "ok-{ts}.log"))
+    with open(dj.get_job("ok", w.reg)["last_log"], "a") as fh:
+        fh.write("ALL DONE\n")
+
+    def raising(*args):
+        raise PermissionError(13, "Permission denied", "the log folder")
+
+    sup = js.JobSupervisor(w.sm, proc_lister=lambda: w.procs, launch=raising, path=w.reg,
+                           clock=lambda: w.now)
+    w.now += 600
+    d = by_id(sup.tick())
+    assert d["src"]["action"] == "relaunch" and d["ok"]["action"] == "finish"
+    rec = w.job()
+    assert rec["state"] == "failed" and "Permission denied" in rec["reason"] and rec["ended_at"]
+    assert dj.get_job("ok", w.reg)["state"] == "finished", "the other job's decision is kept"
+    assert [ev for ev, _ in w.sm.pushes] == ["job_needs_person"]

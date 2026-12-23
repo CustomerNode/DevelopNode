@@ -12,16 +12,24 @@ What a tick does, for every job in ``running`` or ``relaunched``:
 * **Done** (marker present, process or not): ``finished``.  Never relaunched,
   unless the job wrote a result line (``durable_jobs``, "The result line"):
   - ``ok`` with nothing remaining, or ``stopped`` → ``finished``, silently.
-  - a line that cannot be read, or ``needs_person`` → ``needs_person``.
+  - ``needs_person`` → ``needs_person``.
+  - a line that cannot be read → ``needs_person`` once the process is gone.
+    While the process is there the line may still be being written, and the
+    pass waits.
   - ``partial`` or ``failed`` (``ok`` with work remaining counts as partial):
     relaunched only when the line says ``relaunch`` true, the job is
     registered as resumable, it is not past its irreversible marker, and the
-    process is gone.  Each such relaunch must finish more records than the one
-    before: ``MAX_RELAUNCHES_WITHOUT_PROGRESS`` in a row without that →
-    ``needs_person``.  It starts no sooner than
+    process is gone.  It starts no sooner than
     ``RESULT_RELAUNCH_WAIT_SECONDS`` after the last launch.  Otherwise
     ``failed`` (it said failed) or ``needs_person``, with its counts.
 * **Absent and not done:**
+  - it wrote a result line → the line can hold a relaunch back, and no more.
+    It is relaunched only when the line is readable and says ``relaunch``
+    true, under the rules above.  A line that cannot be read, one that asks
+    for a person, or one that does not ask for a relaunch → ``needs_person``
+    (``failed`` when it said failed).  Without the done marker a result
+    never finishes a job: it may be one of several the job wrote before it
+    died.
   - past its irreversible marker → ``needs_person``.  A launch is never
     repeated past an irreversible step; this wins over everything.
   - marked non-resumable → ``failed``.
@@ -34,6 +42,25 @@ What a tick does, for every job in ``running`` or ``relaunched``:
   - otherwise → relaunched, and the session that launched it gets ONE
     system entry in its own transcript.  Nothing else is shown: the normal
     path is invisible.
+
+**One count of relaunches without progress** (``relaunches_without_progress``),
+whichever way each relaunch was decided.  A relaunch a result asked for is
+progress when the result finished more records than the readable result
+before it; a first result is progress only on the first run, since it has
+nothing to be set against.  ``MAX_RELAUNCHES_WITHOUT_PROGRESS`` in a row →
+``needs_person``.
+
+**The irreversible marker is looked for on every pass, whatever the pass
+decides,** and kept on the record the moment it shows: the step and the
+ending can both land between two passes.  A pass reads the log's tail; a
+decision that ends the job searches the whole log once, since a long log may
+have carried the marker out of the tail by then.
+
+**One job that cannot be judged stops no other.**  Its decision is "unknown"
+for that pass, with the error in the log; every other job is judged as usual.
+A log that is there but cannot be read is such a case
+(``durable_jobs.ObservationError``): it is not an empty log, so nothing is
+decided from it, and nothing is relaunched.
 
 **Reconcile on start** is the first tick, run ``FIRST_TICK_SECONDS`` after
 the daemon starts (login, or boot via boot_access), with the entry worded
@@ -148,23 +175,58 @@ class JobSupervisor:
         lines = self._procs()
         if lines is None:
             logger.warning("JobSupervisor: process list unavailable; no job is relaunched this tick")
-        return [self.decide(r, lines, now) for r in active]
+        decisions = []
+        for jid, rec in reg["jobs"].items():
+            if rec.get("state") not in ("running", "relaunched"):
+                continue
+            try:
+                decisions.append(self.decide(rec, lines, now))
+            except dj.ObservationError as exc:
+                # An unread log is not an empty one: it may hold the ending,
+                # a refusal, or the irreversible step.
+                logger.warning("JobSupervisor: job %s: its log could not be read this pass (%s)",
+                               jid, exc)
+                decisions.append({"id": jid, "action": "unknown",
+                                  "reason": "its log could not be read this pass"})
+            except Exception:
+                # One record or log this pass cannot make sense of must not
+                # leave every other job unsupervised.
+                logger.exception("JobSupervisor: job %s could not be judged this pass", jid)
+                decisions.append({"id": jid, "action": "unknown",
+                                  "reason": "could not be judged this pass"})
+        return decisions
 
     @staticmethod
     def decide(rec: dict, lines, now: float) -> dict:
         """The decision for one job, from files and the process list only."""
+        d = JobSupervisor._judge(rec, lines, now)
+        # An ending is the last pass that looks at this launch.  The tail a
+        # pass reads may no longer hold a marker written early in a long
+        # log, so the whole log is searched once before the job ends.
+        if (d["action"] in ("finish", "needs_person", "fail", "left")
+                and not d.get("irreversible_seen") and not rec.get("irreversible_seen_at")
+                and rec.get("irreversible_after") and dj.is_past_irreversible(rec)):
+            d["irreversible_seen"] = True
+        return d
+
+    @staticmethod
+    def _judge(rec: dict, lines, now: float) -> dict:
         jid = rec["id"]
         progress = dj.parse_progress(rec)
-        if dj.is_done(rec):
-            result = dj.read_result(rec)
-            if result is None:
-                return {"id": jid, "action": "finish", "reason": "done marker present", "progress": progress}
-            return JobSupervisor.decide_result(rec, result, lines, now, progress)
-        # The irreversible marker is looked for on every pass while the job
-        # lives, and kept on the record the moment it shows (_apply_all): by
-        # the time the job dies the marker may be far behind the log's tail.
+        # The irreversible marker is looked for on every pass, whatever the
+        # pass decides, and kept on the record the moment it shows
+        # (_apply_all): by the time the job dies the marker may be far behind
+        # the log's tail, and a job can pass the step and end between two
+        # passes.
         seen = (not rec.get("irreversible_seen_at")
                 and dj.match_pattern(rec, rec.get("irreversible_after")) is not None)
+        # The done test and the result line, from one look at the file.
+        done, result = dj.read_ending(rec)
+        if done:
+            if result is None:
+                return {"id": jid, "action": "finish", "reason": "done marker present",
+                        "progress": progress, "irreversible_seen": seen}
+            return JobSupervisor.decide_result(rec, result, lines, now, progress, seen)
         alive = lines is not None and dj.is_running(rec, lines)
         if alive:
             return {"id": jid, "action": "alive", "reason": "process present", "progress": progress,
@@ -172,6 +234,14 @@ class JobSupervisor:
         if lines is None:
             return {"id": jid, "action": "unknown", "reason": "process list unavailable",
                     "progress": progress, "irreversible_seen": seen}
+        # The process is gone and the done test never matched.  A result
+        # line this launch wrote still counts, to hold a relaunch back: the
+        # job's word on what is safe to repeat is not set aside because its
+        # marker is missing, and a line that cannot be read is not taken for
+        # "safe".  It never finishes the job (``marked`` False).
+        if result is not None:
+            return JobSupervisor.decide_result(rec, result, lines, now, progress, seen,
+                                               marked=False)
         if rec.get("acknowledged"):
             # Leave it was pressed while the job still ran (Relaunch by a
             # person clears the flag).  It stopped after the person decided:
@@ -202,11 +272,15 @@ class JobSupervisor:
                 "reason": "process absent and not done" + ("" if progressed else " (no progress since the last relaunch)")}
 
     @staticmethod
-    def decide_result(rec: dict, result: dict, lines, now: float, progress) -> dict:
-        """The decision for a job whose done test matched and which wrote a
-        result line.  The job says what is safe to repeat; the registration
-        and the irreversible marker can only narrow that, never widen it."""
-        out = {"id": rec["id"], "progress": progress}
+    def decide_result(rec: dict, result: dict, lines, now: float, progress,
+                      seen: bool = False, marked: bool = True) -> dict:
+        """The decision for a job that wrote a result line.  The job says
+        what is safe to repeat; the registration and the irreversible marker
+        can only narrow that, never widen it.  ``seen``: this pass found the
+        irreversible marker for the first time.  ``marked``: the registered
+        done test matched; when it did not, the result can hold a relaunch
+        back but never finishes the job."""
+        out = {"id": rec["id"], "progress": progress, "irreversible_seen": seen}
 
         def bring(action: str, reason: str, **more) -> dict:
             """A decision that tells a person, unless Leave it was pressed
@@ -216,6 +290,13 @@ class JobSupervisor:
             return {**out, "action": action, "reason": reason, **more}
 
         if result.get("unreadable"):
+            # A line still being written reads as cut short: wait for the
+            # process to go before calling it unreadable.
+            if lines is None:
+                return {**out, "action": "unknown", "reason": "process list unavailable"}
+            if dj.is_running(rec, lines):
+                return {**out, "action": "alive",
+                        "reason": "a result line is being written; the process is still there"}
             return bring("needs_person", "ended with a result line that cannot be read (%s); "
                                          "not relaunched" % result["why"])
         out["result"] = result
@@ -226,14 +307,17 @@ class JobSupervisor:
             said += " (%s)" % result["note"]
         if result.get("needs_person"):
             return bring("needs_person", said + "; it asked for a person")
+        ended = state == "stopped" or (state == "ok" and not result.get("remaining"))
+        if ended and not marked:
+            # A result line alone does not finish a job: it may be one of
+            # several the job wrote before it died.
+            return bring("needs_person", said + "; but its done marker never appeared, so it "
+                                               "is not recorded as finished")
         if state == "stopped":
             return {**out, "action": "finish", "ended": "stopped on purpose", "reason": said}
-        if state == "ok" and not result.get("remaining"):
+        if ended:
             return {**out, "action": "finish", "reason": said}
         # partial, failed, or "ok" with work remaining: it did not finish.
-        seen = (not rec.get("irreversible_seen_at")
-                and dj.match_pattern(rec, rec.get("irreversible_after")) is not None)
-        out["irreversible_seen"] = seen
         stuck = "fail" if state == "failed" else "needs_person"
         if not result.get("relaunch"):
             return bring(stuck, said + "; it did not ask to be relaunched")
@@ -250,14 +334,25 @@ class JobSupervisor:
         if rec.get("acknowledged"):
             # Leave it was pressed while it ran: it is not started again.
             return {**out, "action": "left", "reason": "stopped after it was left alone"}
-        tries = 0 if dj.result_progressed(rec.get("result"), result) \
-            else int(rec.get("result_tries", 0)) + 1
-        if tries >= dj.MAX_RELAUNCHES_WITHOUT_PROGRESS:
+        # Progress since the previous relaunch?  One count for every kind of
+        # relaunch (``relaunches_without_progress``): a job that starts
+        # writing results gets no tries beyond those it already used.
+        before = rec.get("result")
+        if isinstance(before, dict) and not before.get("unreadable"):
+            progressed = dj.result_progressed(before, result)
+        else:
+            # Nothing to set this result against: only the first run counts.
+            progressed = int(rec.get("relaunch_count", 0)) == 0
+        streak = 0 if progressed else int(rec.get("relaunches_without_progress", 0))
+        if streak >= dj.MAX_RELAUNCHES_WITHOUT_PROGRESS:
             return bring("needs_person", said + "; relaunched %d times in a row with no more "
-                         "records finished, so not relaunched again" % tries)
+                         "records finished, so not relaunched again" % streak)
         if now - float(rec.get("last_launch_at") or 0) < dj.RESULT_RELAUNCH_WAIT_SECONDS:
             return {**out, "action": "wait", "reason": "relaunch asked for; waiting before the next try"}
-        return {**out, "action": "relaunch", "streak": 0, "result_tries": tries,
+        # ``result_tries`` decides nothing: it records how many relaunches in
+        # a row the job itself asked for without finishing more records.
+        tries = 0 if dj.result_progressed(before, result) else int(rec.get("result_tries", 0)) + 1
+        return {**out, "action": "relaunch", "streak": streak + 1, "result_tries": tries,
                 "reason": said + "; relaunched as it asked"}
 
     def _apply_all(self, reg: dict, decisions: list[dict], after_restart: bool) -> None:
@@ -269,11 +364,18 @@ class JobSupervisor:
             # A result is kept once it is acted on: the next one is set
             # against it.  A decision that only waits keeps nothing, or the
             # same line would be compared with itself on the next pass.
-            if d.get("result") and d["action"] in ("finish", "needs_person", "fail", "left", "relaunch"):
+            if d.get("result") and d["action"] == "relaunch":
                 rec["result"] = d["result"]
             if d["action"] in ("finish", "needs_person", "fail", "left"):
+                # The ending keeps the result of the launch that ended, or
+                # none: counts an earlier launch reported are not this
+                # ending's.
+                rec["result"] = d.get("result") or None
                 rec["ended_at"] = now
-                rec["run_seconds"] = max(0, int(now - float(rec.get("registered_at") or now)))
+                # Time it ran, over every launch: not the time since it was
+                # registered, which counts every wait and every hour the
+                # machine was off.
+                rec["run_seconds"] = dj.total_run_seconds(rec, now)
             if d.get("irreversible_seen") and not rec.get("irreversible_seen_at"):
                 rec["irreversible_seen_at"] = now
                 dj.note(rec, "passed its irreversible step")
@@ -305,13 +407,16 @@ class JobSupervisor:
                 dj.note(rec, d["reason"])
                 logger.info("job %s %s", rec["id"], d["reason"])
             elif action == "relaunch":
-                result = dj.apply_relaunch(rec, by="supervisor", launch=self._launch, streak=d["streak"])
+                result = dj.apply_relaunch(rec, by="supervisor", launch=self._launch,
+                                           streak=d["streak"], now=now)
                 if "result_tries" in d:
                     rec["result_tries"] = d["result_tries"]
                 if result.get("ok"):
                     logger.warning("job %s relaunched (%s)", rec["id"], d["reason"])
                     self._announce(rec, after_restart)
                 else:
+                    # ``apply_relaunch`` recorded the ending of a start that
+                    # failed, the same for every caller.
                     logger.error("job %s relaunch failed: %s", rec["id"], result.get("error"))
                     self._push(rec)
 

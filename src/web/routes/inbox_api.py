@@ -48,15 +48,38 @@ def _device() -> str:
         return "PC"
 
 
+def _by_unblocks(items: list) -> list:
+    """The same items, each with ``unblocks``: how many unfinished tasks wait
+    on the task its session works for.  Most first; the sort is stable, so a
+    tie keeps longest wait first.  A project whose board cannot be read
+    counts as nothing waiting."""
+    from .kanban_api import unblocks_by_session
+    counts: dict = {}
+    for name in {it["project"] for it in items}:
+        try:
+            counts[name] = unblocks_by_session(name)
+        except Exception:
+            counts[name] = {}
+    out = [dict(it, unblocks=counts.get(it["project"], {}).get(it["session_id"], 0)) for it in items]
+    out.sort(key=lambda it: -it["unblocks"])
+    return out
+
+
 @bp.route("/api/needs-you")
 def api_needs_you():
     """Every session waiting on the person, in every project, longest wait
     first.
 
     ``?project=<encoded id>`` keeps one project's items; ``?limit=<n>`` keeps
-    the first *n*.  ``total`` counts the items that matched before the limit;
+    the first *n*.  ``?order=unblocks`` puts first the sessions whose task
+    the most unfinished tasks wait on (``src/web/task_waits.py``), longest
+    wait first inside a tie, and gives each item its ``unblocks`` count.
+    ``total`` counts the items that matched before the limit;
     ``by_project`` (by name) and ``by_project_id`` (by encoded id, since two
     projects can share a name) always count the whole queue."""
+    order = (request.args.get("order") or "").strip()
+    if order not in ("", "waiting", "unblocks"):
+        return _bad("order must be waiting or unblocks")
     project = request.args.get("project", "")
     if "/" in project or "\\" in project or ".." in project:
         return _bad("Invalid project")
@@ -78,6 +101,8 @@ def api_needs_you():
     by_name = needs_you.by_project(items)
     if project:
         items = [it for it in items if it["project"] == project]
+    if order == "unblocks":
+        items = _by_unblocks(items)
     total = len(items)
     if limit is not None:
         items = items[:limit]

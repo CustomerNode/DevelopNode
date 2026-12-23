@@ -200,8 +200,16 @@ def _with_bar(card: dict, session_id: str, facts=None) -> dict:
         if not session_id or not card_refs.enabled():
             return card
         from engine import done_bar
-        return done_bar.attach_for(card, session_id, getattr(facts, "cwd", "") or "")
+        card = done_bar.attach_for(card, session_id, getattr(facts, "cwd", "") or "")
     except Exception:   # noqa: BLE001 - the block never fails a check
+        return card
+    try:
+        # The Approve band a safeguard waits on (src/engine/safeguards.py): a
+        # proposal, a request to let one through, to retire one, or to raise a
+        # notes limit.  Written from the record, like the bar block above.
+        from engine import safeguards
+        return safeguards.attach_for(card, session_id, getattr(facts, "cwd", "") or "")
+    except Exception:   # noqa: BLE001
         return card
 
 

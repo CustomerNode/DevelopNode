@@ -264,6 +264,24 @@ def test_the_system_list_shows_what_a_job_reported_and_how_long_it_ran(page):
     assert rows.nth(1).locator(".vn-job-meta").text_content() == "", "a job that reported nothing adds nothing"
 
 
+@pytest.mark.parametrize("state", ["running", "relaunched"])
+def test_a_job_still_running_shows_no_counts_from_the_launch_before(page, state):
+    """The record keeps the last result so the next one can be set against it.
+    On screen those counts would read as this launch's, so a job with no
+    ending yet shows none."""
+    jobs = [{"id": "src", "name": "free sources", "state": state, "command": "python sources.py",
+             "reason": "", "progress_value": None, "run_seconds": 900, "relaunch_count": 2,
+             "result": {"state": "partial", "relaunch": True, "requested": 100, "processed": 40,
+                        "errors": 3, "remaining": 60, "cost_usd": 0.4}}]
+    page.evaluate("(j) => { window.__jobs = j; }", jobs)
+    page.evaluate("() => openDurableJobs()")
+    page.wait_for_selector(".vn-job-row")
+    meta = page.locator(".vn-job-row").nth(0).locator(".vn-job-meta").text_content()
+    for part in ("processed", "remaining", "errors", "$0.40", "ran "):
+        assert part not in meta, (part, meta)
+    assert "relaunched 2" in meta, "what is true of the job now is still shown"
+
+
 def test_the_system_menu_and_page_wire_it_in():
     html = (ROOT / "src" / "web" / "templates" / "index.html").read_text(encoding="utf-8")
     assert 'onclick="openDurableJobs();closeHdrSys()"' in html

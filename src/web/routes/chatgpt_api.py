@@ -9,8 +9,22 @@ Endpoints:
     GET  /api/chatgpt/login/view   -> a picture of that window (owner only)
     POST /api/chatgpt/login/input  -> a tap, scroll, typing or a key for it (owner only)
     POST /api/chatgpt/ask      -> {prompt, files?, chat_url?, done_mark?} -> {result} (owner only)
-    POST /api/chatgpt/latest   -> {chat_url, prompt?, done_mark?} -> {result}: reads the
-                                  newest answer of a chat, sends nothing (owner only)
+    POST /api/chatgpt/latest   -> {chat_url?, prompt?, done_mark?} -> {result}: reads the
+                                  newest answer of a chat, sends nothing (owner only);
+                                  with done_mark alone, the chat is the one that message
+                                  was sent to
+
+An optional text value sent as null is read as left out.  A closing mark
+names one message: a second message with a mark whose first was sent, or may
+have been, is refused and the answer says where the first stands.  The record
+of sends is kept in a file, so a read by mark alone still finds its chat after
+the web server restarts.  It holds the newest 200 sends (an older mark is no
+longer known) and is written before a marked message goes: a marked message
+is not sent when the record cannot be written or cannot be read, and a read
+by mark alone then needs the chat's address.  Both routes refuse when the
+page is not on chatgpt.com or shows another chat than the one given, and a
+send looks again after the message went: no answer is read from a page that
+has left the message's chat.
 
 All browser work runs in the request thread (Flask is in async_mode='threading',
 so Playwright's sync API is safe here) and is serialized by a lock in
@@ -51,6 +65,17 @@ def _body():
     if data is None and not request.get_data():
         return {}
     return data if isinstance(data, dict) else None
+
+
+def _text(data, key):
+    """An optional text value of a request: "" when it is left out or null,
+    None when it is anything but text.  A value that is there and is not
+    text (false, 0, a list) is a wrong request, never a value left out: read
+    as left out, it would switch off the check it was sent for."""
+    value = data.get(key)
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else None
 
 
 @bp.route("/api/chatgpt/status")
@@ -109,17 +134,15 @@ def chatgpt_ask():
         return _bad("The request must be a JSON object.", result=None, chat_url="")
     prompt = data.get("prompt", "")
     files = data.get("files", [])
-    chat_url = data.get("chat_url", "")
     files = [] if files is None else files
-    chat_url = "" if chat_url is None else chat_url
+    chat_url, done_mark = _text(data, "chat_url"), _text(data, "done_mark")
     if not isinstance(prompt, str):
         return _bad("'prompt' must be a string.", result=None, chat_url="")
     if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
         return _bad("'files' must be a list of file paths.", result=None, chat_url="")
-    if not isinstance(chat_url, str):
+    if chat_url is None:
         return _bad("'chat_url' must be a string.", result=None, chat_url="")
-    done_mark = data.get("done_mark") or ""
-    if not isinstance(done_mark, str):
+    if done_mark is None:
         return _bad("'done_mark' must be a string.", result=None, chat_url="")
     result = chatgpt_bridge.ask(prompt, files=files, chat_url=chat_url, done_mark=done_mark)
     status_code = 200 if result.get("ok") else 502
@@ -134,10 +157,8 @@ def chatgpt_latest():
     data = _body()
     if data is None:
         return _bad("The request must be a JSON object.", result=None, chat_url="")
-    chat_url = data.get("chat_url") or ""
-    prompt = data.get("prompt") or ""
-    done_mark = data.get("done_mark") or ""
-    if not all(isinstance(v, str) for v in (chat_url, prompt, done_mark)):
+    chat_url, prompt, done_mark = (_text(data, key) for key in ("chat_url", "prompt", "done_mark"))
+    if chat_url is None or prompt is None or done_mark is None:
         return _bad("'chat_url', 'prompt' and 'done_mark' must be strings.",
                     result=None, chat_url="")
     result = chatgpt_bridge.latest(chat_url, prompt=prompt, done_mark=done_mark)

@@ -538,6 +538,7 @@ def _after_review(reason, message, *, facts=None, self_check: bool = True,
             card, _prose, err = _rules.extract(_norm(message).strip())
             if isinstance(card, dict) and not err:
                 _done_bar().watch(facts, card, session_id=session_id)
+                _safeguards().watch(facts, card, session_id=session_id)
         except Exception:  # noqa: BLE001 - watching never changes a verdict
             pass
     if reason is None and message:
@@ -652,6 +653,9 @@ def _review(message: str, *, continued: bool, sendbacks: int,
     # The bar set for the work and the depth rule on its edits
     # (src/engine/done_bar.py): a done with a proof not shown is not polish.
     gated += smart_start_problems(facts, full_card, session_id) if not err else []
+    # Safeguards the user approved for this project (src/engine/safeguards.py):
+    # what they hold against a summary is not polish either.
+    gated += learned_problems(facts, full_card, session_id, text) if not err else []
     if sendbacks >= MAX_SENDBACKS:
         # The polish rules have had their two tries; only a summary the user
         # cannot use at all goes back again.
@@ -805,6 +809,33 @@ def smart_start_problems(facts, card, session_id: str = "") -> list:
     Never raises."""
     try:
         return [str(p) for p in (_done_bar().problems(facts, card, session_id=session_id) or [])]
+    except Exception:   # noqa: BLE001 - a rule never traps a turn
+        return []
+
+
+def _safeguards():
+    """``engine.safeguards`` as it is on disk now, like the gates above."""
+    import importlib
+    from engine import safeguards as sg
+    try:
+        mtime = os.stat(sg.__file__).st_mtime_ns
+    except OSError:
+        return sg
+    if getattr(sg, "_vn_mtime", None) != mtime:
+        try:
+            sg = importlib.reload(sg)
+        except Exception:   # noqa: BLE001 - keep the running copy
+            pass
+        sg._vn_mtime = mtime
+    return sg
+
+
+def learned_problems(facts, card, session_id: str = "", message: str = "") -> list:
+    """What the safeguards the user approved for this project hold against a
+    summary, and the rules that travel with them (``src/engine/safeguards.py``).
+    Never raises."""
+    try:
+        return [str(p) for p in (_safeguards().problems(facts, card, session_id=session_id, message=message) or [])]
     except Exception:   # noqa: BLE001 - a rule never traps a turn
         return []
 

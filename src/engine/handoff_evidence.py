@@ -422,11 +422,20 @@ def _norm_said(text: str) -> str:
     return " ".join((text or "").lower().split())
 
 
+# The Decide popup's first tab, "Now", keeps things as they are.  Its button
+# is a choice the popup itself offers, so its words answer a decision like
+# any reply's, although no reply on the card holds them (twin: _NOW_REPLY in
+# src/web/static/js/last-card.js).
+NOW_LABEL = "Keep it as it is"
+NOW_REPLY = "Keep it as it is: no change"
+
+
 def answers_choice(card: dict, text: str) -> bool:
     """Does the user's message answer this Decide / Approve card?  The same test
     the card itself uses to mark a choice answered (``_answers`` in
     src/web/static/js/last-card.js): a reply's own words anywhere, its label or key
-    as the whole message, "done" for an action."""
+    as the whole message, the popup's own "keep it as it is" for a decision,
+    "done" for an action."""
     needs = card.get("needs") if isinstance(card.get("needs"), dict) else {}
     said = _norm_said(text)
     if not said:
@@ -442,6 +451,8 @@ def answers_choice(card: dict, text: str) -> bool:
         if len(v) >= 3 and v[:40] in said:
             return True
     pick = _PICK_TAIL.sub("", _PICK_LEAD.sub("", said)).strip()
+    if needs.get("kind") == "decision" and (_norm_said(NOW_REPLY) in said or pick == _norm_said(NOW_LABEL)):
+        return True
     for r in rs:
         v = _norm_said(r.get("label") if isinstance(r.get("label"), str) else "").rstrip(".!")
         if len(v) >= 3 and pick == v:

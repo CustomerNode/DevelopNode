@@ -258,6 +258,14 @@ def create_app(testing=False) -> Flask:
         from .push import start as _push_start; _push_start(app, socketio)
         # Weekly usage pace pop-ups (src/web/usage_pace.py); never in a test app.
         from .usage_pace import start as start_usage_pace; start_usage_pace(app, socketio)
+        # Captures the ChatGPT bridge keeps of a send that went wrong expire
+        # whether or not ChatGPT is used (src/web/chatgpt_bridge.py); never in a test app.
+        from . import chatgpt_bridge as _cgb
+        _threading.Thread(target=_cgb.keep_captures_pruned, args=(_threading.Event(),),
+                          daemon=True, name="chatgpt-capture-keeper").start()
+        # Tasks that wait on tasks: a released task held back (the cap on working
+        # sessions, a usage warning) is tried again (src/web/task_autostart.py); never in a test app.
+        from .task_autostart import start as start_task_waits; start_task_waits(app)
         # The brief's capability-ledger line, computed in the background at most
         # every 6 h when a brief finds it missing or old (src/web/morning_brief.py).
         from .morning_brief import start as start_brief; start_brief(app, socketio)

@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 import traceback
 from pathlib import Path
@@ -64,9 +65,38 @@ def _text(tool_name, tool_input) -> str:
         return str(tool_name).lower()
 
 
-# (mark, what it does, tools that may still name it).  Code that serves the
-# button may be read and edited; only calling it, or touching its record, is
-# refused.
+# Marking a Workflow task Complete (src/web/routes/kanban_api.py).  Complete is
+# the one status only a person gives: the board's own move, edit and bulk
+# routes record it as the person's, and a task that waits on it starts
+# (src/web/task_waits.py).  A session reports its status through the session
+# route (".../ai-status", body "new_status"); a Complete given there meets no
+# wait until the person confirms it, so that route is never matched here.
+_BOARD_TASK = "api/kanban/tasks/"
+_STATUS_COMPLETE = re.compile(r"(?<![a-z_])status[^a-z0-9]{1,12}complete\b")
+_MOVE = re.compile(r"api/kanban/tasks/.{0,120}?/move\b")
+_BULK = re.compile(r"api/kanban/tasks/.{0,120}?/bulk\b")
+_CONFIRM = re.compile(r"api/queue/tasks/.{0,120}?/confirm-complete\b")
+_PATCH = re.compile(r"(?:\bpatch|-xpatch)\b")    # the method as a word, so "dispatch" is not one
+
+
+def _marks_complete(hay: str) -> bool:
+    """Does this tool call give a task its Complete as the person would?  A
+    call to the confirm route; the bulk route completing every part; or the
+    move route, or an edit (PATCH) of a task, with the status Complete."""
+    if _CONFIRM.search(hay):
+        return True
+    if _BOARD_TASK not in hay:
+        return False
+    if _BULK.search(hay) and "complete_all" in hay:
+        return True
+    if not _STATUS_COMPLETE.search(hay):
+        return False
+    return bool(_MOVE.search(hay) or _PATCH.search(hay))
+
+
+# (mark, what it does, tools that may still name it).  A mark is words the
+# call names, or a test of the whole call.  Code that serves the button may
+# be read and edited; only calling it, or touching its record, is refused.
 _READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
 _HUMAN_ONLY = (
     ("pace-5h/reset", "Resetting the 5-hour pace limit",
@@ -78,6 +108,15 @@ _HUMAN_ONLY = (
     # This app's own record log only (stop_plugins.RECORDS_DIR), by its full path: a project's
     # own "data/records" folder is that project's business.
     ((ROOT / "data" / "records").as_posix().lower() + "/", "Changing a session's Smart Record log", _READ_ONLY_TOOLS),
+    (_marks_complete, "Marking a Workflow task Complete",
+     _READ_ONLY_TOOLS + ("Write", "Edit", "MultiEdit", "NotebookEdit")),
+    # The record of who gave each Complete (src/web/task_waits.py), by its full path.
+    ((ROOT / "data" / "task_waits").as_posix().lower() + "/", "Changing the record of who marked a task Complete",
+     _READ_ONLY_TOOLS),
+    # The safeguards the user approved, and their cases (src/engine/safeguards.py), by the
+    # record's full path: a session proposes through that file's command, never by writing here.
+    ((ROOT / "data" / "safeguards").as_posix().lower() + "/", "Changing the record of approved safeguards",
+     _READ_ONLY_TOOLS),
 )
 
 
@@ -107,11 +146,21 @@ def decide(tool_name: str, tool_input, cwd: str = "", config=None):
         why = None
     if why:
         return f"[{copy_guard.NAME}] {why}"
+    # Safeguards the user approved for this project, and its notes budget
+    # (src/engine/safeguards.py).  It fails open by itself: a serious
+    # safeguard that cannot run refuses, and that answer is its own.
+    try:
+        from engine import safeguards
+        why = safeguards.guard_decide(tool_name, tool_input, cwd)
+    except Exception:   # noqa: BLE001 - a broken record never stops every session
+        why = None
+    if why:
+        return why
     hay = _text(tool_name, tool_input)
     # Buttons only a person may press: a session is refused any tool call
     # that names them, whatever the tool (a request, a script, a file edit).
     for mark, what, allowed in _HUMAN_ONLY:
-        if mark in hay and str(tool_name) not in allowed:
+        if (mark(hay) if callable(mark) else mark in hay) and str(tool_name) not in allowed:
             return f"[human only] {what} is a button for a person in VibeNode's window; a session may not press it."
     for entry in _folders(config):
         if "error" in entry:

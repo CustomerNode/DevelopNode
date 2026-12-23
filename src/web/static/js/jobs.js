@@ -257,6 +257,9 @@
   // What a job's own result line reported, and how long it ran: plain text
   // for the row's small line.  A job without a result line adds only the time.
   function _measures(j) {
+    // A job still running has no ending yet: counts kept from the launch
+    // before it are not this launch's, so nothing is shown until it ends.
+    if (j.state === 'running' || j.state === 'relaunched') return '';
     var r = j.result || {}, out = [];
     if (typeof r.processed === 'number') {
       out.push(_num(r.processed) + (typeof r.requested === 'number' ? ' of ' + _num(r.requested) : '') + ' processed');

@@ -650,6 +650,49 @@
       esc(String(g.held_run || '').split(/[\\/]/).pop()) + '</p>';
   }
 
+  // The bar the work was started with: what done means and what proves it.
+  // The summary check reads it from the session's own history and puts it on
+  // the card (src/engine/done_bar.py), so it is a record, never the session's
+  // retelling.  Card field "bar": {means, checks: [{what, state: proven |
+  // not_proven | dropped, added?}], late?, reworded?, unreadable?, changes:
+  // [{what, reason, approved}]} or {missing: true}.  Drawn last inside
+  // Checked, under a hairline, in the section's own quiet type: it is a recap,
+  // and the one thing to act on (a proof it asks to leave out) is the Approve
+  // band in Review & respond.
+  function barBlock(b) {
+    if (!b || typeof b !== 'object') return '';
+    const s = v => (typeof v === 'string' ? v.trim() : '');
+    const bare = v => s(v).replace(/[.\s]+$/, '');
+    const wrap = inner => '<div class="lm-barin"><div class="lm-barlbl">Done means</div>' + inner + '</div>';
+    if (b.missing) return wrap('<p class="lm-barnone">No bar was set for this work before its first edit.</p>');
+    const checks = (Array.isArray(b.checks) ? b.checks : []).filter(c => c && typeof c === 'object' && s(c.what));
+    if (!s(b.means) && !checks.length) return '';
+    const dash = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 12h12"/></svg>';
+    const rows = checks.map(c => {
+      const st = c.state === 'proven' || c.state === 'dropped' ? c.state : 'not_proven';
+      const kind = st === 'proven' ? 'ok' : st === 'dropped' ? 'dot' : 'todo';
+      const ic = st === 'proven' ? I.check : st === 'dropped' ? dash : I.circ;
+      const note = [c.added ? 'Added after the bar was set' : '',
+        st === 'dropped' ? 'Left out, with your approval' : st === 'not_proven' ? 'Not shown since the last edit' : '']
+        .filter(Boolean).join(' · ');
+      return '<li class="' + st + '"><span class="ic ' + kind + '">' + ic + '</span><span class="w"><span class="t">' +
+        inl(s(c.what)) + '</span>' + (note ? '<span class="y">' + note + '</span>' : '') + '</span></li>';
+    }).join('');
+    const quiet = t => '<p class="lm-barchg">' + t + '</p>';
+    const bad = (Array.isArray(b.unreadable) ? b.unreadable : []).map(s).filter(Boolean);
+    const changes = (Array.isArray(b.changes) ? b.changes : []).filter(c => c && typeof c === 'object' && s(c.what));
+    return wrap(
+      (s(b.means) ? '<p class="lm-barmeans">' + inl(s(b.means)) +
+        (b.late ? ' <span class="late">(set after the first edit)</span>' : '') + '</p>' : '') +
+      (rows ? '<ul class="lm-list lm-barrows">' + rows + '</ul>' : '') +
+      (s(b.reworded) ? quiet('Later restated as: ' + inl(bare(b.reworded)) + '.') : '') +
+      (bad.length ? quiet((bad.length === 1 ? 'One proof line no rule can settle: ' : bad.length + ' proof lines no rule can settle: ') +
+        bad.map(x => inl(bare(x))).join('; ') + '.') : '') +
+      changes.map(c => quiet((c.approved ? 'You approved leaving out ' : 'It asks to leave out ') + inl(bare(c.what)) + '. ' +
+        (bare(c.reason) ? 'Reason given: ' + inl(bare(c.reason)) + '.' : 'No reason was given.') +
+        (c.approved ? '' : ' That waits for your approval, further down.'))).join(''));
+  }
+
   // An approval the session cannot give itself.  What is approved, an info button with
   // Short / Plain words / Full, and one Approve button that sends
   // "Approve <id>: <what>" as the user's own message; a project's stop add-on accepts
@@ -985,6 +1028,9 @@
         ckLinks.length + (ckLinks.length === 1 ? ' thing' : ' things') + ' it looked at</button>' +
         '<div class="lm-rows lm-ckrows" hidden>' + ckLinks.map(linkRow).join('') + '</div>';
     }
+    // The bar the work was started with, last: the session's own checks
+    // first, then what it had said would prove the work.
+    ck += barBlock(m.bar);
     h += band('Checked', ck || '<p class="lm-line lm-none">Nothing listed.</p>', 'lm-sec lm-checked');
     // Smart Record: what the session wrote to its project's task list this turn
     // (a project add-on, src/engine/stop_plugins RECORDS).  Drawn from the card
@@ -1665,6 +1711,10 @@
   // A question back or a change of topic leaves the card waiting on the user.
   // The card and the earlier-tasks rows both use this.
   const _norm = t => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  // The Decide popup's first tab, "Now", keeps things as they are.  Its
+  // button is a choice the popup itself offers, so its words answer a
+  // decision like any reply's (twin: NOW_REPLY in src/engine/handoff_evidence.py).
+  const _NOW_LABEL = 'Keep it as it is', _NOW_REPLY = 'Keep it as it is: no change';
   function _answers(c, text) {
     const n = (c && c.needs) || {};
     const said = _norm(text);
@@ -1680,6 +1730,7 @@
     // Always a demo mean?", "not sure Always a demo fits") answers nothing.
     const pick = said.replace(/^(?:(?:go with|pick|choose|i pick|i choose|let's do|lets do|let's go with|lets go with)\s+)?(?:option\s+)?/, '')
       .replace(/[.!,]?(?:\s+(?:please|thanks))?[.!]?$/, '').trim();
+    if (n.kind === 'decision' && (said.indexOf(_norm(_NOW_REPLY)) !== -1 || pick === _norm(_NOW_LABEL))) return true;
     if (rs.some(r => { const v = _norm(r.label).replace(/[.!]+$/, ''); return v.length >= 3 && pick === v; })) return true;
     const keys = rs.map((r, i) => String(r.key || String.fromCharCode(65 + i)).toLowerCase());
     if (/^[a-z0-9]$/.test(pick) && keys.indexOf(pick) !== -1) return true;
@@ -3258,7 +3309,7 @@
     // With a page, the first tab is "Now": the page's [data-option="now"]
     // section, how it is today, so every option can be compared with it and
     // kept.
-    const NOW = { key: 'Now', now: true, label: 'Keep it as it is', reply: 'Keep it as it is: no change' };
+    const NOW = { key: 'Now', now: true, label: _NOW_LABEL, reply: _NOW_REPLY };
     // Every choice is one section of the page itself: Now is shown the same
     // way (its section of that page), so moving between Now and a choice
     // keeps the one loaded page instead of loading it again (_switchOwnPage).

@@ -2,6 +2,7 @@
 
 The triggering text is assembled at run time, so this file itself never holds what the scan looks for."""
 import subprocess
+from pathlib import Path
 
 from engine import publish_guard as pg
 from engine import tool_guards as tg
@@ -293,10 +294,19 @@ def test_update_refuses_to_publish_versions_with_names():
 
 # ── Private notes and stray files never publish ──
 
+def _as_git_judges(path: str) -> str:
+    """In a private working copy a private folder is a link to the project's
+    own; git judges nothing beyond a link, so the link is what must be ignored."""
+    for parent in reversed(Path(path).parents):
+        if str(parent) != "." and (ROOT / parent).is_symlink():
+            return parent.as_posix()
+    return path
+
+
 def test_the_public_layout_hides_notes_pictures_and_strays():
     for path in ["zz.png", "notes.md", "_trash_x/a.png", "docs/zz.md", "docs/x.py", "src/web/x.png",
                  "src/web/NOTES.md", "tests/screenshots/a.png", "docs/plans/x.md", "scratch.txt", "src/web/plan.html"]:
-        assert subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", path]).returncode == 0, path
+        assert subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", _as_git_judges(path)]).returncode == 0, path
     for path in ["src/web/x.py", "src/web/static/x.png", "src/web/static/images/y.png", "docs/screenshots/z.png",
                  "src/features/workforce/new.md", "tests/test_x.py", "src/web/templates/x.html", "README.md", "CLAUDE.md"]:
         assert subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", path]).returncode == 1, path

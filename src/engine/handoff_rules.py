@@ -277,13 +277,19 @@ def extract(message: str) -> tuple[Optional[dict], str, Optional[str]]:
     return card, prose, None
 
 
+# Approve bands the summary check writes from a record: a change to a work's
+# bar (engine/done_bar.py), and a safeguard's proposal, let-through, retirement
+# or notes limit (engine/safeguards.py).
+_RECORD_BANDS = ("bar-", "sg-", "so-", "sr-", "sn-")
+
+
 def _bar_band(key, value, path: str) -> bool:
-    """The Approve band for a change to a work's bar (engine/done_bar.py).
-    The summary check writes it from the session's history, and what it asks
-    the user to approve is a proof, which is a command: evidence to show,
-    like the bar block, not the session's wording."""
+    """An Approve band written by the summary check from a record.  What it
+    asks the user to approve is evidence to show (a proof, a safeguard as it
+    was tried), not the session's wording; the rule that owns the record
+    refuses a band that differs from it."""
     return (not path and key == "approval" and isinstance(value, dict)
-            and str(value.get("id") or "").startswith("bar-"))
+            and str(value.get("id") or "").startswith(_RECORD_BANDS))
 
 
 def _strings(node, path: str = "") -> Iterator[tuple[str, str]]:

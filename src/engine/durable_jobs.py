@@ -45,8 +45,33 @@ done twice, the supervisor only manages the repeat.  Optional numbers:
 for anything else it used).  ``needs_person`` true brings it to a person
 whatever the state; ``note`` is one short sentence for them.  A line that
 cannot be read, or holds a value of the wrong kind, is never guessed at: the
-job comes to a person (``parse_result``).  A job without the line is judged by
-its done test alone, as before.
+job comes to a person (``parse_result``), once its process is gone, since a
+line still being written reads as cut short.  ``null`` for a number, the note
+or ``external`` means "not given"; for ``relaunch`` and ``needs_person`` it is
+a wrong value, because what is safe is never guessed.  A whole, readable
+result line counts for a job whose own done test never matched too, once the
+process is gone, but only to hold a relaunch back: without the done marker a
+result never finishes a job (it may be one of several the job wrote before it
+died), and a line that cannot be read stops the relaunch, because what the
+job was saying about safety is unknown.  A job that wrote no such line is
+judged by its done test alone.  The done test and the result line are read
+from one look at the file (``read_ending``).  A file that ends on the word
+``RESULT`` alone is a result line cut short, not a job without one.
+
+**A log that cannot be read decides nothing.**  A file that is there but
+cannot be opened or read is not an empty file: the reads a judgement rests on
+raise ``ObservationError``, and the supervisor leaves that job as it is for
+the pass.  A file that is not there is empty, as it always was.
+
+**A launch is judged by what it wrote itself.**  Every relaunch notes where
+the done test's file ended and a digest of the bytes just before that point,
+up to ``MARK_BYTES`` of them, kept for that launch alone (``apply_relaunch``).
+While the file is still that file, at least that long, and holds the same
+bytes there, only what was written after the point is read for the done test
+and the result line; otherwise it was written anew and is read whole.  What
+this cannot tell: a file written anew that is at least as long and repeats
+those bytes exactly reads as appended to.  A file no longer than
+``MARK_BYTES`` at the relaunch is covered whole.
 
 Nothing here touches session state.  The supervisor reads logs and process
 lists and only writes this registry and launches processes.
@@ -54,7 +79,9 @@ lists and only writes this registry and launches processes.
 
 from __future__ import annotations
 
+import errno
 import glob as _glob
+import hashlib
 import json
 import logging
 import os
@@ -305,11 +332,19 @@ def new_record(*, name: str, command: str, cwd: str, done_test, job_id: str = ""
         # The file that size was read from.  A relaunch that writes a new log
         # is judged by that log alone (``output_since_relaunch``).
         "log_at_relaunch": None,
-        # Set when a job is launched again although its done test already
-        # matched (its result asked for it, or a person pressed Relaunch):
-        # the done test and the result line then count only past this byte of
-        # that same file, so the earlier run's ending is never read again.
+        # Set at every relaunch: the done test and the result line count
+        # only past this byte of that same file, so no earlier launch's
+        # ending is ever read as this one's (``_floor``).
         "done_floor": None,
+        # ``{"at", "bytes", "launch", "digest"}``: a digest of the ``bytes``
+        # bytes just before byte ``at``, taken for relaunch number
+        # ``launch``.  When they no longer match, the file was written anew
+        # and all of it is this launch's.
+        "log_mark_at_relaunch": None,
+        # Seconds the launches already added up ran (``close_launch``), and
+        # the launch time of the last one added, so none is added twice.
+        "ran_seconds": 0,
+        "ran_counted_launch": None,
         # The last result line acted on, and how many relaunches in a row it
         # asked for without finishing any more records.
         "result": None,
@@ -402,9 +437,16 @@ def _launch_record(rec: dict, launch=None) -> dict:
     log_path = expand_log_path(rec, now)
     try:
         env = _read_env_file(rec.get("env_file") or "")
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return {"ok": False, "error": f"env_file: {exc}"}
-    result = launch(rec["command"], rec["cwd"], log_path, env)
+    try:
+        result = launch(rec["command"], rec["cwd"], log_path, env)
+    except Exception as exc:
+        # A launcher that raises (its log folder cannot be made, say) is a
+        # start that failed, reported like any other.  Left to escape, it
+        # skipped this job's bookkeeping and ended the pass for every job.
+        logger.exception("launch of job %s raised", rec.get("id"))
+        result = {"ok": False, "pid": 0, "launcher": "", "error": f"{type(exc).__name__}: {exc}"}
     rec["last_launch_at"] = now
     if result.get("ok"):
         rec["last_log"] = log_path
@@ -472,16 +514,31 @@ def relaunch_job(job_id: str, *, by: str = "supervisor", launch=None,
         return dict(rec), result
 
 
-def apply_relaunch(rec: dict, *, by: str, launch=None, streak: int | None = None) -> dict:
+def apply_relaunch(rec: dict, *, by: str, launch=None, streak: int | None = None,
+                   now: float | None = None) -> dict:
     """Relaunch ``rec`` in place (no registry I/O; the caller holds the
     record).  ``streak`` is the new count of relaunches without progress
     (the supervisor's bookkeeping); the launch marks where the log and the
-    progress stood, so the next death can tell whether anything moved."""
-    was_done = is_done(rec)
+    progress stood, so the next death can tell whether anything moved.
+    ``now`` is the caller's clock, for the time the ended launch ran."""
+    now = time.time() if now is None else now
+    close_launch(rec, now)
+    rec["ended_at"] = None
+    rec["run_seconds"] = None
     rec["log_size_at_relaunch"] = log_size(rec)
     rec["log_at_relaunch"] = resolve_log(rec, rec.get("done_test"))
-    rec["done_floor"] = rec["log_size_at_relaunch"] if was_done else None
-    p = parse_progress(rec)
+    # Every launch starts a fresh boundary, whether or not the launch before
+    # it reached its done test: a launch that died silent must not hand the
+    # next one an older launch's ending.
+    rec["done_floor"] = rec["log_size_at_relaunch"]
+    rec["log_mark_at_relaunch"] = {
+        "at": rec["done_floor"], "bytes": MARK_BYTES,
+        "launch": int(rec.get("relaunch_count", 0)) + 1,
+        "digest": _mark_before(rec["log_at_relaunch"], rec["done_floor"])}
+    try:
+        p = parse_progress(rec)
+    except ObservationError:
+        p = None
     rec["progress_at_relaunch"] = p["n"] if p else None
     result = _launch_record(rec, launch)
     rec["relaunch_count"] = int(rec.get("relaunch_count", 0)) + 1
@@ -492,9 +549,21 @@ def apply_relaunch(rec: dict, *, by: str, launch=None, streak: int | None = None
         rec["reason"] = ""
         note(rec, f"relaunched by {by} (#{rec['relaunch_count']})")
     else:
+        # A launch that could not start is an ending of its own, whoever
+        # asked for it: it has a time, the job ran for as long as its earlier
+        # launches did, and it reported nothing.  What the launch before it
+        # reported is kept as a line of history, not as this ending's result.
+        before = rec.get("result")
         rec["state"] = "failed"
         rec["reason"] = f"relaunch failed: {result.get('error')}"
+        rec["result"] = None
+        rec["ended_at"] = now
+        rec["run_seconds"] = total_run_seconds(rec, now)
         note(rec, rec["reason"])
+        if isinstance(before, dict) and not before.get("unreadable"):
+            counts = describe_result(before)
+            note(rec, "the launch before it reported %s%s"
+                 % (before.get("state"), ": " + counts if counts else ""))
     return result
 
 
@@ -589,8 +658,21 @@ def resolve_log(rec: dict, spec: dict | None) -> str:
     return os.path.expandvars(tmpl)
 
 
-def read_tail(path: str, limit: int = TAIL_BYTES, start: int = 0) -> str:
-    """The last ``limit`` bytes of the file, and nothing before byte ``start``."""
+class ObservationError(Exception):
+    """A file that is there could not be read.  Nothing is decided from it."""
+
+
+def _not_there(exc: OSError) -> bool:
+    return exc.errno in (errno.ENOENT, errno.ENOTDIR)
+
+
+def read_tail(path: str, limit: int = TAIL_BYTES, start: int = 0, strict: bool = False) -> str:
+    """The last ``limit`` bytes of the file, and nothing before byte ``start``.
+
+    A file that cannot be read gives "" (what a log tail shown to a person
+    wants).  ``strict``, for a read a judgement rests on: only a file that is
+    not there gives ""; one that is there and cannot be read raises
+    ``ObservationError``, because an unread log is not an empty one."""
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as fh:
@@ -598,7 +680,9 @@ def read_tail(path: str, limit: int = TAIL_BYTES, start: int = 0) -> str:
             if begin:
                 fh.seek(begin)
             return fh.read().decode("utf-8", "replace")
-    except OSError:
+    except OSError as exc:
+        if strict and not _not_there(exc):
+            raise ObservationError(f"{path}: {exc}") from exc
         return ""
 
 
@@ -611,18 +695,70 @@ def _same_file(a: str, b: str) -> bool:
         return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
-def _floor(rec: dict, path: str) -> int:
-    """Where this launch's own writing starts in ``path``: 0, unless the job
-    was launched again with its done test already matched and still writes
-    the same file (``done_floor``).  A file now shorter than that mark was
-    written anew, so all of it is this launch's."""
-    floor = rec.get("done_floor")
-    if floor is None or not _same_file(path, rec.get("log_at_relaunch") or ""):
-        return 0
+# How many bytes before a boundary are digested to tell an appended file from
+# one written anew.  A done file no longer than this (a state file) is
+# covered whole; of a longer one, its last lines before the boundary.
+MARK_BYTES = 4096
+
+
+def _mark_before(path: str, upto, width: int = MARK_BYTES, strict: bool = False) -> str | None:
+    """A digest of the bytes of ``path`` that end at byte ``upto`` (at most
+    ``width`` of them), or None when there is nothing there to mark.
+    ``strict``: a file that is there and cannot be read raises
+    ``ObservationError`` instead (see ``read_tail``)."""
     try:
-        return int(floor) if os.path.getsize(path) >= int(floor) else 0
-    except (OSError, TypeError, ValueError):
+        upto = int(upto)
+        if not path or upto <= 0:
+            return None
+        start = max(0, upto - int(width))
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            data = fh.read(upto - start)
+    except OSError as exc:
+        if strict and not _not_there(exc):
+            raise ObservationError(f"{path}: {exc}") from exc
+        return None
+    except (TypeError, ValueError):
+        return None
+    return hashlib.sha1(data).hexdigest() if len(data) == upto - start else None
+
+
+def _appended_since(rec: dict, path: str, mark: int) -> bool:
+    """Is ``path`` still the file noted at the last relaunch, at least ``mark``
+    bytes long, with the same bytes just before that byte?  Then what follows
+    the byte is taken as what this launch appended.
+
+    The digest counts only when it was taken for this relaunch and this byte.
+    A relaunch written by older code moves both and keeps no digest; one left
+    from an earlier launch says nothing about it, so that boundary is trusted
+    on file and length alone, as that code trusted it."""
+    if not _same_file(path, rec.get("log_at_relaunch") or ""):
+        return False
+    try:
+        if os.path.getsize(path) < mark:
+            return False
+    except OSError:
+        return False
+    noted = rec.get("log_mark_at_relaunch")
+    if (not isinstance(noted, dict) or not noted.get("digest") or noted.get("at") != mark
+            or noted.get("launch") != rec.get("relaunch_count")):
+        return True
+    # Strict: bytes that cannot be read this pass are not bytes that changed.
+    return _mark_before(path, mark, noted.get("bytes") or MARK_BYTES, strict=True) == noted["digest"]
+
+
+def _floor(rec: dict, path: str) -> int:
+    """Where this launch's own writing starts in ``path``: the byte the file
+    ended on when the job was launched again (``done_floor``), while the file
+    was only appended to since.  A file that is another file now, shorter
+    than that, or changed before that byte was written anew, so all of it is
+    this launch's: 0.  (What the check before that byte covers, and what it
+    cannot tell: ``_appended_since`` and the module's account.)"""
+    try:
+        floor = int(rec.get("done_floor"))
+    except (TypeError, ValueError):
         return 0
+    return floor if floor > 0 and _appended_since(rec, path, floor) else 0
 
 
 # Whole-file search reads this much at a time, and keeps this much of what it
@@ -634,7 +770,8 @@ WHOLE_OVERLAP = 64 * 1024
 def search_whole(path: str, rx) -> bool:
     """Does ``rx`` match anywhere in the file?  Read in pieces, each searched
     up to its last complete line, so ``^`` and ``$`` mean what they mean in the
-    whole file and a log of any size costs bounded memory."""
+    whole file and a log of any size costs bounded memory.  A file that is
+    there and cannot be read raises ``ObservationError``."""
     import codecs
     decode = codecs.getincrementaldecoder("utf-8")("replace").decode
     try:
@@ -656,7 +793,11 @@ def search_whole(path: str, rx) -> bool:
                 keep = head[-WHOLE_OVERLAP:]
                 start = keep.find("\n")
                 carry = (keep[start + 1:] if start >= 0 else "") + rest
-    except OSError:
+    except OSError as exc:
+        # Its one use is "has this job passed a step that must never repeat":
+        # a log that cannot be searched has not been shown to be free of it.
+        if not _not_there(exc):
+            raise ObservationError(f"{path}: {exc}") from exc
         return False
 
 
@@ -672,9 +813,19 @@ def match_pattern(rec: dict, spec: dict | None, whole: bool = False, fresh: bool
         return None
     if whole and not spec.get("last_line"):
         return True if search_whole(path, re.compile(spec["pattern"], re.MULTILINE)) else None
-    # Windows text files end lines with CRLF; a ``$`` anchor must still match.
-    text = read_tail(path, start=_floor(rec, path) if fresh else 0)
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return _match_in(spec, _tail_text(path, _floor(rec, path) if fresh else 0))
+
+
+def _tail_text(path: str, start: int = 0) -> str:
+    """The file's tail from byte ``start``, in one read, line ends made plain:
+    Windows text files end lines with CRLF, and a ``$`` anchor must still
+    match.  Every pattern a judgement rests on is read here, strictly."""
+    return read_tail(path, start=start, strict=True).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _match_in(spec: dict, text: str):
+    """The newest match of ``spec`` in ``text``, or None; a ``last_line`` spec
+    looks at the last line that is not blank."""
     if not text:
         return None
     rx = re.compile(spec["pattern"], re.MULTILINE)
@@ -687,8 +838,31 @@ def match_pattern(rec: dict, spec: dict | None, whole: bool = False, fresh: bool
     return last
 
 
+def read_ending(rec: dict) -> tuple[bool, dict | None]:
+    """``(done, result)``: whether the done test matches, and the newest
+    result line (as ``parse_result`` gives it, or None), in what this launch
+    wrote to the done test's file.
+
+    Both come from ONE read.  Read twice, a file being written anew can show
+    its done marker to the first read and no result to the second, which
+    reads as a clean finish."""
+    spec = rec.get("done_test")
+    path = resolve_log(rec, spec) if spec else ""
+    if not path:
+        return False, None
+    text = _tail_text(path, _floor(rec, path))
+    last = None
+    for m in _RESULT_LINE.finditer(text):
+        last = m
+    if _RESULT_CUT.search(text):
+        result = _unreadable("it stops after the word RESULT")
+    else:
+        result = parse_result(last.group(1).strip()) if last else None
+    return _match_in(spec, text) is not None, result
+
+
 def is_done(rec: dict) -> bool:
-    return match_pattern(rec, rec.get("done_test"), fresh=True) is not None
+    return read_ending(rec)[0]
 
 
 # ── The result line ──────────────────────────────────────────────────────
@@ -696,6 +870,9 @@ def is_done(rec: dict) -> bool:
 # Anything after ``RESULT {`` is taken as the result, so a line cut short is
 # found and refused, never mistaken for "no result".
 _RESULT_LINE = re.compile(r"^RESULT[ \t]+(\{.*)$", re.MULTILINE)
+# The file ends on the word alone, its line not ended: a result line that was
+# being written.  A line that says only RESULT and ends is a job's own output.
+_RESULT_CUT = re.compile(r"(?:^|\n)RESULT[ \t]*\Z")
 
 
 def _unreadable(why: str) -> dict:
@@ -704,8 +881,12 @@ def _unreadable(why: str) -> dict:
 
 def _plain_number(value) -> bool:
     import math
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value) and value >= 0)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:       # an integer too large to be a count of anything
+        return False
 
 
 def parse_result(raw: str) -> dict:
@@ -717,7 +898,7 @@ def parse_result(raw: str) -> dict:
     into "nothing left"."""
     try:
         data = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):    # nested past what the parser reads
         return _unreadable("it is not valid JSON")
     if not isinstance(data, dict):
         return _unreadable("it is not a JSON object")
@@ -752,14 +933,7 @@ def parse_result(raw: str) -> dict:
 def read_result(rec: dict) -> dict | None:
     """The newest result line this launch wrote to the done test's file, as
     ``parse_result`` gives it, or None when there is none."""
-    path = resolve_log(rec, rec.get("done_test"))
-    if not path:
-        return None
-    text = read_tail(path, start=_floor(rec, path)).replace("\r\n", "\n").replace("\r", "\n")
-    last = None
-    for m in _RESULT_LINE.finditer(text):
-        last = m
-    return parse_result(last.group(1).strip()) if last else None
+    return read_ending(rec)[1]
 
 
 def result_progressed(before: dict | None, now: dict) -> bool:
@@ -806,12 +980,48 @@ def output_since_relaunch(rec: dict) -> int:
     comparison."""
     size = log_size(rec)
     mark = int(rec.get("log_size_at_relaunch", -1))
-    base = rec.get("log_at_relaunch")
-    if base is None:
+    if rec.get("log_at_relaunch") is None:
         return size - mark
-    if _same_file(resolve_log(rec, rec.get("done_test")), base) and size >= max(mark, 0):
+    if _appended_since(rec, resolve_log(rec, rec.get("done_test")), max(mark, 0)):
         return size - max(mark, 0)
     return size
+
+
+def launch_seconds(rec: dict, now: float) -> float:
+    """How long the current launch ran: from its launch to the later of the
+    last pass that saw it alive and the last write to its log, never past
+    ``now``.  Waits between launches, and time spent waiting for a person,
+    are not run time."""
+    try:
+        start = float(rec.get("last_launch_at") or 0)
+        if start <= 0:
+            return 0.0
+        end = float(rec.get("last_seen_alive") or 0)
+        path = os.path.expandvars(str(rec.get("last_log") or ""))
+        if path:
+            try:
+                end = max(end, os.path.getmtime(path))
+            except OSError:
+                pass
+        return max(0.0, min(end, float(now)) - start)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def close_launch(rec: dict, now: float) -> None:
+    """Add the current launch's run time to ``ran_seconds``, once.  A next
+    start that fails before it is stamped leaves the same launch current;
+    it is not added a second time."""
+    launched = rec.get("last_launch_at")
+    if launched and rec.get("ran_counted_launch") != launched:
+        rec["ran_seconds"] = float(rec.get("ran_seconds") or 0) + launch_seconds(rec, now)
+        rec["ran_counted_launch"] = launched
+
+
+def total_run_seconds(rec: dict, now: float) -> int:
+    """Seconds the job ran, over every launch so far."""
+    counted = rec.get("ran_counted_launch") == rec.get("last_launch_at")
+    return int(float(rec.get("ran_seconds") or 0) + (0 if counted else launch_seconds(rec, now)))
 
 
 def is_past_irreversible(rec: dict) -> bool:

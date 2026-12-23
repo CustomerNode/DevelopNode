@@ -8419,6 +8419,14 @@ paths:
     post:
       tags: [ChatGPT]
       summary: Relay a prompt to the logged-in ChatGPT and return the reply
+      description: >-
+        An optional text value sent as null is read as left out. The message
+        is submitted by one action; when that action reports a failure,
+        'sent' is "yes" only if the chat shows the message and "unknown"
+        otherwise. Nothing is typed or sent when the page is not on
+        chatgpt.com or shows another chat than the one given; that is looked
+        at again right before the message goes and after it, and no reply is
+        read from a page that has left the message's chat.
       operationId: chatgptAsk
       requestBody:
         content:
@@ -8435,7 +8443,8 @@ paths:
                   description: >-
                     Optional file paths to attach. Each file must show in the
                     message box under its own name before anything is sent;
-                    otherwise the request fails and nothing is sent.
+                    otherwise the request fails and nothing is sent. A message
+                    with files is sent only by a send button that is ready.
                 chat_url:
                   type: string
                   description: A chatgpt.com chat to continue. Empty starts a new chat.
@@ -8445,7 +8454,14 @@ paths:
                     Optional closing mark (6 to 64 letters, digits, hyphens or
                     underscores) the prompt asks the reply to end with. The
                     prompt must contain it. A reply whose last line lacks it
-                    is reported as not whole.
+                    is reported as not whole. A mark names one message: a
+                    request with a mark whose message was sent, or may have
+                    been, sends nothing and answers with that message's chat
+                    and 'sent' state. The record of marks holds the newest
+                    200 sends; an older mark is no longer known. It is
+                    written before a marked message goes: when it cannot be
+                    written, or the record that is there cannot be read, the
+                    message is not sent.
       responses:
         "200":
           description: ChatGPT reply
@@ -8462,8 +8478,24 @@ paths:
                   error:
                     type: string
                     nullable: true
+                  chat_url:
+                    type: string
+                    description: The chat the message went to. Pass it back to continue there.
+                  sent:
+                    type: string
+                    enum: ["yes"]
+                  whole_by:
+                    type: string
+                    enum: [mark, quiet]
+                    description: >-
+                      How the reply was known to be whole. "mark": it ended
+                      with its closing mark. "quiet": the page stopped
+                      changing, which is a reading of silence and no more.
         "400":
-          description: Invalid request ('files' must be a list, 'done_mark' a string)
+          description: >-
+            Invalid request ('files' must be a list; 'prompt', 'chat_url' and
+            'done_mark' must be strings: false, 0 or a list is refused, never
+            read as left out)
           content:
             application/json:
               schema:
@@ -8477,7 +8509,10 @@ paths:
                   error:
                     type: string
         "502":
-          description: Bridge failure (not logged in, busy, or browser error)
+          description: >-
+            No whole reply (not logged in, busy, a file that did not attach,
+            a browser error, an unfinished reply). 'sent' says whether asking
+            again could send the message twice.
           content:
             application/json:
               schema:
@@ -8490,6 +8525,29 @@ paths:
                     nullable: true
                   error:
                     type: string
+                  chat_url:
+                    type: string
+                    description: >-
+                      The chat the message is in, whenever it was or may have
+                      been sent; empty when nothing was sent.
+                  sent:
+                    type: string
+                    enum: ["no", "yes", unknown]
+                    description: >-
+                      "no": nothing was submitted, asking again is safe.
+                      "yes": the chat shows the message. "unknown": the one
+                      action that submits was made and its outcome could not
+                      be seen; the message box is left as it is. After "yes"
+                      or "unknown", read the reply with /api/chatgpt/latest;
+                      never ask again. A request refused because its closing
+                      mark was already used carries the first message's state.
+                  partial:
+                    type: string
+                    nullable: true
+                    description: >-
+                      This message's reply as far as it got. Absent or null
+                      when the reply on the page could not be tied to this
+                      message.
 
   /api/chatgpt/latest:
     post:
@@ -8498,29 +8556,46 @@ paths:
       description: >-
         For an answer that was written but not read (a wait that ran out, a
         browser that closed). Nothing is typed, clicked or sent. Owner only.
+        An optional text value sent as null is read as left out. Nothing is
+        read when the page is not on chatgpt.com or shows another chat than
+        the one asked for, and an answer is not handed over when a newer
+        message appeared in the chat while it was read.
       operationId: chatgptLatest
       requestBody:
         content:
           application/json:
             schema:
               type: object
-              required: [chat_url]
               properties:
                 chat_url:
                   type: string
-                  description: The address of one chatgpt.com chat.
+                  description: >-
+                    The address of one chatgpt.com chat. May be left out when
+                    'done_mark' is given for a message on record as sent: the
+                    chat it went to is found by the mark. The record is kept
+                    in a file, so it outlasts a web server restart; it holds
+                    the newest 200 sends, and when it cannot be read the
+                    address must be given.
                 prompt:
                   type: string
                   description: >-
                     Optional. The message the answer should belong to. The
-                    chat's newest message must open with it, or the answer is
-                    refused as another message's.
+                    chat's newest message must open as it does (the first 60
+                    characters are compared), or the answer is refused as
+                    another message's. A message that opens with its closing
+                    mark is therefore told from every other message.
                 done_mark:
                   type: string
-                  description: Optional closing mark that message asked the reply to end with.
+                  description: >-
+                    Optional closing mark that message asked the reply to end
+                    with. With it the answer is that message's own; without
+                    it the answer is tied to a message only by where it
+                    stands in the chat.
       responses:
         "200":
-          description: The newest answer, whole
+          description: >-
+            The newest answer, whole. Only an answer that comes after the
+            chat's newest message is handed over.
           content:
             application/json:
               schema:
@@ -8536,6 +8611,9 @@ paths:
                     nullable: true
                   chat_url:
                     type: string
+                  whole_by:
+                    type: string
+                    enum: [mark, quiet]
         "400":
           description: Invalid request (a field of the wrong type)
           content:
@@ -8551,9 +8629,12 @@ paths:
           description: Not the owner (local_only)
         "502":
           description: >-
-            No whole answer (not logged in, busy, another message's answer,
-            unfinished, or missing its closing mark). What was there is under
-            'partial'.
+            No whole answer (not logged in, busy, another chat on the page,
+            another message's answer, unfinished, or missing its closing
+            mark). What was there is under 'partial', present only when the
+            page ties it to the message asked about: by the opening of
+            'prompt', or, for a read by mark alone, by the chat's newest
+            message showing that mark.
           content:
             application/json:
               schema:
@@ -10569,6 +10650,65 @@ paths:
           content:
             text/javascript:
               schema: {type: string}
+
+  /api/queue/tasks/{task_id}/confirm-complete:
+    post:
+      tags: [Workflow]
+      summary: 'Confirm a Complete a session gave, so it meets the waits on the task'
+      description: |
+        A Complete given through the AI status route meets no wait until the
+        person confirms it here. Confirming starts the tasks it releases.
+        409 when the task is not Complete.
+      operationId: kanbanApiApiTaskConfirmComplete
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+
+  /api/queue/tasks/{task_id}/waits:
+    get:
+      tags: [Workflow]
+      summary: 'What a task waits on, what it unblocks and what it could wait on'
+      description: |
+        `waits_on` (each with `state`: met, waiting, rework, unconfirmed or
+        missing), `unblocks`, `state` (waiting, starting, ready, flagged,
+        started) and `candidates`: the tasks it could wait on without making
+        a circle.
+      operationId: kanbanApiApiTaskWaitsGet
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+    post:
+      tags: [Workflow]
+      summary: 'Save what a task waits on; a circular wait is refused'
+      description: |
+        Body `{waits_on: [task ids]}`; an empty list clears it. Only tasks of
+        their own (not parts of a task) wait or are waited on. 409 with
+        `code: circle` and the tasks that form it when the list would make a
+        circle; 400 for an unknown task or more than 20. Saving starts
+        nothing: a task's session starts by itself after the person marks the
+        last task it waits on Complete.
+      operationId: kanbanApiApiTaskWaitsPost
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
 components:
   parameters:
     sessionId:

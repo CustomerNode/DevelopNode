@@ -1299,17 +1299,37 @@ def _record_passing_run(session, exitstatus):
             return
         ab_covered = (not scope["ab_ignored"]) and all(
             any(k.startswith(f + "::") for k in _test_durations) for f in gate_reuse.AB_TESTS)
-        gate_reuse.record_run(
-            fp=gate_reuse.fingerprint(), passed=n("passed"), skipped=n("skipped"),
+        rec = gate_reuse.record_if_unchanged(
+            _start_fingerprint, passed=n("passed"), skipped=n("skipped"),
             failed=0, seconds=time.time() - _session_started, ab_covered=ab_covered,
             source=os.environ.get("VIBENODE_TEST_SOURCE", "pytest"),
             command=" ".join(str(a) for a in session.config.invocation_params.args),
             ab_reused_from=os.environ.get("VIBENODE_TEST_AB_REUSED") or None)
+        if rec is None:
+            sys.stderr.write("[conftest] files changed while the tests ran: "
+                             "this passing run is not recorded for reuse\n")
     except Exception as e:  # recording is a convenience; never fail a passing run
         sys.stderr.write(f"[conftest] could not record the passing run: {e}\n")
 
 
 _session_started = time.time()
+# The working tree's fingerprint before the first test (whole-suite runs only).
+_start_fingerprint = None
+
+
+def _note_start_fingerprint(config):
+    """Taken BEFORE the first test: a passing run is recorded only when the
+    tree at the end is this one (gate_reuse.record_if_unchanged).  Taken at the
+    end alone, a file another session edited mid-run was recorded as passed."""
+    global _start_fingerprint
+    if _REUSE_OFF_BY_CALLER:
+        return
+    try:
+        from web import gate_reuse
+        if gate_reuse.scope_of(config)["full"]:
+            _start_fingerprint = gate_reuse.fingerprint()
+    except Exception as e:  # no start means no record, never a failed run
+        sys.stderr.write(f"[conftest] could not fingerprint the tree before the run: {e}\n")
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -1384,6 +1404,7 @@ def pytest_sessionstart(session):
     config = session.config
     if hasattr(config, "workerinput"):
         return
+    _note_start_fingerprint(config)
     # Before any worker exists and before pytest prunes its old temp folders.
     if not config.getoption("basetemp", None):
         _unlock_leftover_trial_folders()

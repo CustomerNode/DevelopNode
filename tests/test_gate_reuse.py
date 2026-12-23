@@ -170,6 +170,35 @@ def test_a_run_that_skipped_the_ab_tests_never_backs_an_ab_skip(tmp_path):
     assert g.plan(path=path, now=now + 1, fp=_fp("A", "B"))["whole"]["ab_reused_from"] == "20:00"
 
 
+def test_a_run_is_recorded_only_for_the_files_it_started_on(repo, tmp_path):
+    runs = tmp_path / "runs.json"
+    fields = dict(passed=10, skipped=0, failed=0, seconds=5, ab_covered=True,
+                  source="pytest", command="pytest tests", path=runs)
+    start = g.fingerprint(repo)
+    rec = g.record_if_unchanged(start, repo=repo, **fields)
+    assert rec and rec["all"] == start["all"] and g.plan(repo, runs)["whole"]
+    # A file edited while the tests ran: the pass proves neither version.
+    runs.unlink()
+    (repo / "a.py").write_text("print(2)\n")
+    assert g.record_if_unchanged(start, repo=repo, **fields) is None
+    assert not runs.exists() and not g.plan(repo, runs)["whole"]
+    # A new untracked file counts too, and so does a run with no start taken.
+    start = g.fingerprint(repo)
+    (repo / "new.py").write_text("x = 1\n")
+    assert g.record_if_unchanged(start, repo=repo, **fields) is None
+    assert g.record_if_unchanged(None, repo=repo, **fields) is None
+    assert not runs.exists()
+
+
+def test_the_suite_takes_its_fingerprint_before_the_first_test():
+    src = (ROOT / "tests" / "conftest.py").read_text(encoding="utf-8")
+    start = src[src.index("def pytest_sessionstart("):]
+    assert "_note_start_fingerprint(config)" in start[:400]
+    record = src[src.index("def _record_passing_run("):src.index("_session_started = time.time()")]
+    assert "record_if_unchanged(" in record and "_start_fingerprint" in record
+    assert "fp=gate_reuse.fingerprint()" not in record, "never stamped with the tree at the end alone"
+
+
 def test_records_are_capped_and_a_failed_run_is_never_reused(tmp_path):
     path = tmp_path / "runs.json"
     for i in range(g.KEEP_RECORDS + 5):

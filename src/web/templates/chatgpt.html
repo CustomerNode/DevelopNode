@@ -76,15 +76,20 @@
 
   <div id="cgb-remote" class="cgb-remote" hidden>
     <p>This is the login window on your computer. Tap a field in the picture, type below, then tap Type.
-       What you type goes to that window and is not saved. It closes by itself once you are logged in.</p>
+       Swipe the picture, or use the arrows, to move the page up and down.
+       What you type goes to that window and is not saved. It closes by itself once you are logged in.
+       A passkey request shows only on the computer's own screen, so pick another way to sign in
+       (a password or a code) when the page offers one.</p>
     <img id="cgb-remote-img" alt="The ChatGPT login window on your computer">
     <div class="cgb-row" style="margin-bottom:8px;">
-      <input id="cgb-remote-text" type="text" autocomplete="off" autocapitalize="off" autocorrect="off"
-             spellcheck="false" placeholder="Text for the field you tapped">
+      <input id="cgb-remote-text" type="password" autocomplete="off" autocapitalize="off" autocorrect="off"
+             spellcheck="false" placeholder="Tap a box in the picture, then type here">
       <button id="cgb-remote-type" class="cgb-btn">Type</button>
     </div>
     <div class="cgb-row" style="margin-bottom:0;">
-      <label class="cgb-check"><input id="cgb-remote-hide" type="checkbox" style="flex:none;"> Hide what I type</label>
+      <label class="cgb-check"><input id="cgb-remote-hide" type="checkbox" checked style="flex:none;"> Hide what I type</label>
+      <button class="cgb-btn secondary" data-scroll="-400" aria-label="Scroll up">&uarr;</button>
+      <button class="cgb-btn secondary" data-scroll="400" aria-label="Scroll down">&darr;</button>
       <button class="cgb-btn secondary" data-key="Enter">Enter</button>
       <button class="cgb-btn secondary" data-key="Tab">Next field</button>
       <button class="cgb-btn secondary" data-key="Backspace">Delete</button>
@@ -120,7 +125,18 @@ async function refreshStatus() {
   try {
     const r = await fetch("/api/chatgpt/status");
     const d = await r.json();
-    if (d.busy) { setStatus("warn", "Not signed in yet. Tap Log in inside the picture; it disappears once you are signed in."); watchLogin(); return; }
+    if (!r.ok || d.ok === false || d.state === "error") {
+      setStatus("bad", "Could not check the ChatGPT sign-in: " + (d.error || ("error " + r.status)));
+      return;
+    }
+    if (d.busy) {
+      // Busy has three causes, and only an open sign-in window means "not signed in yet".
+      if (d.state === "asking") setStatus("warn", "Sending a message to ChatGPT right now. The sign-in check waits for it.");
+      else if (d.state === "busy") setStatus("warn", "ChatGPT's browser is in use right now. Checking again shortly.");
+      else { setStatus("warn", "Not signed in yet. Tap Log in inside the picture; it disappears once you are signed in."); watchLogin(); }
+      if (d.state !== "login_open") setTimeout(refreshStatus, 5000);
+      return;
+    }
     if (d.logged_in) { setStatus("ok", "Logged in to ChatGPT."); }
     else {
       setStatus("bad", "Not logged in — click 'Log in to ChatGPT'.");
@@ -135,26 +151,47 @@ async function refreshStatus() {
 
 // The login window, shown here so it can be used from another device.
 const remote = $("cgb-remote"), remoteImg = $("cgb-remote-img"), remoteText = $("cgb-remote-text");
-let watching = false, viewW = 430, viewH = 820;
+let watching = false, viewW = 430, viewH = 820, viewSession = "", viewId = 0;
+// Every action names the window and the picture it was made on, so the
+// computer refuses one made on a page that has moved on since.
+function noteView(r) {
+  viewSession = r.headers.get("X-View-Session") || viewSession;
+  const id = parseInt(r.headers.get("X-View-Id") || "", 10);
+  if (!isNaN(id)) viewId = id;
+}
+function closeRemote() {
+  remote.hidden = true;
+  remoteText.value = "";                       // nothing typed stays on the page
+  const old = remoteImg.src;
+  remoteImg.removeAttribute("src");
+  if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
+  viewSession = ""; viewId = 0;
+}
 async function watchLogin() {
   if (watching) return;
   watching = true;
-  let misses = 0;
+  let lost = 0;
   while (watching) {
     try {
       const r = await fetch("/api/chatgpt/login/view", { cache: "no-store" });
       if (r.status === 200) {
+        noteView(r);
         const size = (r.headers.get("X-View-Size") || "").split("x");
         if (size.length === 2) { viewW = +size[0] || viewW; viewH = +size[1] || viewH; }
         const url = URL.createObjectURL(await r.blob()), old = remoteImg.src;
-        remoteImg.src = url; remote.hidden = false; misses = 0;
+        remoteImg.src = url; remote.hidden = false; lost = 0;
         if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
-      } else if (r.status === 204) { remote.hidden = false; misses = 0; }
-      else if (++misses >= 3) { watching = false; }    // closed, or this server has no such page
-    } catch (e) { if (++misses >= 3) watching = false; }
+      } else if (r.status === 204) { noteView(r); remote.hidden = false; lost = 0; }
+      else if (r.status === 410 || r.status === 404) { watching = false; }   // closed, or no such page here
+      else if (++lost >= 5) { watching = false; setStatus("bad", "Lost touch with the login window (" + r.status + ")."); }
+      else setStatus("warn", "Lost touch with the login window for a moment. Trying again…");
+    } catch (e) {
+      if (++lost >= 5) { watching = false; setStatus("bad", "Lost touch with the login window: " + e.message); }
+      else setStatus("warn", "Lost touch with the login window for a moment. Trying again…");
+    }
     await new Promise(res => setTimeout(res, 900));
   }
-  remote.hidden = true;
+  closeRemote();
   refreshStatus();
 }
 // A window opened from somewhere else (a session, another device) must show
@@ -168,22 +205,83 @@ setInterval(async () => {
     if (r.status === 200 || r.status === 204) watchLogin();
   } catch (e) { /* offline: the next pass asks again */ }
 }, 3000);
-async function remoteAct(body) {
-  try { await fetch("/api/chatgpt/login/input", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
-  catch (e) { setStatus("bad", "Could not reach the login window: " + e.message); }
+// Actions go one at a time, in order: each waits for the computer to say it
+// was done before the next is sent.  Resolves true only when it was done.
+// Each names the picture on screen at the moment of the tap or key, not when
+// it is finally sent, so the computer refuses it if the page moved on since.
+// When one is not done, every action queued behind it is dropped: a field
+// that was never tapped must not receive the typing meant for it.
+let actChain = Promise.resolve(true), chainGen = 0;
+function remoteAct(body) {
+  const ids = { session: viewSession, view: viewId }, gen = chainGen;
+  const send = async () => {
+    if (gen !== chainGen) return false;          // something before it was not done
+    try {
+      const r = await fetch("/api/chatgpt/login/input", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.assign({}, body, ids)) });
+      let d = {};
+      try { d = await r.json(); } catch (e) { /* not JSON: an error page */ }
+      if (r.ok && d.ok) return true;
+      chainGen++;
+      setStatus("bad", d.error || ("The login window did not take that (" + r.status + ")."));
+      return false;
+    } catch (e) { chainGen++; setStatus("bad", "Could not reach the login window: " + e.message); return false; }
+  };
+  actChain = actChain.then(send, send);
+  return actChain;
 }
+// Typing is sent once: Type and Return do nothing while text is on its way.
+let typing = false;
+async function sendTyped(thenEnter) {
+  if (typing) return;
+  typing = true;
+  try {
+    const text = remoteText.value;
+    if (text) {
+      // no Enter after text that did not arrive; the text stays to send again
+      if (!(await remoteAct({ type: "text", text }))) return;
+      if (remoteText.value === text) remoteText.value = "";
+    }
+    if (thenEnter) await remoteAct({ type: "key", key: "Enter" });
+  } finally { typing = false; }
+}
+let swipeY = null, swiped = false;
+remoteImg.addEventListener("touchstart", (ev) => { swipeY = ev.touches[0].clientY; swiped = false; }, { passive: true });
+remoteImg.addEventListener("touchend", (ev) => {
+  if (swipeY === null) return;
+  const box = remoteImg.getBoundingClientRect(), moved = swipeY - ev.changedTouches[0].clientY;
+  swipeY = null;
+  if (Math.abs(moved) < 24 || !box.height) return;
+  swiped = true;                                // the click this touch makes is not a tap
+  remoteAct({ type: "scroll", dy: Math.max(-2000, Math.min(2000, Math.round(moved * viewH / box.height))) });
+});
+remoteImg.addEventListener("wheel", (ev) => {
+  ev.preventDefault();
+  remoteAct({ type: "scroll", dy: Math.max(-2000, Math.min(2000, Math.round(ev.deltaY))) || (ev.deltaY > 0 ? 1 : -1) });
+}, { passive: false });
+remote.querySelectorAll("[data-scroll]").forEach(b => b.addEventListener("click", () => remoteAct({ type: "scroll", dy: +b.dataset.scroll })));
 remoteImg.addEventListener("click", (ev) => {
+  if (swiped) { swiped = false; return; }
   const box = remoteImg.getBoundingClientRect();
   if (!box.width || !box.height) return;
   remoteAct({ type: "click", x: (ev.clientX - box.left) * viewW / box.width, y: (ev.clientY - box.top) * viewH / box.height });
+  // The picture is only a picture: a phone opens no keyboard for a box in it.
+  // So a tap in it puts the cursor in the typing box (inside the tap, which is
+  // the only moment a phone lets a page open its keyboard) and brings it into
+  // view under the picture.
+  remoteText.focus({ preventScroll: true });
+  remoteText.scrollIntoView({ block: "center", behavior: "smooth" });
 });
-$("cgb-remote-type").addEventListener("click", () => {
-  const text = remoteText.value;
-  if (!text) return;
-  remoteText.value = "";
-  remoteAct({ type: "text", text });
+// Typed text leaves the box only once the window took it; on a refusal it
+// stays, to send again.
+$("cgb-remote-type").addEventListener("click", () => sendTyped(false));
+// Return on the keyboard sends the text and then presses Enter in the window,
+// which moves a sign-in form on (Next after the email, Sign in after the password).
+remoteText.addEventListener("keydown", async (ev) => {
+  if (ev.key !== "Enter") return;
+  ev.preventDefault();
+  await sendTyped(true);
 });
-remoteText.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); $("cgb-remote-type").click(); } });
 $("cgb-remote-hide").addEventListener("change", (ev) => { remoteText.type = ev.target.checked ? "password" : "text"; });
 remote.querySelectorAll("[data-key]").forEach(b => b.addEventListener("click", () => remoteAct({ type: "key", key: b.dataset.key })));
 
@@ -193,6 +291,7 @@ loginBtn.addEventListener("click", async () => {
   try {
     const r = await fetch("/api/chatgpt/login", { method: "POST" });
     const d = await r.json();
+    if (d.ok === false) { setStatus("bad", d.message || "The login window could not open."); return; }
     setStatus("warn", d.message || "Log in via the Chrome window that opened.");
     watchLogin();
   } catch (e) {

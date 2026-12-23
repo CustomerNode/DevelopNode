@@ -134,13 +134,110 @@ def test_what_the_proxy_forwards_says_it_was_forwarded(method, incoming, expecte
         def __exit__(self, *exc):
             return False
 
-    monkeypatch.setattr(P.urllib.request, "urlopen", lambda req, timeout=None: sent.append(req) or Reply())
+    monkeypatch.setattr(P, "_fetch", lambda req, timeout=None: sent.append(req) or Reply())
     client = create_app(testing=True).test_client()
     resp = client.open("/api/preview/proxy?u=http://127.0.0.1:5050/api/hook/message", method=method,
                        headers=incoming, json={"x": 1} if method == "POST" else None)
     assert resp.status_code == 200 and len(sent) == 1
     assert sent[0].get_header("X-forwarded-for") == expected
     assert sent[0].get_method() == method
+
+
+# ---- only this machine's own pages are relayed ------------------------------
+# What the proxy relays is drawn under this app's address, so its scripts can
+# call this app's routes as the app's own pages do.  A page from anywhere else
+# must never get that standing.
+
+@pytest.mark.parametrize("url,ours", [
+    ("http://localhost:5173/page", True),
+    ("https://LOCALHOST/", True),
+    ("http://127.0.0.1:8000/", True),
+    ("http://127.8.9.10/", True),
+    ("http://[::1]:3000/x", True),
+    ("http://0.0.0.0:5173/", True),                       # how dev servers print "every address"
+    ("https://elsewhere.example/", False),
+    ("http://127.0.0.1@elsewhere.example/", False),       # the part before @ is a user name
+    ("http://localhost.elsewhere.example/", False),
+    ("http://127.0.0.1.elsewhere.example/", False),
+    ("http://203.0.113.5/", False),                       # another machine
+    ("http://2130706433/", False),                        # 127.0.0.1 written as one number
+    ("ftp://localhost/", False),
+    ("http:///nothing", False),
+])
+def test_which_addresses_are_this_machine(url, ours):
+    assert P._is_this_machine(url) is ours
+
+
+@pytest.mark.parametrize("target", [
+    "https://elsewhere.example/",
+    "http://127.0.0.1@elsewhere.example/",
+    "http://203.0.113.5:8080/",
+])
+def test_a_page_from_elsewhere_is_never_relayed(client, monkeypatch, target):
+    fetched = []
+    monkeypatch.setattr(P, "_fetch", lambda req, timeout=None: fetched.append(req.full_url))
+    from urllib.parse import quote
+    r = client.get("/api/preview/proxy?u=" + quote(target, safe=""))
+    assert r.status_code == 403 and not fetched
+    assert b"<" not in r.data and r.mimetype == "text/plain"
+
+
+def test_an_outside_address_in_a_page_is_left_as_written():
+    html = ('<script src="https://cdn.elsewhere.example/a.js"></script>'
+            '<img src="//cdn.elsewhere.example/b.png">'
+            '<a href="/next">n</a><form action="http://127.0.0.1:5173/send"></form>')
+    out = P._rewrite_html(html, "http://localhost:5173/")
+    assert 'src="https://cdn.elsewhere.example/a.js"' in out
+    assert 'src="//cdn.elsewhere.example/b.png"' in out
+    assert out.count("/api/preview/proxy?u=") == 2, "the page's own two addresses still come through"
+
+
+@pytest.fixture
+def local_site():
+    """A page server on this machine: /in redirects to /page, /out to elsewhere."""
+    import http.server
+    import threading
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if self.path in ("/in", "/out"):
+                self.send_response(302)
+                self.send_header("Location", "/page" if self.path == "/in" else "https://elsewhere.example/landing?x=1")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = b"<p>local page</p>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    try:
+        yield "http://127.0.0.1:%d" % srv.server_address[1]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_redirect_inside_this_machine_is_followed(client, local_site):
+    r = client.get("/api/preview/proxy?u=" + local_site + "/in")
+    assert r.status_code == 200 and b"local page" in r.data
+
+
+def test_a_redirect_to_elsewhere_is_left_to_the_browser(client, local_site):
+    """Followed here, the outside page would be relayed after all.  Handed to
+    the browser it opens as that site, with no standing in this app."""
+    r = client.get("/api/preview/proxy?u=" + local_site + "/out")
+    assert r.status_code == 302
+    assert r.headers["Location"] == "https://elsewhere.example/landing?x=1"
+    assert b"local page" not in r.data
 
 
 # ---- thumbnails -----------------------------------------------------------

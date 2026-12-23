@@ -252,6 +252,25 @@ def record_run(*, fp: dict, passed: int, skipped: int, failed: int, seconds: flo
     return rec
 
 
+def same_tree(start: dict | None, end: dict | None) -> bool:
+    """Did the run end on the files it started on?  A pass proves only the code
+    that was there for the whole run: a file edited while the tests ran was
+    tested in part or not at all, and a record under the later fingerprint
+    would let a publish skip the tests for code that never passed them."""
+    return bool(start) and bool(end) and all(
+        start.get(k) == end.get(k) for k in ("all", "ab", "interpreter"))
+
+
+def record_if_unchanged(start: dict | None, *, repo: Path = REPO_ROOT, **fields):
+    """Record a passing run only when the working tree is the one it started
+    on (``start`` is the fingerprint taken before the first test).  Returns the
+    record, or None when the files changed or no start was taken."""
+    end = fingerprint(repo)
+    if not same_tree(start, end):
+        return None
+    return record_run(fp=end, **fields)
+
+
 def plan(repo: Path = REPO_ROOT, path: Path = RUNS_FILE, now: float | None = None,
          fp: dict | None = None) -> dict:
     """What the gate may reuse for the working tree as it is now:

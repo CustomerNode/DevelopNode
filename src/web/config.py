@@ -193,7 +193,44 @@ sys.modules[__name__].__class__ = _ForwardingConfigModule
 # Active project getter / setter
 # ---------------------------------------------------------------------------
 
+PROJECT_HEADER = "X-VN-Project"
+
+
+def request_project() -> str:
+    """The project THIS request is about, when the page that sent it says so.
+
+    The server keeps one current project for every open page.  A page on one
+    device therefore followed whatever another device picked last: a save, a
+    rewind or a new session asked for on the computer landed in the project
+    the tablet had just opened.  Each page names its own project on every
+    request (the ``X-VN-Project`` header, set in ``static/js/utils.js``); a
+    request that names one is answered for that project, and the shared value
+    is neither read nor moved.  A value that is not an existing project's
+    encoded folder name is ignored, and so is anything outside a request."""
+    try:
+        from flask import has_request_context, request
+        if not has_request_context():
+            return ""
+        from urllib.parse import unquote
+        p = unquote(request.headers.get(PROJECT_HEADER) or "").strip()
+    except Exception:
+        return ""
+    if not p or "/" in p or "\\" in p or ".." in p or len(p) > 255:
+        return ""
+    try:
+        return p if (_CLAUDE_PROJECTS / p).is_dir() else ""
+    except OSError:
+        return ""
+
+
 def get_active_project() -> str:
+    """The project to act on: the one this request names, else the shared one."""
+    return request_project() or _active_project
+
+
+def get_shared_project() -> str:
+    """The one project every page shares, whatever the current request names.
+    Only for code that maintains that shared value itself."""
     return _active_project
 
 
@@ -254,7 +291,7 @@ def _sessions_dir(project: str = "") -> Path:
 
     IMPORTANT: This function never mutates ``_active_project``.
     """
-    return _resolve_sessions_dir(project, _active_project, _CLAUDE_PROJECTS, _VIBENODE_DIR)
+    return _resolve_sessions_dir(project, get_active_project(), _CLAUDE_PROJECTS, _VIBENODE_DIR)
 
 
 

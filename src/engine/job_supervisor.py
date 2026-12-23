@@ -146,19 +146,27 @@ class JobSupervisor:
         progress = dj.parse_progress(rec)
         if dj.is_done(rec):
             return {"id": jid, "action": "finish", "reason": "done marker present", "progress": progress}
+        # The irreversible marker is looked for on every pass while the job
+        # lives, and kept on the record the moment it shows (_apply_all): by
+        # the time the job dies the marker may be far behind the log's tail.
+        seen = (not rec.get("irreversible_seen_at")
+                and dj.match_pattern(rec, rec.get("irreversible_after")) is not None)
         alive = lines is not None and dj.is_running(rec, lines)
         if alive:
-            return {"id": jid, "action": "alive", "reason": "process present", "progress": progress}
+            return {"id": jid, "action": "alive", "reason": "process present", "progress": progress,
+                    "irreversible_seen": seen}
         if lines is None:
-            return {"id": jid, "action": "unknown", "reason": "process list unavailable", "progress": progress}
+            return {"id": jid, "action": "unknown", "reason": "process list unavailable",
+                    "progress": progress, "irreversible_seen": seen}
         if rec.get("acknowledged"):
             # Leave it was pressed while the job still ran (Relaunch by a
             # person clears the flag).  It stopped after the person decided:
             # no notice, no relaunch.
             return {"id": jid, "action": "left", "progress": progress,
                     "reason": "stopped after it was left alone"}
-        if dj.is_past_irreversible(rec):
+        if seen or dj.is_past_irreversible(rec):
             return {"id": jid, "action": "needs_person", "progress": progress,
+                    "irreversible_seen": True,
                     "reason": "stopped past an irreversible step (%r matched); not relaunched"
                               % rec["irreversible_after"]["pattern"]}
         if not rec.get("resumable", True):
@@ -185,6 +193,9 @@ class JobSupervisor:
             rec = reg["jobs"][d["id"]]
             if d.get("progress") is not None:
                 rec["progress_value"] = d["progress"]
+            if d.get("irreversible_seen") and not rec.get("irreversible_seen_at"):
+                rec["irreversible_seen_at"] = now
+                dj.note(rec, "passed its irreversible step")
             action = d["action"]
             if action == "alive":
                 rec["last_seen_alive"] = now

@@ -330,6 +330,12 @@ def chatgpt(env, monkeypatch):
 
     monkeypatch.setattr(cg, "_PROFILE_LOCK", threading.Lock())
     monkeypatch.setattr(cg, "_login_active", threading.Event())
+    monkeypatch.setattr(cg, "_ask_active", threading.Event())
+    monkeypatch.setattr(cg, "_login", {"id": "", "queue": None, "deadline": 0.0})
+    monkeypatch.setattr(cg, "_current_view", 0)
+    monkeypatch.setattr(cg, "_status_cache", {"at": 0.0, "value": None})
+    monkeypatch.setattr(cg, "_login_shot", {"jpeg": None, "at": 0.0, "w": 0, "h": 0,
+                                            "view": 0, "page": None, "where": ""})
 
     class _PW:
         def __enter__(self):
@@ -365,21 +371,29 @@ def test_chatgpt_status_reports_logged_in_from_the_session_cookie(chatgpt):
         cookies=[{"name": "__Secure-next-auth.session-token", "value": "x"}])
     resp = chatgpt.client.get("/api/chatgpt/status")
     assert resp.status_code == 200
-    assert resp.get_json() == {"ok": True, "logged_in": True, "busy": False, "error": None}
+    assert resp.get_json() == {"ok": True, "logged_in": True, "busy": False,
+                               "state": "signed_in", "error": None}
     assert chatgpt.gpt.launches == [True], "status reads the profile headless"
     assert chatgpt.gpt.ctx.closed.is_set()
     assert not chatgpt.gpt.cg._PROFILE_LOCK.locked()
 
 
+def test_asking_the_status_again_and_again_starts_one_browser_not_one_each_time(chatgpt):
+    for _ in range(5):
+        assert chatgpt.client.get("/api/chatgpt/status").get_json()["state"] == "signed_out"
+    assert chatgpt.gpt.launches == [True]
+
+
 def test_chatgpt_status_without_the_cookie_is_logged_out(chatgpt):
     chatgpt.gpt.ctx = FakeBrowserContext(cookies=[{"name": "cf_clearance", "value": "x"}])
-    assert chatgpt.client.get("/api/chatgpt/status").get_json()["logged_in"] is False
+    body = chatgpt.client.get("/api/chatgpt/status").get_json()
+    assert body["logged_in"] is False and body["state"] == "signed_out"
 
 
 def test_chatgpt_status_is_busy_while_the_login_window_is_open(chatgpt):
     chatgpt.gpt.cg._login_active.set()
     resp = chatgpt.client.get("/api/chatgpt/status").get_json()
-    assert resp == {"ok": True, "logged_in": False, "busy": True, "error": None}
+    assert resp == {"ok": True, "logged_in": False, "busy": True, "state": "login_open", "error": None}
     assert chatgpt.gpt.launches == [], "no browser is opened while the login window holds the profile"
 
 
@@ -388,7 +402,7 @@ def test_chatgpt_status_reports_a_browser_failure_as_an_error(chatgpt):
     resp = chatgpt.client.get("/api/chatgpt/status")
     assert resp.status_code == 200
     body = resp.get_json()
-    assert body["ok"] is False and "Chrome is not installed" in body["error"]
+    assert body["ok"] is False and body["state"] == "error" and "Chrome is not installed" in body["error"]
     assert not chatgpt.gpt.cg._PROFILE_LOCK.locked()
 
 
@@ -417,9 +431,12 @@ def test_chatgpt_login_twice_does_not_open_a_second_window(chatgpt):
 
 class RemotePage:
     """A login page that records what is relayed to it."""
-    def __init__(self, ctx, fail_typing=None):
+    def __init__(self, ctx, fail_typing=None, url="https://chatgpt.com/auth/login"):
         self.ctx, self.did, self.viewport_size, self.fail_typing = ctx, [], None, fail_typing
-        self.mouse = types.SimpleNamespace(click=lambda x, y: self.did.append(("click", x, y)))
+        self.url, self.closed = url, False
+        self.mouse = types.SimpleNamespace(click=lambda x, y: self.did.append(("click", x, y)),
+                                           move=lambda x, y: None,
+                                           wheel=lambda dx, dy: self.did.append(("scroll", dy)))
         self.keyboard = types.SimpleNamespace(type=self._type, press=lambda k: self.did.append(("key", k)))
         self.visited = []
 
@@ -432,7 +449,7 @@ class RemotePage:
         self.visited.append(url)
 
     def is_closed(self):
-        return False
+        return self.closed
 
     def set_viewport_size(self, size):
         self.viewport_size = dict(size)
@@ -450,6 +467,26 @@ def _open_login(chatgpt, **page_kw):
     return ctx.pages[0]
 
 
+def _look(chatgpt, after=-1):
+    """Look at the window until a picture newer than ``after`` is there, as the
+    page does; returns what an action on it must name."""
+    got = {}
+
+    def seen():
+        r = chatgpt.client.get("/api/chatgpt/login/view")
+        if r.status_code == 200 and int(r.headers["X-View-Id"]) > after:
+            got.update(session=r.headers["X-View-Session"], view=int(r.headers["X-View-Id"]), resp=r)
+            return True
+        return False
+    assert _wait(seen, 5), "no picture of the window"
+    return got
+
+
+def _act(chatgpt, seen, **body):
+    return chatgpt.client.post("/api/chatgpt/login/input",
+                               json={"session": seen["session"], "view": seen["view"], **body})
+
+
 def _finish_login(chatgpt):
     chatgpt.gpt.ctx._cookies = [{"name": "__Secure-next-auth.session-token", "value": "x"}]
     assert chatgpt.gpt.ctx.closed.wait(6), "the window did not close itself once logged in"
@@ -459,66 +496,224 @@ def _finish_login(chatgpt):
 def test_the_login_window_can_be_seen_and_used_from_another_device(chatgpt):
     page = _open_login(chatgpt)
     try:
-        assert chatgpt.client.get("/api/chatgpt/login/view").status_code in (200, 204)   # marks a viewer
-        for body in ({"type": "click", "x": 200, "y": 300}, {"type": "text", "text": "someone@example.com"},
-                     {"type": "key", "key": "Enter"}):
-            assert chatgpt.client.post("/api/chatgpt/login/input", json=body).get_json() == {"ok": True}
-        assert _wait(lambda: len(page.did) == 3, 5)
-        assert page.did == [("click", 200.0, 300.0), ("text", "someone@example.com"), ("key", "Enter")]
-        assert _wait(lambda: chatgpt.client.get("/api/chatgpt/login/view").status_code == 200, 5)
-        resp = chatgpt.client.get("/api/chatgpt/login/view")
+        seen = _look(chatgpt)
+        resp = seen["resp"]
         assert resp.mimetype == "image/jpeg" and resp.data.startswith(b"JPEG-")
         assert resp.headers["Cache-Control"] == "no-store" and resp.headers["X-View-Size"] == "430x820"
         assert page.viewport_size == {"width": 430, "height": 820}, "drawn at phone width for the viewer"
+        # each request answers once its action was done, so they land in order
+        for body, done in (({"type": "click", "x": 200, "y": 300}, ("click", 200.0, 300.0)),
+                           ({"type": "scroll", "dy": 400}, ("scroll", 400.0)),
+                           ({"type": "text", "text": "someone@example.com"}, ("text", "someone@example.com")),
+                           ({"type": "key", "key": "Enter"}, ("key", "Enter"))):
+            r = _act(chatgpt, seen, **body)
+            assert r.get_json() == {"ok": True} and page.did[-1] == done
+            assert r.headers["Cache-Control"] == "no-store", "what was typed is never cached"
+            if body["type"] == "scroll":
+                # a scroll moves everything: a tap on the picture before it is refused
+                stale = _act(chatgpt, seen, type="click", x=200, y=300)
+                assert stale.status_code == 400 and "changed" in stale.get_json()["error"]
+                seen = _look(chatgpt, after=seen["view"])
+        assert len(page.did) == 4
     finally:
         _finish_login(chatgpt)
     # closed: nothing left to see or to type into, and nothing kept
     assert chatgpt.client.get("/api/chatgpt/login/view").status_code == 410
-    assert chatgpt.client.post("/api/chatgpt/login/input", json={"type": "key", "key": "Enter"}).status_code == 400
-    assert chatgpt.gpt.cg._login_shot["jpeg"] is None and chatgpt.gpt.cg._login_cmds.empty()
+    assert _act(chatgpt, seen, type="key", key="Enter").status_code == 400
+    cg = chatgpt.gpt.cg
+    assert cg._login_shot["jpeg"] is None and cg._login_shot["page"] is None and cg._login["queue"] is None
 
 
-def test_the_newest_page_gets_the_input_because_google_signs_in_in_a_popup(chatgpt):
+def test_an_action_on_an_old_picture_never_reaches_the_page_that_replaced_it(chatgpt):
     first = _open_login(chatgpt)
     try:
-        popup = RemotePage(chatgpt.gpt.ctx)
-        chatgpt.gpt.ctx.pages.append(popup)
-        chatgpt.client.get("/api/chatgpt/login/view")
-        chatgpt.client.post("/api/chatgpt/login/input", json={"type": "text", "text": "abc"})
-        assert _wait(lambda: popup.did == [("text", "abc")], 5) and first.did == []
+        seen = _look(chatgpt)
+        popup = RemotePage(chatgpt.gpt.ctx, url="https://accounts.google.com/signin")
+        chatgpt.gpt.ctx.pages.append(popup)        # "Continue with Google" opens a popup
+        newer = _look(chatgpt, after=seen["view"])
+        stale = _act(chatgpt, seen, type="text", text="abc")
+        assert stale.status_code == 400 and "changed" in stale.get_json()["error"]
+        assert popup.did == [] and first.did == []
+        assert _act(chatgpt, newer, type="text", text="abc").get_json() == {"ok": True}
+        assert popup.did == [("text", "abc")] and first.did == []
+    finally:
+        _finish_login(chatgpt)
+
+
+def test_a_page_that_moved_on_or_left_the_sign_in_gets_nothing(chatgpt):
+    cg = chatgpt.gpt.cg
+    page = RemotePage(None, url="https://auth.openai.com/log-in")
+    cg._login_shot.update(view=3, page=page, where="https://auth.openai.com/log-in")
+    cg._current_view = 3
+    ok = cg._Action("text", ("someone@example.com",), "win-1", 3)
+    assert cg._carry_out(ok, "win-1", time.monotonic() + 60) and page.did == [("text", "someone@example.com")]
+    page.did.clear()
+    # the page went on to the password step before the picture showed it
+    page.url = "https://auth.openai.com/log-in/password?x=1"
+    moved = cg._Action("text", ("made-up-pass",), "win-1", 3)
+    assert cg._carry_out(moved, "win-1", time.monotonic() + 60) is False
+    assert "changed" in moved.error and page.did == []
+    # a picture of a page outside the sign-in: nothing is passed to it
+    page.url = "https://made-up-elsewhere.example/login"
+    for where in ("https://made-up-elsewhere.example/login", "http://chatgpt.com/auth/login",
+                  "https://chatgpt.com:8443/auth/login"):
+        page.url = where
+        cg._current_view += 1
+        cg._login_shot.update(view=cg._current_view, where=cg._where(page))
+        off = cg._Action("text", ("made-up-pass",), "win-1", cg._current_view)
+        assert cg._carry_out(off, "win-1", time.monotonic() + 60) is False, where
+        assert "not a secure part of the ChatGPT sign-in" in off.error and page.did == []
+    for host in ("https://accounts.google.com/x", "https://appleid.apple.com/x", "https://chatgpt.com/",
+                 "https://auth.openai.com/x"):
+        assert cg._signin_site(host)
+    for host in ("https://chatgpt.com.made-up.example/", "https://evilchatgpt.com/", "about:blank", "",
+                 "http://chatgpt.com/", "https://chatgpt.com:8443/", "https://chatgpt.com:x/"):
+        assert not cg._signin_site(host)
+
+
+def test_an_action_from_a_window_that_closed_never_reaches_the_next_one(chatgpt):
+    _open_login(chatgpt)
+    old = _look(chatgpt)
+    _finish_login(chatgpt)
+    chatgpt.gpt.ctx = FakeBrowserContext()
+    chatgpt.gpt.ctx.user_closed = False
+    page = _open_login(chatgpt)
+    try:
+        r = _act(chatgpt, old, type="text", text="late")
+        assert r.status_code == 400 and "closed" in r.get_json()["error"]
+        _look(chatgpt)
+        assert page.did == []
     finally:
         _finish_login(chatgpt)
 
 
 @pytest.mark.parametrize("body", [
     {"type": "key", "key": "F12"}, {"type": "click", "x": 9999, "y": 5}, {"type": "click", "x": "left", "y": 5},
-    {"type": "text", "text": ""}, {"type": "text", "text": "x" * 501}, {"type": "run", "text": "x"}, {}])
-def test_only_taps_typing_and_four_keys_reach_the_login_window(chatgpt, body):
+    {"type": "text", "text": ""}, {"type": "text", "text": "x" * 501}, {"type": "run", "text": "x"}, {},
+    {"type": "scroll", "dy": 0}, {"type": "scroll", "dy": 5000}, {"type": "scroll", "dy": "down"},
+    {"type": "scroll", "dy": True}, {"type": 5}, {"type": "key", "key": "Enter", "session": 7},
+    {"type": "key", "key": "Enter", "view": "1"}, {"type": "key", "key": ["Enter"]},
+    {"type": "key", "key": {"a": 1}}, [1, 2], "a string"])
+def test_only_taps_scrolls_typing_and_four_keys_reach_the_login_window(chatgpt, body):
     page = _open_login(chatgpt)
     try:
+        seen = _look(chatgpt)
+        if isinstance(body, dict):
+            body = {"session": seen["session"], "view": seen["view"], **body}
         resp = chatgpt.client.post("/api/chatgpt/login/input", json=body)
         assert resp.status_code == 400 and resp.get_json()["ok"] is False
-        assert page.did == [] and chatgpt.gpt.cg._login_cmds.empty()
+        assert page.did == [] and chatgpt.gpt.cg._login["queue"].empty()
     finally:
         _finish_login(chatgpt)
+
+
+def test_a_broken_body_is_a_clean_refusal_not_a_crash(chatgpt):
+    for route in ("/api/chatgpt/login/input", "/api/chatgpt/ask"):
+        resp = chatgpt.client.post(route, data="{not json", content_type="application/json")
+        assert resp.status_code == 400 and resp.get_json()["ok"] is False
+        assert resp.headers["Cache-Control"] == "no-store"
+    # JSON lets a number be NaN or Infinity: neither is a scroll distance
+    _open_login(chatgpt)
+    try:
+        seen = _look(chatgpt)
+        for dy in ("NaN", "Infinity", "-Infinity"):
+            raw = '{"type": "scroll", "dy": %s, "session": "%s", "view": %d}' % (dy, seen["session"], seen["view"])
+            resp = chatgpt.client.post("/api/chatgpt/login/input", data=raw, content_type="application/json")
+            assert resp.status_code == 400, dy
+    finally:
+        _finish_login(chatgpt)
+    chatgpt.gpt.launches.clear()             # that was the sign-in window itself
+    for body in ([], {"prompt": 5}, {"prompt": "x", "files": "a.txt"}, {"prompt": "x", "files": [3]},
+                 {"prompt": "x", "chat_url": ["https://chatgpt.com/"]}, {"prompt": "x", "files": False},
+                 {"prompt": "x", "files": 0}, {"prompt": "x", "chat_url": False}, {"prompt": "x", "chat_url": 0}):
+        resp = chatgpt.client.post("/api/chatgpt/ask", json=body)
+        assert resp.status_code == 400 and resp.get_json()["ok"] is False, body
+    assert chatgpt.gpt.launches == [], "no browser for a wrong body"
 
 
 def test_what_is_typed_is_never_written_to_the_log(chatgpt, caplog):
     _open_login(chatgpt, fail_typing=True)
     try:
+        seen = _look(chatgpt)
         with caplog.at_level("DEBUG"):
-            chatgpt.client.get("/api/chatgpt/login/view")
-            chatgpt.client.post("/api/chatgpt/login/input", json={"type": "text", "text": "made-up-passphrase-77"})
-            assert _wait(lambda: "remote sign-in" in caplog.text, 5)
+            r = _act(chatgpt, seen, type="text", text="made-up-passphrase-77")
+            assert r.status_code == 400 and "remote sign-in" in caplog.text
         assert "made-up-passphrase-77" not in caplog.text
+        assert "made-up-passphrase-77" not in r.get_data(as_text=True)
     finally:
         _finish_login(chatgpt)
+
+
+def test_an_action_the_window_did_not_take_in_time_never_runs_later(chatgpt, monkeypatch):
+    cg = chatgpt.gpt.cg
+    monkeypatch.setattr(cg, "_REMOTE_ACK_SECONDS", 0.05)
+    page = RemotePage(None)
+    q = cg.queue.Queue(maxsize=2)
+    cg._login.update(id="win-1", queue=q, deadline=time.monotonic() + 60)
+    cg._login_shot.update(view=3, page=page, where="https://chatgpt.com/auth/login")
+    cg._current_view = 3
+    cg._login_active.set()
+    r = cg.login_input("text", session="win-1", view=3, text="abc")
+    assert r["ok"] is False and "Nothing was done" in r["error"] and "unknown" not in r
+    act = q.get_nowait()
+    assert cg._carry_out(act, "win-1", time.monotonic() + 60) is False and page.did == []
+    # a full queue says so instead of growing
+    q.put_nowait(cg._Action("key", ("Enter",), "win-1", 3))
+    q.put_nowait(cg._Action("key", ("Enter",), "win-1", 3))
+    assert "Too many" in cg.login_input("key", session="win-1", view=3, key="Enter")["error"]
+    # nothing runs past the window's deadline
+    late = cg._Action("key", ("Enter",), "win-1", 3)
+    assert cg._carry_out(late, "win-1", time.monotonic() - 1) is False and late.error and page.did == []
+    # nor is one let in once the deadline passed
+    while not q.empty():
+        q.get_nowait()
+    cg._login["deadline"] = time.monotonic() - 1
+    assert "closed" in cg.login_input("key", session="win-1", view=3, key="Enter")["error"] and q.empty()
+
+
+def test_an_action_still_running_when_the_wait_ends_is_reported_as_unknown(chatgpt, monkeypatch):
+    """It may still go through, so it is never called a failure to retry, and
+    the picture it was made on is retired: nothing else made on it runs."""
+    cg = chatgpt.gpt.cg
+    monkeypatch.setattr(cg, "_REMOTE_ACK_SECONDS", 0.05)
+    monkeypatch.setattr(cg, "_REMOTE_ACK_MORE_SECONDS", 0.05)
+    release, started = threading.Event(), threading.Event()
+    page = RemotePage(None)
+
+    def slow_click(x, y):
+        started.set()
+        release.wait(5)
+        page.did.append(("click", x, y))
+    page.mouse.click = slow_click
+    q = cg.queue.Queue(maxsize=4)
+    cg._login.update(id="win-1", queue=q, deadline=time.monotonic() + 60)
+    cg._login_shot.update(view=3, page=page, where="https://chatgpt.com/auth/login")
+    cg._current_view = 3
+    cg._login_active.set()
+
+    def worker():
+        act = q.get(timeout=5)
+        cg._carry_out(act, "win-1", time.monotonic() + 60)
+    t = threading.Thread(target=worker)
+    t.start()
+    r = cg.login_input("click", session="win-1", view=3, x=10, y=10)
+    assert started.is_set()
+    assert r["ok"] is False and r["unknown"] is True and "may have gone through" in r["error"]
+    release.set()
+    t.join(5)
+    assert page.did == [("click", 10.0, 10.0)] and cg._current_view > 3
+    after = cg._Action("text", ("abc",), "win-1", 3)
+    assert cg._carry_out(after, "win-1", time.monotonic() + 60) is False and "changed" in after.error
 
 
 @pytest.mark.parametrize("how", NOT_THE_OWNER)
 def test_the_login_window_is_refused_to_anyone_but_the_owner(chatgpt, how):
     _refused(chatgpt.client.get("/api/chatgpt/login/view", **how))
+    _refused(chatgpt.client.get("/api/chatgpt/status", **how))
     _refused(chatgpt.client.post("/api/chatgpt/login/input", json={"type": "key", "key": "Enter"}, **how))
+    _refused(chatgpt.client.post("/api/chatgpt/login", **how))
+    _refused(chatgpt.client.post("/api/chatgpt/ask", json={"prompt": "hello"}, **how))
+    assert chatgpt.gpt.launches == []
 
 
 # ── Mobile Command on / off: a fake tailscale CLI ───────────────────────────

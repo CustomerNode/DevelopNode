@@ -985,10 +985,20 @@ def get_claude_md():
         md_path = proj_path / "CLAUDE.md"
         if md_path.is_file():
             content = md_path.read_text(encoding="utf-8")
-            return jsonify({"content": content, "path": str(md_path), "exists": True})
-        return jsonify({"content": "", "path": str(md_path), "exists": False})
+            return jsonify({"content": content, "path": str(md_path), "exists": True,
+                            "version": _file_version(md_path)})
+        return jsonify({"content": "", "path": str(md_path), "exists": False, "version": ""})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+def _file_version(path: Path) -> str:
+    """What an editor remembers about the file it opened: changed bytes change it."""
+    try:
+        st = path.stat()
+        return f"{st.st_mtime_ns}-{st.st_size}"
+    except OSError:
+        return ""
 
 
 @bp.route('/api/claude-md', methods=['PUT'])
@@ -1001,8 +1011,22 @@ def put_claude_md():
 
         proj_path = _get_project_path()
         md_path = proj_path / "CLAUDE.md"
+        # The editor says which file it opened and the version it read.  A save
+        # is refused when it would land in another project's file (the project
+        # changed under the editor) or over a change made since it was opened
+        # (a session edited the file meanwhile): either one silently replaced
+        # instructions the person never saw.  An editor that sends neither is
+        # an older page and is saved as before.
+        opened = data.get("path")
+        if isinstance(opened, str) and opened and opened != str(md_path):
+            return jsonify({"ok": False, "reason": "project_changed", "path": str(md_path),
+                            "error": "This editor was opened for another project. Nothing was saved."}), 409
+        version = data.get("version")
+        if isinstance(version, str) and version != _file_version(md_path):
+            return jsonify({"ok": False, "reason": "file_changed", "path": str(md_path),
+                            "error": "The file changed since you opened it. Nothing was saved."}), 409
         md_path.write_text(data["content"], encoding="utf-8")
-        return jsonify({"ok": True, "path": str(md_path)})
+        return jsonify({"ok": True, "path": str(md_path), "version": _file_version(md_path)})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

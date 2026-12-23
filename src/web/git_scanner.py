@@ -697,31 +697,78 @@ _BINARY_EXTENSIONS = {
 }
 
 
-def scan_outgoing_commits(proj: Path = None) -> list:
-    """Identity findings in the versions a push would publish (``@{u}..HEAD``).
+SCAN_COULD_NOT_RUN = "Scan Could Not Run"
 
-    The working-tree scan cannot see history. After a history rewrite removes
-    identity material from every published version, a copy that still holds
-    the old versions would publish it again by merging instead of replaying. Each outgoing version's added lines and message go through the
-    identity rules, so that push is refused. ``[]`` when there is no upstream.
+_DIFF_PATH = re.compile(r'(?m)^\+\+\+ "?b/(.+?)"?$')
+
+
+def scan_commit_log(log_text: str) -> list:
+    """Findings in ``git log -p --no-color --format=%x00%H%n%B`` output.
+
+    Each version's message goes through the identity and note rules; each
+    file's ADDED lines go through ``scan_text``, the same content check the
+    working tree gets.  A key added in one version and removed in the next is
+    gone from the working tree and still in the history a push publishes, so
+    the history is held to every rule the tree is, not to the identity rules
+    alone.  Each finding names its version (``commit``) and ``file``."""
+    out = []
+    for chunk in log_text.split("\x00")[1:]:
+        sha, _, body = chunk.partition("\n")
+        message, *files = re.split(r"(?m)^diff --git ", body)
+        for f in _identity_findings(message) + _note_findings(message) + _own_words_findings("PUSH", message):
+            out.append({"commit": sha[:10], "file": "message", **f})
+        for part in files:
+            m = _DIFF_PATH.search(part)
+            path = m.group(1).strip() if m else ""
+            # The scanner's own file holds the very examples it refuses, and
+            # Publish leaves it out too; binaries are not text.
+            if not path or _SCANNER_ITSELF.search(path) or _BINARY_EXT.search(path):
+                continue
+            added = "\n".join(l[1:] for l in part.splitlines()
+                              if l.startswith("+") and not l.startswith("+++"))
+            for f in scan_text(path, added):
+                out.append({"commit": sha[:10], "file": path, **f})
+    return out
+
+
+def _could_not_run(why: str) -> list:
+    return [{"commit": "", "file": "", "line": 0, "type": SCAN_COULD_NOT_RUN,
+             "desc": "The versions waiting to publish could not be checked: " + why, "match": ""}]
+
+
+def scan_outgoing_commits(proj: Path = None) -> list:
+    """Findings in the versions a push would publish (``@{u}..HEAD``; with no
+    upstream, every version no remote branch holds).
+
+    The working-tree scan cannot see history, so each outgoing version goes
+    through ``scan_commit_log``.  ``[]`` only when the check ran and found
+    nothing: a check that cannot run returns one ``SCAN_COULD_NOT_RUN``
+    finding, so the push is refused instead of going out unchecked.
     """
     proj = proj or _VIBENODE_DIR
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(proj), *args], capture_output=True, text=True,
+                              timeout=60, creationflags=_NO_WINDOW, encoding="utf-8", errors="ignore")
     try:
-        r = subprocess.run(["git", "-C", str(proj), "log", "-p", "--no-color", "--format=%x00%H%n%B", "@{u}..HEAD"],
-                           capture_output=True, text=True, timeout=60, creationflags=_NO_WINDOW,
-                           encoding="utf-8", errors="ignore")
-    except Exception:
-        return []
+        # rev-parse --verify --quiet answers 0 (it exists), 1 (it does not) or
+        # something else (git could not tell: not a repository, a broken one).
+        up = git("rev-parse", "--verify", "--quiet", "@{u}")
+        if up.returncode not in (0, 1):
+            return _could_not_run((up.stderr or "").strip()[:200] or "git could not read this copy")
+        rng = ["@{u}..HEAD"] if up.returncode == 0 else ["HEAD", "--not", "--remotes"]
+        if up.returncode == 1:
+            head = git("rev-parse", "--verify", "--quiet", "HEAD")
+            if head.returncode == 1:
+                return []                    # no version at all yet: nothing to publish
+            if head.returncode != 0:
+                return _could_not_run((head.stderr or "").strip()[:200] or "git could not read this copy")
+        r = git("log", "-p", "--no-color", "--format=%x00%H%n%B", *rng)
+    except Exception as e:
+        return _could_not_run(str(e) or type(e).__name__)
     if r.returncode != 0:
-        return []
-    out = []
-    for chunk in r.stdout.split("\x00")[1:]:
-        sha, _, body = chunk.partition("\n")
-        added = "\n".join(l[1:] for l in body.splitlines()
-                          if not (l.startswith("+++") or l.startswith("---") or l.startswith("-")))
-        for f in _identity_findings(added) + _note_findings(added) + _own_words_findings("PUSH", added):
-            out.append({"commit": sha[:10], **f})
-    return out
+        return _could_not_run((r.stderr or "").strip()[:200] or "git log failed")
+    return scan_commit_log(r.stdout)
 
 
 def count_scannable_files(proj: Path = None) -> Dict:
@@ -768,10 +815,16 @@ def scan_staged_files(proj: Path = None, on_file=None) -> Dict:
     except Exception as e:
         return {"ok": False, "findings": [], "blocked_files": [], "summary": f"Scan error: {e}"}
 
+    # A listing that failed is not an empty repository: with nothing listed the
+    # scan would report "all clear" for files it never read.
+    for r in (r1, r2):
+        if r.returncode != 0:
+            return {"ok": False, "findings": [], "blocked_files": [],
+                    "summary": "Scan error: could not list the files to check ("
+                               + ((r.stderr or "").strip()[:160] or "git ls-files failed") + ")"}
     all_files = set()
     for r in (r1, r2):
-        if r.returncode == 0:
-            all_files.update(f.strip() for f in r.stdout.splitlines() if f.strip())
+        all_files.update(f.strip() for f in r.stdout.splitlines() if f.strip())
 
     if not all_files:
         return {"ok": True, "findings": [], "blocked_files": [], "summary": "No files to scan."}

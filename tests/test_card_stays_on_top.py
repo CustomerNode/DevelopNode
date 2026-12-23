@@ -12,6 +12,11 @@ So the title is pinned (``_settleCardTop`` in ``thread-scroll.js``): every
 change of height in the thread puts it back at the top, until the reader
 scrolls, a newer message arrives, or something else moves the view on purpose.
 
+Classic scroll (``thread-scroll-classic.js``) is the other thread design, a
+per-device switch.  It holds the title the same way (``_cpHold``): a phone
+with the switch on opened every summary from its end while the tests above
+it, which run the default design, passed.
+
 The real ``index.html`` in headless Chromium at phone size with scroll
 anchoring switched off, which is how an iPhone lays the thread out; only the
 network is faked.
@@ -56,10 +61,12 @@ def _log(tag: str) -> list[dict]:
     return log
 
 
-def _app(browser, live_scroll: bool = True, sessions: int = 2):
+def _app(browser, live_scroll: bool = True, sessions: int = 2, classic: bool = False):
     from tests._fake_app import FakeApp, fake_sessions, init_script
     s = fake_sessions(sessions)
     extra = "" if live_scroll else "localStorage.setItem('liveScroll', 'off');"
+    if classic:
+        extra += "localStorage.setItem('vnClassicScroll', 'on');"
     app = FakeApp(browser, s, init=init_script("sessions", "grid", extra=extra),
                   viewport={"width": 390, "height": 760}, clock=True,
                   context={"is_mobile": True, "has_touch": True},
@@ -256,5 +263,164 @@ def test_a_summary_left_off_its_title_is_written_down(browser):
         app.advance(4000)
         lines = app.eval("() => window.__diag.filter(m => m.indexOf('card-not-on-top') === 0)")
         assert len(lines) == 1 and "pinned=1" in lines[0], lines
+    finally:
+        app.close()
+
+
+# ── Classic scroll: the same promise in the other thread design ─────────────
+
+@pytest.mark.slow
+@pytest.mark.parametrize("late", [100, 600, 2500], ids=["at-once", "half-a-second-in", "seconds-later"])
+def test_classic_scroll_keeps_each_summary_on_its_title(browser, late):
+    """Session after session with Classic scroll on: the thread above the
+    summary gets shorter after the view was placed, and the title is still at
+    the top every time."""
+    app, (a, b) = _app(browser, classic=True)
+    try:
+        assert app.eval("() => vnClassicScroll()")
+        for sid, tag in ((a, "one"), (b, "two"), (a, "one"), (b, "two")):
+            _open(app, sid, tag)
+            app.advance(late)
+            assert app.eval(ON_TOP), "before anything changed: " + _where(app)
+            app.eval(SHRINK_ABOVE)
+            app.advance(1500)
+            assert app.eval(ON_TOP), f"after the thread got shorter, opening {tag}: " + _where(app)
+            assert app.eval(TO_END) > 100, "went to the summary's end, not its title"
+            app.eval(GROW_ABOVE)
+            app.advance(1000)
+            assert app.eval(ON_TOP), f"after a reply above grew, opening {tag}: " + _where(app)
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_classic_scroll_the_text_box_redrawing_keeps_the_title(browser):
+    """Classic scroll settles the thread each time the text box redraws.  That
+    settle, a session state arriving, and the thread getting shorter in
+    between leave the summary on its title."""
+    from tests._fake_app import CWD
+    app, (a, _b) = _app(browser, classic=True)
+    try:
+        _open(app, a, "one")
+        app.advance(200)
+        app.push("session_state", {"session_id": a, "state": "idle", "cwd": CWD})
+        app.advance(120)
+        app.eval(SHRINK_ABOVE)
+        app.push("session_state", {"session_id": a, "state": "idle", "cwd": CWD})
+        app.advance(1500)
+        assert app.eval(ON_TOP), _where(app)
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("how", ["swipe", "wheel"])
+def test_classic_scroll_his_own_scroll_ends_it(browser, how):
+    app, (a, _b) = _app(browser, classic=True)
+    try:
+        _open(app, a, "one")
+        app.advance(1000)
+        assert app.eval(ON_TOP)
+        if how == "swipe":
+            app.eval("""() => { const l = document.getElementById('live-log');
+              l.dispatchEvent(new Event('touchstart', {bubbles: true}));
+              l.dispatchEvent(new Event('touchmove', {bubbles: true})); l.scrollTop += 400;
+              setTimeout(() => l.dispatchEvent(new Event('touchend', {bubbles: true})), 100); }""")
+        else:
+            app.eval("""() => { const l = document.getElementById('live-log');
+              l.dispatchEvent(new WheelEvent('wheel', {bubbles: true})); l.scrollTop += 400; }""")
+        app.advance(600)
+        assert not app.eval(ON_TOP), "his scroll was undone"
+        app.eval(GROW_ABOVE)
+        app.advance(1500)
+        assert not app.eval(ON_TOP), "pulled him back to the title after he scrolled away"
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_classic_scroll_a_tap_is_not_a_scroll(browser):
+    app, (a, _b) = _app(browser, classic=True)
+    try:
+        _open(app, a, "one")
+        app.advance(40)
+        app.eval("""() => { const l = document.getElementById('live-log');
+          l.dispatchEvent(new Event('touchstart', {bubbles: true}));
+          l.dispatchEvent(new Event('touchend', {bubbles: true})); }""")
+        app.eval(SHRINK_ABOVE)
+        app.advance(1500)
+        assert app.eval(ON_TOP), _where(app)
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_classic_scroll_a_newer_message_is_followed(browser):
+    """Work that arrives after the summary is followed as Classic scroll
+    always did: the older summary does not take the view back."""
+    from tests._fake_app import CWD
+    app, (a, _b) = _app(browser, classic=True)
+    try:
+        _open(app, a, "one")
+        app.advance(1000)
+        assert app.eval(ON_TOP)
+        n = len(_log("one"))
+        app.push("session_entry", {"session_id": a, "index": n, "entry": {"kind": "user", "text": "one more thing"}})
+        app.push("session_state", {"session_id": a, "state": "working", "cwd": CWD})
+        app.advance(400)
+        app.eval(SHRINK_ABOVE)
+        app.advance(1500)
+        assert app.eval(TO_END) <= 4, "an older summary took the view back from a newer message: " + _where(app)
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_classic_scroll_a_jump_he_pressed_wins(browser):
+    """Something he pressed that takes the view far from the title (find in
+    thread, a jump to an earlier message) keeps it; with nothing pressed, a
+    move nobody asked for is put back."""
+    app, (a, _b) = _app(browser, classic=True)
+    try:
+        _open(app, a, "one")
+        app.advance(1000)
+        app.eval("() => { document.getElementById('live-log').scrollTop = 120; }")
+        app.advance(600)
+        assert app.eval(ON_TOP), "a move nobody asked for stayed: " + _where(app)
+        app.eval("""() => { document.body.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                           document.getElementById('live-log').scrollTop = 120; }""")
+        app.advance(600)
+        app.eval(GROW_ABOVE)
+        app.advance(1500)
+        assert not app.eval(ON_TOP), "the summary took the view back from a jump he pressed"
+        assert not app.errors, app.errors
+    finally:
+        app.close()
+
+
+@pytest.mark.slow
+def test_classic_scroll_a_summary_left_off_its_title_is_written_down(browser):
+    app, (a, b) = _app(browser, classic=True)
+    try:
+        app.eval("""() => { window.__diag = []; const f = window.fetch;
+          window.fetch = function (u, o) { if (String(u).indexOf('/api/client-log') >= 0) { window.__diag.push(JSON.parse(o.body).msg); return Promise.resolve(new Response('{}')); }
+                                           return f.apply(this, arguments); }; }""")
+        _open(app, a, "one")
+        app.advance(4000)
+        assert app.eval("() => window.__diag.filter(m => m.indexOf('card-not-on-top') === 0)") == []
+        _open(app, b, "two")
+        app.advance(500)
+        app.eval("""() => { const d = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+          const l = document.getElementById('live-log');
+          Object.defineProperty(l, 'scrollTop', { configurable: true, get() { return d.get.call(l); }, set() {} }); }""")
+        app.eval(SHRINK_ABOVE)
+        app.advance(4000)
+        lines = app.eval("() => window.__diag.filter(m => m.indexOf('card-not-on-top') === 0)")
+        assert len(lines) == 1 and "classic=1" in lines[0] and "pinned=1" in lines[0], lines
     finally:
         app.close()

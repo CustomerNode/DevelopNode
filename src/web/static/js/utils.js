@@ -5,6 +5,44 @@ const _MOD = _IS_MAC ? '\u2318' : 'Ctrl';
 
 var _pmCloseTimer = null;
 
+// ---------------------------------------------------------------------------
+// Every request names this page's own project
+// ---------------------------------------------------------------------------
+// The server keeps ONE current project for every open page, so a page on one
+// device followed whatever another device picked last: a save or a rewind
+// asked for here could land in the project the other device had just opened.
+// Each same-origin /api request therefore carries this page's project in the
+// X-VN-Project header, and the server answers for that project without reading
+// or moving the shared one (request_project in src/web/config.py).  The value
+// is read at the moment of each request, so embed mode's pinned project (its
+// localStorage shim) is honoured.  A request that already names one is left
+// alone, and nothing is added to another origin's requests.
+(function () {
+  if (typeof window.fetch !== 'function' || window._vnProjectFetch) return;
+  var plain = window.fetch;
+  function own(url) {
+    try {
+      var u = new URL(url, location.href);
+      return u.origin === location.origin && u.pathname.indexOf('/api/') === 0;
+    } catch (e) { return false; }
+  }
+  window._vnProjectFetch = true;
+  window.fetch = function (input, init) {
+    try {
+      var url = typeof input === 'string' ? input : (input && input.url) || String(input);
+      var project = own(url) ? (localStorage.getItem('activeProject') || '') : '';
+      if (project) {
+        var headers = new Headers((init && init.headers) || (typeof input === 'object' && input && input.headers) || {});
+        if (!headers.has('X-VN-Project')) {
+          headers.set('X-VN-Project', encodeURIComponent(project));
+          init = Object.assign({}, init, { headers: headers });
+        }
+      }
+    } catch (e) { /* never let the label break a request */ }
+    return plain.call(this, input, init);
+  };
+})();
+
 function escHtml(str) {
   if (!str) return '';
   return String(str)

@@ -3076,6 +3076,7 @@ async function _showMemoryEditor() {
   };
 
   // Load content
+  let _memOpened = {};
   try {
     const [projRes, globalRes] = await Promise.all([
       fetch('/api/claude-md').then(r => r.json()).catch(() => ({content:'', path:'Not found'})),
@@ -3083,6 +3084,10 @@ async function _showMemoryEditor() {
     ]);
     document.getElementById('mem-project-path').textContent = projRes.path || 'Not found';
     document.getElementById('mem-project-content').value = projRes.content || '';
+    // Which file this editor opened, and the version it read: sent back on
+    // Save, so the server refuses a save into another project's file or over
+    // a change made since.
+    _memOpened = { path: projRes.path, version: projRes.version };
     document.getElementById('mem-global-path').textContent = globalRes.path || '~/.claude/CLAUDE.md';
     document.getElementById('mem-global-content').value = globalRes.content || '';
   } catch(e) {
@@ -3098,13 +3103,21 @@ async function _showMemoryEditor() {
       const results = await Promise.all([
         fetch('/api/claude-md', {
           method: 'PUT', headers: {'Content-Type':'application/json'},
-          body: JSON.stringify({content: document.getElementById('mem-project-content').value})
+          body: JSON.stringify(Object.assign(
+            {content: document.getElementById('mem-project-content').value},
+            typeof _memOpened.version === 'string' ? _memOpened : {}))
         }).then(r => r.json()).catch(() => ({ok:false})),
         fetch('/api/claude-md-global', {
           method: 'PUT', headers: {'Content-Type':'application/json'},
           body: JSON.stringify({content: document.getElementById('mem-global-content').value})
         }).then(r => r.json()).catch(() => ({ok:false})),
       ]);
+      // A refused or failed save keeps the editor open with the text in it.
+      const refused = results.find(r => !r || r.ok === false);
+      if (refused) {
+        showToast(refused.error || 'Failed to save', true);
+        return;
+      }
       close();
       showToast('CLAUDE.md files saved');
     } catch(e) {
@@ -3650,8 +3663,20 @@ let _afPrev = null;
 // you") asks to go to those sessions, so the newest one opens beside the list
 // (openSessionsFiltered / _hpOpenFiltered set this).  It waits for the
 // project's list to arrive and lapses after 15 s, so it never fires later.
+// On a phone there is no "beside": the session would cover the very list the
+// count asked for, so a phone shows the filtered list and opens nothing.
+// The list's own "a session came in" rule is held off for those 15 s too: the
+// project's list arriving after the switch looked like one coming in.
 let _afOpenFirst = 0;
-function _requestFilterOpenFirst() { _afOpenFirst = Date.now() + 15000; }
+let _afHoldUntil = 0;
+function _requestFilterOpenFirst() {
+  if (typeof _isMobileViewport === 'function' && _isMobileViewport()) {
+    _afOpenFirst = 0;
+    _afHoldUntil = Date.now() + 15000;
+    return;
+  }
+  _afOpenFirst = Date.now() + 15000;
+}
 function _filterAutoFocus(sorted) {
   const chips = _activeSessionFilters();
   const proj = (window.VNAllProjects ? VNAllProjects.settingsKey() : (localStorage.getItem('activeProject') || ''));
@@ -3669,6 +3694,10 @@ function _filterAutoFocus(sorted) {
       setTimeout(() => { if (typeof openInGUI === 'function') openInGUI(first); }, 0);
       return;
     }
+  }
+  if (_afHoldUntil) {
+    if (Date.now() < _afHoldUntil) return;
+    _afHoldUntil = 0;
   }
   if (!chips.size || !prev || prev.key !== key) return;
   if (activeId) return;  // a session is open: never switch away from it or close it

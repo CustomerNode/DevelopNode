@@ -594,8 +594,27 @@ def _git_live(cmd, timeout, on_progress=None):
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout=stdout, stderr=stderr)
 
 
+# One sync at a time, whoever asks.  The lock is here, in the one function
+# every route and caller goes through: held by a route alone, a second route
+# into the same function ran a second commit and push beside the first.
+_sync_lock = threading.Lock()
+
+
 def do_git_sync(action: str, confirm_branch: bool = False,
                 summary: str = "", gate=None, progress=None) -> dict:
+    """``_do_git_sync``, never two at once.  A call that arrives while a sync
+    is running touches nothing and returns ``{"ok": False, "busy": True}``."""
+    if not _sync_lock.acquire(blocking=False):
+        return {"ok": False, "busy": True, "messages": ["Another sync is already running."]}
+    try:
+        return _do_git_sync(action, confirm_branch=confirm_branch, summary=summary,
+                            gate=gate, progress=progress)
+    finally:
+        _sync_lock.release()
+
+
+def _do_git_sync(action: str, confirm_branch: bool = False,
+                 summary: str = "", gate=None, progress=None) -> dict:
     """
     Perform git sync (pull, push, or both).
     Returns {"ok": bool, "messages": list[str]} plus, after a pull that changed
@@ -898,12 +917,20 @@ def do_git_sync(action: str, confirm_branch: bool = False,
         from .git_scanner import scan_outgoing_commits
         outgoing = scan_outgoing_commits(proj)
         if outgoing:
-            return {"ok": False, "messages": messages + [
-                "\u26d4 Not published: " + str(len({f["commit"] for f in outgoing}))
-                + " version(s) to publish contain the owner's names (an old copy of the history?).",
-                "Nothing was pushed. Fix with AI can move this copy onto the published history.",
-            ], "scan": {"ok": False, "findings": outgoing, "blocked_files": [],
-                        "summary": "Owner names in versions waiting to publish."}}
+            from .git_scanner import SCAN_COULD_NOT_RUN
+            if any(f.get("type") == SCAN_COULD_NOT_RUN for f in outgoing):
+                why = ["\u26d4 Not published: the versions waiting to publish could not be checked.",
+                       "Nothing was pushed. " + outgoing[0].get("desc", "")]
+                summary_line = "The versions waiting to publish could not be checked."
+            else:
+                why = ["\u26d4 Not published: " + str(len({f["commit"] for f in outgoing}))
+                       + " version(s) to publish contain names, keys or notes that must not be"
+                       " published, even where a later version removed them.",
+                       "Nothing was pushed. Fix with AI can rewrite those versions before publishing."]
+                summary_line = "Names, keys or notes in versions waiting to publish."
+            return {"ok": False, "messages": messages + why,
+                    "scan": {"ok": False, "findings": outgoing[:50], "blocked_files": [],
+                             "summary": summary_line}}
         step("upload")
         detail("Connecting to the server", force=True)
         push = _git_live(["git", "-C", str(proj), "push"], 30, live)

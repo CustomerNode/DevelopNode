@@ -123,7 +123,70 @@ function _addCodeCopyButtons(container) {
     btn.style.top = '6px';
     btn.style.right = '6px';
     pre.appendChild(btn);
+
+    // Touch screens get a full-width "Copy code" button under the block: the
+    // corner icon is small and faint, easy to miss with a finger.  Shown only
+    // where nothing hovers (CSS), so the desktop thread is unchanged.
+    const next = pre.nextElementSibling;
+    if (!(next && next.classList.contains('code-copy-row'))) {
+      const row = document.createElement('div');
+      row.className = 'code-copy-row';
+      row.appendChild(_makeCopyBar(text));
+      row.appendChild(_makeDownloadBar(text, code));
+      pre.insertAdjacentElement('afterend', row);
+    }
   });
+}
+
+// File extension for a code block, from the language markdown.js tagged it with.
+const _CODE_EXT = { python: 'py', py: 'py', javascript: 'js', js: 'js', typescript: 'ts', ts: 'ts',
+  bash: 'sh', sh: 'sh', shell: 'sh', zsh: 'sh', powershell: 'ps1', ps1: 'ps1', json: 'json', html: 'html',
+  css: 'css', yaml: 'yml', yml: 'yml', sql: 'sql', markdown: 'md', md: 'md', java: 'java', go: 'go',
+  rust: 'rs', c: 'c', cpp: 'cpp', csharp: 'cs', ruby: 'rb', swift: 'swift', kotlin: 'kt', xml: 'xml', toml: 'toml' };
+
+function _codeFileName(code) {
+  const m = code && /(?:^|\s)lang-([\w+#-]+)/.exec(code.className || '');
+  const lang = m ? m[1].toLowerCase() : '';
+  return 'code.' + (_CODE_EXT[lang] || 'txt');
+}
+
+// Saves the block as a file.  iOS Safari honours <a download> on a blob link
+// (it offers Files / Downloads); a text/plain type keeps it from opening as a page.
+function _makeDownloadBar(text, code) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'code-copy-bar code-download-bar';
+  btn.textContent = 'Download';
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = _codeFileName(code);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
+  return btn;
+}
+
+function _makeCopyBar(text) {
+  const bar = document.createElement('button');
+  bar.type = 'button';
+  bar.className = 'code-copy-bar';
+  bar.textContent = 'Copy code';
+  bar.onclick = (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    vnCopyText(text).then(() => {
+      bar.textContent = 'Copied';
+      bar.classList.add('copied');
+      setTimeout(() => { bar.textContent = 'Copy code'; bar.classList.remove('copied'); }, 1500);
+    }).catch(() => { bar.textContent = 'Copy failed'; });
+  };
+  return bar;
 }
 
 // -----------------------------------------------------------------------

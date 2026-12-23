@@ -14,8 +14,9 @@ Turns a URL into something a phone on the tailnet can actually see:
                                  (falls back to the full PNG without Pillow)
   GET  /api/preview/proxy?u=..  best-effort reverse proxy so a live iframe can
                                  load a localhost dev server through the tailnet
-                                 origin (relative asset URLs rewritten back
-                                 through the proxy).
+                                 origin (its own asset URLs rewritten back
+                                 through the proxy).  Only pages this machine
+                                 serves: see _is_this_machine.
 
 WHY A CAPTURE BACKEND
 ---------------------
@@ -33,6 +34,7 @@ so importing this blueprint has zero side effects.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -45,7 +47,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from flask import Blueprint, Response, abort, jsonify, request, send_file
+from flask import Blueprint, Response, abort, jsonify, redirect, request, send_file
 
 bp = Blueprint("preview_api", __name__)
 _log = logging.getLogger("app")
@@ -341,16 +343,73 @@ def _proxy_url(target: str) -> str:
     return "/api/preview/proxy?u=" + urllib.parse.quote(target, safe="")
 
 
+def _is_this_machine(url: str) -> bool:
+    """True for an http(s) address served by this machine itself.
+
+    What the proxy relays is drawn under this app's own address, so its scripts
+    can call this app's routes exactly as the app's own pages do.  That is the
+    point for a page this machine serves, which the phone cannot reach any other
+    way; a page from anywhere else must never be given that standing, so it is
+    not relayed at all.  The host is read the way the request will use it
+    (``urlsplit``), so ``http://127.0.0.1@elsewhere.example/`` is elsewhere.  A
+    name other than ``localhost`` is refused even when it resolves here: what a
+    name resolves to can change between this check and the request."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_unspecified      # 0.0.0.0: how dev servers print "every address"
+
+
+class _LeavesThisMachine(Exception):
+    """A page this machine serves redirected to an address somewhere else."""
+
+    def __init__(self, url: str):
+        super().__init__(url)
+        self.url = url
+
+
+class _StayOnThisMachine(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to another page of this machine.  Followed
+    anywhere, a local page that redirects would have an outside page relayed
+    after all."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_this_machine(newurl):
+            fp.close()
+            raise _LeavesThisMachine(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_StayOnThisMachine)
+
+
+def _fetch(req, timeout: float = 15):
+    return _opener.open(req, timeout=timeout)  # noqa: S310 (this machine's own pages only)
+
+
 def _rewrite_html(body: str, base: str) -> str:
-    """Rewrite resource URLs so the phone fetches them back through the proxy
-    (it cannot reach the machine's localhost directly). Best-effort: handles
-    static markup; JS-injected URLs are out of scope (use render/screenshot)."""
+    """Rewrite the page's own resource URLs so the phone fetches them back
+    through the proxy (it cannot reach the machine's localhost directly).
+    An address somewhere else is left as written: the phone reaches it without
+    help, and the proxy does not relay it (_is_this_machine).  Best-effort:
+    handles static markup; JS-injected URLs are out of scope (use
+    render/screenshot)."""
     def repl(m):
         pre, q, val = m.group(1), m.group(2), m.group(3)
         if not val or val.startswith(("data:", "mailto:", "#", "javascript:")):
             return m.group(0)
         absolute = urllib.parse.urljoin(base, val)
-        if not absolute.startswith(("http://", "https://")):
+        if not _is_this_machine(absolute):
             return m.group(0)
         return pre + q + _proxy_url(absolute) + q
     return _ATTR_RE.sub(repl, body)
@@ -361,6 +420,9 @@ def proxy():
     u = (request.args.get("u") or "").strip()
     if not (u.startswith("http://") or u.startswith("https://")):
         abort(400)
+    if not _is_this_machine(u):
+        return Response("This preview only opens pages served by this machine.",
+                        status=403, mimetype="text/plain")
     try:
         # Forward POSTs (method + body + content type) so proxied pages can
         # submit forms — e.g. an agent-served localhost form the phone fills
@@ -380,10 +442,15 @@ def proxy():
             fwd_headers["Content-Type"] = request.content_type
         req = urllib.request.Request(u, data=body, headers=fwd_headers,
                                      method=request.method)
-        with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310 (user-driven, tailnet-gated)
+        with _fetch(req) as resp:
             status = resp.status
             ctype = resp.headers.get("Content-Type", "application/octet-stream")
             raw = resp.read()
+    except _LeavesThisMachine as e:
+        # The browser goes there itself, as that site and nothing more.
+        if not e.url.startswith(("http://", "https://")):
+            abort(502)
+        return redirect(e.url, code=302)
     except urllib.error.HTTPError as e:
         # A non-2xx reply IS the target's response (e.g. a form validation
         # error page) — relay it instead of masking it as a proxy failure.

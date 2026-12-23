@@ -9,14 +9,17 @@ too, on every machine:
   (names, keys, personal data, swearing, notes about people, and runs of the
   developer's own typed words from ``src/shared/user_words.py``).
 - ``commit-msg``: the message, which is published too.
-- ``pre-push``: the added lines and messages of every commit being pushed.
+- ``pre-push``: the added lines and messages of every commit being pushed,
+  through the same ``scan_text`` (``git_scanner.scan_commit_log``): a key that
+  a later commit takes out again is still in the history being pushed.
 
 The hooks live in ``scripts/git-hooks`` (tracked); ``ensure_installed`` points
 ``core.hooksPath`` at them, and VibeNode calls it at start.  A developer who
 never runs VibeNode sets it once:  ``git config core.hooksPath scripts/git-hooks``.
 
-A scan that cannot run (no git, an error) lets the commit through: Update still
-scans before publishing.
+A commit scan that cannot run (no git, an error) lets the commit through: Update
+still scans before publishing.  A push is itself the publishing, so a push whose
+commits cannot be read is refused.
 """
 from __future__ import annotations
 
@@ -79,35 +82,30 @@ def commit_msg(path: str) -> int:
 
 
 def pre_push(stdin: str) -> int:
-    import re
-    from web.git_scanner import (_BINARY_EXT, _SCANNER_ITSELF, _identity_findings, _note_findings,
-                                 _own_words_findings)
+    """Every version this push would publish goes through the whole content
+    check (``scan_commit_log``), and a range that cannot be read refuses the
+    push: an unchecked push is the one thing this hook exists to stop."""
+    from web.git_scanner import SCAN_COULD_NOT_RUN, scan_commit_log
     found = []
     for line in stdin.splitlines():
         parts = line.split()
         if len(parts) != 4 or set(parts[1]) == {"0"}:
             continue                         # a deleted ref publishes nothing
         local, remote = parts[1], parts[3]
-        rng = [local, "--not", "--remotes"] if set(remote) == {"0"} else [f"{remote}..{local}"]
-        r = _git("log", "-p", "--no-color", "--format=%x00%H%n%B", *rng)
+        new_only = [local, "--not", "--remotes"]
+        fmt = ("log", "-p", "--no-color", "--format=%x00%H%n%B")
+        r = _git(*fmt, *(new_only if set(remote) == {"0"} else [f"{remote}..{local}"]))
         if r.returncode != 0:
+            # The remote's version is not in this copy (not fetched yet): check
+            # everything no remote branch holds instead.
+            r = _git(*fmt, *new_only)
+        if r.returncode != 0:
+            found.append({"file": f"push of {local[:10]}", "line": 0, "type": SCAN_COULD_NOT_RUN,
+                          "desc": "The versions in this push could not be read, so they were not checked.",
+                          "match": ""})
             continue
-        for chunk in r.stdout.decode("utf-8", "ignore").split("\x00")[1:]:
-            sha, _, body = chunk.partition("\n")
-            message, *files = re.split(r"(?m)^diff --git ", body)
-            parts_to_scan = [("message", message)]
-            for f in files:
-                m = re.search(r"(?m)^\+\+\+ b/(.+)$", f)
-                path = m.group(1).strip() if m else ""
-                # The scanner's own file holds the very examples it refuses,
-                # and Publish leaves it out too; binaries are not text.
-                if not path or _SCANNER_ITSELF.search(path) or _BINARY_EXT.search(path):
-                    continue
-                parts_to_scan.append((path, "\n".join(l[1:] for l in f.splitlines()
-                                                     if l.startswith("+") and not l.startswith("+++"))))
-            for where, text in parts_to_scan:
-                for f in _identity_findings(text) + _note_findings(text) + _own_words_findings("PUSH", text):
-                    found.append({"file": f"commit {sha[:10]} {where}", **f})
+        for f in scan_commit_log(r.stdout.decode("utf-8", "ignore")):
+            found.append({**f, "file": f"commit {f['commit']} {f['file']}"})
     return _report("pre-push", found)
 
 

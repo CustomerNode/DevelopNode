@@ -204,3 +204,45 @@ def test_a_second_sync_while_one_runs_is_refused_and_names_the_running_one():
         third = app.test_client().post("/api/git-sync-stream", json={"action": "both"})
         assert third.status_code == 200, "a finished run must not block the next one"
         b"".join(third.response)
+
+
+def test_a_second_sync_is_refused_whichever_route_asks(monkeypatch):
+    """The lock is in the sync itself: the older route, the streaming route and
+    a direct call all share it, so none can commit and push beside another."""
+    import threading
+    from web.routes import git_api
+    started, release, runs = threading.Event(), threading.Event(), []
+
+    def slow_sync(action, **kw):
+        runs.append(action)
+        started.set()
+        assert release.wait(20)
+        return {"ok": True, "messages": ["done"]}
+    monkeypatch.setattr(git_ops, "_do_git_sync", slow_sync)
+    monkeypatch.setattr(git_api, "get_git_cache", lambda: {"ahead": 0, "behind": 0})
+    monkeypatch.setattr(git_api, "_job", None)
+    app = Flask(__name__)
+    app.register_blueprint(git_api.bp)
+
+    first = {}
+    t = threading.Thread(target=lambda: first.update(git_ops.do_git_sync("both")))
+    t.start()
+    try:
+        assert started.wait(20)
+        # The older route, while the first sync is still running.
+        r = app.test_client().post("/api/git-sync", json={"action": "push"}).get_json()
+        assert r["ok"] is False and r["busy"] is True
+        # A direct call too.
+        assert git_ops.do_git_sync("pull")["busy"] is True
+        # And the streaming route: its own run starts, the sync inside it is refused.
+        lines = app.test_client().post("/api/git-sync-stream", json={"action": "push"}).get_data(as_text=True)
+        done = [json.loads(x) for x in lines.splitlines() if x.strip()][-1]
+        assert done["type"] == "done" and done["result"]["busy"] is True
+        assert runs == ["both"], "only the first sync ever ran"
+    finally:
+        release.set()
+        t.join(20)
+    assert first["ok"] is True
+    # Once it has finished, the next one runs.
+    release.set()
+    assert git_ops.do_git_sync("pull")["ok"] is True and runs == ["both", "pull"]

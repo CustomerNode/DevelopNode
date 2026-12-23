@@ -605,6 +605,7 @@
     _curSid = sessionId || null;
     var on = _impl();
     var off = (on === classic) ? modern : classic;
+    _cpEnd('closed');
     if (off) off.detach();
     if (logEl) _clearTail(logEl);
     on.attach(logEl, sessionId);
@@ -652,6 +653,157 @@
     });
   } catch (e) { /* no window events (tests) */ }
 
+  // ── [classic] A summary shown from its title stays on its title ─────────
+  // Classic scroll puts a long final reply on its first line when a session
+  // opens (_autoScrollLiveLog). What sits ABOVE it keeps changing height after
+  // that (steps fold into one line, long replies collapse, pictures load), and
+  // a browser without scroll anchoring (Safari, so every iPhone) keeps the
+  // same offset through it: the view slides down the summary, to its last
+  // line when enough went away. So a summary shown from its title is held
+  // there: every change of height, and every move nobody asked for, puts the
+  // title back. It ends when the reader scrolls, a newer message arrives, the
+  // jump pill, a send or something he pressed takes the view elsewhere, or
+  // the thread is redrawn or closed.
+  var CP_PAD = 8;            // gap above the title, as in thread-scroll.js
+  var CP_INPUT_MS = 1500;    // a scroll this soon after a swipe, wheel or key is the reader's
+  var CP_RECORD_MS = 3000;
+  var _cp = null;            // { log, el, top, ro, mo, off } while a summary is held
+  var _cpEnded = '';
+
+  function _cpLast(log) {
+    var m = log && log.querySelectorAll ? log.querySelectorAll('.msg') : [];
+    return m.length ? m[m.length - 1] : null;
+  }
+  /** scrollTop that puts the summary's title at the top (thread-scroll.js `_finalBoxScrollTop`). */
+  function _cpTarget(log, el) {
+    var top = el.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop - CP_PAD;
+    var ya = el.querySelector('.lm .lm-ya');
+    if (!(ya && !ya.hidden) && typeof getComputedStyle === 'function') {
+      try { top -= parseFloat(getComputedStyle(log).getPropertyValue('--vn-stick-top')) || 0; } catch (e) { /* no styles */ }
+    }
+    return Math.max(0, Math.min(top, Math.max(0, log.scrollHeight - log.clientHeight)));
+  }
+  function _cpEnd(why) {
+    if (!_cp) return;
+    var p = _cp;
+    _cp = null;
+    _cpEnded = why || '';
+    try { if (p.ro) p.ro.disconnect(); } catch (e) { /* ignore */ }
+    try { if (p.mo) p.mo.disconnect(); } catch (e) { /* ignore */ }
+    for (var i = 0; i < p.off.length; i++) { try { p.off[i](); } catch (e) { /* ignore */ } }
+  }
+  function _cpHold(el) {
+    var log = _curLog;
+    if (!log || !log.querySelectorAll || !isClassic()) return;
+    if (!el) el = _cpLast(log);
+    if (!el || !el.querySelector || !el.querySelector('.lm') || !log.contains(el) || _cpLast(log) !== el) return;
+    if (_cp && _cp.el === el && _cp.log === log) { _cp.go(); return; }
+    _cpEnd('new-hold');
+    var pin = { log: log, el: el, top: null, ro: null, mo: null, off: [], inputAt: 0, pressAt: 0, touching: false, go: null };
+    _cp = pin; _cpEnded = '';
+    var now = function () { return Date.now(); };
+    var readerAtIt = function () { return pin.touching || (now() - pin.inputAt) < CP_INPUT_MS; };
+    var go = function () {
+      if (_cp !== pin) return;
+      if (_curLog !== log || !el.isConnected || !log.contains(el)) { _cpEnd('redrawn'); return; }
+      if (_cpLast(log) !== el) { _cpEnd('newer-message'); return; }
+      if (log.querySelector('.msg.assistant.streaming-bubble')) { _cpEnd('newer-message'); return; }
+      var t = _cpTarget(log, el);
+      if (Math.abs(log.scrollTop - t) > 1) log.scrollTop = t;
+      pin.top = log.scrollTop;
+    };
+    pin.go = go;
+    var on = function (target, type, fn, opts) {
+      target.addEventListener(type, fn, opts);
+      pin.off.push(function () { target.removeEventListener(type, fn, opts); });
+    };
+    var input = function () { pin.inputAt = now(); };
+    on(log, 'touchstart', function () { pin.touching = true; }, { passive: true });
+    on(log, 'touchmove', input, { passive: true });
+    on(log, 'touchend', function () { pin.touching = false; }, { passive: true });
+    on(log, 'touchcancel', function () { pin.touching = false; }, { passive: true });
+    on(log, 'wheel', input, { passive: true });
+    on(log, 'mousedown', function (ev) { if (ev.target === log) input(); }, { passive: true });   // the scrollbar
+    on(document, 'keydown', function (ev) {
+      var k = ev && ev.key;
+      if (k === 'PageUp' || k === 'PageDown' || k === 'ArrowUp' || k === 'ArrowDown' ||
+          k === 'Home' || k === 'End' || k === ' ') input();
+    }, true);
+    on(document, 'click', function () { pin.pressAt = now(); }, true);
+    on(document, 'keydown', function (ev) { if (ev && ev.key === 'Enter') pin.pressAt = now(); }, true);
+    // The jump pill takes the view to the end on purpose.
+    on(log, 'click', function (ev) {
+      var t = ev && ev.target;
+      if (t && t.closest && t.closest('.vn-jump-wrap') && !t.closest('.vn-scroll-flip')) _cpEnd('jump');
+    }, true);
+    on(log, 'scroll', function () {
+      if (_cp !== pin || pin.top == null || Math.abs(log.scrollTop - pin.top) <= 2) return;
+      // A finger on the thread that moved it, a wheel, a key: the thread is the reader's.
+      if (pin.inputAt && readerAtIt()) { _cpEnd('reader-scrolled'); return; }
+      // Something he just pressed took the view far from the summary's title
+      // (find in thread, a jump to an earlier message): that wins too.
+      if (pin.pressAt && (now() - pin.pressAt) < CP_INPUT_MS && el.isConnected &&
+          Math.abs(log.scrollTop - _cpTarget(log, el)) > log.clientHeight / 2) { _cpEnd('moved-elsewhere'); return; }
+      go();
+    }, { passive: true });
+    go();
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(go);
+    setTimeout(go, 250);
+    if (typeof ResizeObserver !== 'undefined') {
+      try {
+        pin.ro = new ResizeObserver(go);
+        pin.ro.observe(log);
+        for (var i = 0; i < log.children.length; i++) pin.ro.observe(log.children[i]);
+      } catch (e) { pin.ro = null; }
+    }
+    if (!pin.ro) { setTimeout(go, 600); setTimeout(go, 1500); setTimeout(go, 3000); }
+    if (typeof MutationObserver !== 'undefined') {
+      try {
+        pin.mo = new MutationObserver(function (recs) {
+          if (_cp !== pin) return;
+          for (var r = 0; r < recs.length; r++) {
+            var added = recs[r].addedNodes || [];
+            for (var a = 0; a < added.length; a++) {
+              var x = added[a];
+              if (!x || x.nodeType !== 1) continue;
+              // Work that arrives below the summary is followed as usual.
+              if (x !== el && x.classList && (x.classList.contains('msg') || x.classList.contains('live-entry')) &&
+                  (el.compareDocumentPosition(x) & 4)) { _cpEnd('newer-message'); return; }
+              if (pin.ro) { try { pin.ro.observe(x); } catch (e) { /* ignore */ } }
+            }
+          }
+          go();
+        });
+        pin.mo.observe(log, { childList: true });
+      } catch (e) { pin.mo = null; }
+    }
+    _cpRecord(pin);
+  }
+  /** One line in the diagnostic log when a held summary is not on its title
+   *  a few seconds later and the reader did not move it. */
+  function _cpRecord(pin) {
+    var sid = _curSid;
+    setTimeout(function () {
+      try {
+        var log = pin.log, el = pin.el;
+        if (_curLog !== log || _curSid !== sid || !el.isConnected || _cpLast(log) !== el) return;
+        if (_cpEnded === 'reader-scrolled' || _cpEnded === 'moved-elsewhere' || _cpEnded === 'jump') return;
+        var t = _cpTarget(log, el);
+        if (Math.abs(log.scrollTop - t) <= 4) return;
+        var msg = 'card-not-on-top classic=1 sid=' + String(sid || '').slice(0, 8) + ' w=' + innerWidth + 'x' + innerHeight +
+          ' top=' + Math.round(log.scrollTop) + ' want=' + Math.round(t) +
+          ' max=' + Math.round(log.scrollHeight - log.clientHeight) +
+          ' pinned=' + (_cp === pin ? 1 : 0) + ' ended=' + (_cpEnded || '-');
+        fetch('/api/client-log', { method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+          body: JSON.stringify({ tag: 'scroll', msg: msg.slice(0, 500) }) });
+      } catch (e) { /* a recorder never breaks the thread */ }
+    }, CP_RECORD_MS);
+  }
+  /** A call that takes the view somewhere on purpose lets go of the summary first. */
+  function _cpLetGo(name) {
+    return function () { _cpEnd('jump'); var i = _impl(); return i[name].apply(i, arguments); };
+  }
+
   function _fwd(name) {
     return function () { var i = _impl(); return i[name].apply(i, arguments); };
   }
@@ -672,15 +824,16 @@
   window.ThreadScroll = {
     attach: attachActive,
     detach: function () {
+      _cpEnd('closed');
       _curLog = null; _curSid = null;
       classic.detach();
       if (modern) modern.detach();
     },
     requestCollapse: _fwd('requestCollapse'),
     noteUserExpand: _fwd('noteUserExpand'),
-    onSend: _fwd('onSend'),
-    catchUp: _fwd('catchUp'),
-    scrollToBottom: _fwd('scrollToBottom'),
+    onSend: _cpLetGo('onSend'),
+    catchUp: _cpLetGo('catchUp'),
+    scrollToBottom: _cpLetGo('scrollToBottom'),
     state: _fwd('state'),
     isReading: _fwd('isReading'),
     mayAutoScroll: _fwd('mayAutoScroll'),
@@ -691,8 +844,16 @@
     holdBottom: _modernOnly('holdBottom'),
     refresh: _modernOnly('refresh'),
     followWork: _modernOnly('followWork'),   // classic already follows unless scrolled up
-    landCard: _modernOnly('landCard'),       // classic top-aligns a long reply by itself
-    showFinalCard: _modernOnly('showFinalCard'),
+    // Classic scroll puts a long reply on its first line by itself; a summary
+    // is then held there while the thread above it settles (_cpHold).
+    landCard: function (el) {
+      if (!isClassic()) return modern.landCard.apply(modern, arguments);
+      if (classic.mayAutoScroll()) _cpHold(el);   // classic follows only a reader who did not scroll away
+    },
+    showFinalCard: function () {
+      if (!isClassic()) return modern.showFinalCard.apply(modern, arguments);
+      _cpHold(null);
+    },
     hasNew: _modernOnly('hasNew', false),
     isLiveScroll: _modernSetting('isLiveScroll'),
     setLiveScroll: _modernSetting('setLiveScroll'),

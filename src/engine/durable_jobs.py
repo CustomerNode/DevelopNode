@@ -378,10 +378,20 @@ def run_job(*, launch=None, path: Path | None = None, **fields) -> dict:
     Returns the record.  Raises ``JobError`` for a bad request.  A launch that
     fails is still registered, as ``failed``, so it is seen."""
     rec = new_record(**fields)
+    path = path or registry_path()
     with edit_registry(path) as reg:
         if rec["id"] in reg["jobs"]:
             raise JobError(f"job id {rec['id']!r} already registered")
+        # The record is saved BEFORE the process starts.  A registry that
+        # cannot be written stops here with nothing running; saved after the
+        # launch, the same failure left a process nothing knew about.  Should
+        # the save after the launch fail instead, the supervisor finds this
+        # record and settles it against the process list.
+        rec["launch_pending"] = True
+        reg["jobs"][rec["id"]] = rec
+        save_registry(reg, path)
         result = _launch_record(rec, launch)
+        rec.pop("launch_pending", None)
         if result.get("ok"):
             rec["state"] = "running"
             note(rec, "launched")
@@ -473,7 +483,14 @@ def list_command_lines() -> list[str] | None:
     except Exception as exc:
         logger.warning("could not list processes: %s", exc)
         return None
-    return [ln for ln in out.splitlines() if ln.strip()]
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    if not lines:
+        # A real listing always holds at least the lister itself.  Nothing
+        # back means the command failed without raising, and that is "cannot
+        # tell", never "no job is running" (which would relaunch every job).
+        logger.warning("process list came back empty; treated as unavailable")
+        return None
+    return lines
 
 
 def _norm(s: str) -> str:
@@ -539,13 +556,52 @@ def read_tail(path: str, limit: int = TAIL_BYTES) -> str:
         return ""
 
 
-def match_pattern(rec: dict, spec: dict | None):
-    """The regex match for ``spec`` in its file (tail), or None."""
+# Whole-file search reads this much at a time, and keeps this much of what it
+# already searched so a match that spans two reads is still found.
+WHOLE_CHUNK = 4 * 1024 * 1024
+WHOLE_OVERLAP = 64 * 1024
+
+
+def search_whole(path: str, rx) -> bool:
+    """Does ``rx`` match anywhere in the file?  Read in pieces, each searched
+    up to its last complete line, so ``^`` and ``$`` mean what they mean in the
+    whole file and a log of any size costs bounded memory."""
+    import codecs
+    decode = codecs.getincrementaldecoder("utf-8")("replace").decode
+    try:
+        with open(path, "rb") as fh:
+            carry = ""
+            while True:
+                raw = fh.read(WHOLE_CHUNK)
+                piece = decode(raw, final=not raw).replace("\r\n", "\n").replace("\r", "\n")
+                text = carry + piece
+                if not raw:
+                    return rx.search(text) is not None
+                cut = text.rfind("\n")
+                if cut < 0:
+                    carry = text          # one unfinished line so far
+                    continue
+                head, rest = text[:cut + 1], text[cut + 1:]
+                if rx.search(head):
+                    return True
+                keep = head[-WHOLE_OVERLAP:]
+                start = keep.find("\n")
+                carry = (keep[start + 1:] if start >= 0 else "") + rest
+    except OSError:
+        return False
+
+
+def match_pattern(rec: dict, spec: dict | None, whole: bool = False):
+    """The regex match for ``spec`` in its file (tail), or None.  ``whole``
+    searches the entire file instead and returns True or None; a ``last_line``
+    spec is always its last line."""
     if not spec:
         return None
     path = resolve_log(rec, spec)
     if not path:
         return None
+    if whole and not spec.get("last_line"):
+        return True if search_whole(path, re.compile(spec["pattern"], re.MULTILINE)) else None
     # Windows text files end lines with CRLF; a ``$`` anchor must still match.
     text = read_tail(path).replace("\r\n", "\n").replace("\r", "\n")
     if not text:
@@ -565,7 +621,16 @@ def is_done(rec: dict) -> bool:
 
 
 def is_past_irreversible(rec: dict) -> bool:
-    return match_pattern(rec, rec.get("irreversible_after")) is not None
+    """Has this job ever passed its irreversible step?
+
+    The marker is searched in the WHOLE log, not its tail: a job that keeps
+    writing pushes the marker out of any tail, and a job relaunched past it
+    repeats work that must never repeat.  Once seen it is kept on the record
+    (``irreversible_seen_at``, set by the supervisor) and never cleared, so a
+    later launch that writes a new log cannot forget it either."""
+    if rec.get("irreversible_seen_at"):
+        return True
+    return match_pattern(rec, rec.get("irreversible_after"), whole=True) is not None
 
 
 def parse_progress(rec: dict) -> dict | None:

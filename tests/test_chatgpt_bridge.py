@@ -15,6 +15,7 @@ are exercised with fake page/context objects.
 """
 
 import threading
+import types
 
 import pytest
 
@@ -35,6 +36,8 @@ def _fresh_module_state(monkeypatch):
     """
     monkeypatch.setattr(cg, "_PROFILE_LOCK", threading.Lock())
     monkeypatch.setattr(cg, "_login_active", threading.Event())
+    monkeypatch.setattr(cg, "_status_cache", {"at": 0.0, "value": None})
+    monkeypatch.setattr(cg, "_current_view", 0)
     yield
 
 
@@ -149,7 +152,8 @@ class TestStatus:
     def test_login_active_reports_busy(self):
         cg._login_active.set()
         r = cg.status()
-        assert r == {"ok": True, "logged_in": False, "busy": True, "error": None}
+        assert r == {"ok": True, "logged_in": False, "busy": True,
+                     "state": "login_open", "error": None}
 
     def test_profile_locked_reports_busy(self, monkeypatch):
         # A fake lock that refuses acquisition exercises the lock-contention
@@ -166,6 +170,22 @@ class TestStatus:
         assert r["ok"] is True
         assert r["busy"] is True
         assert r["logged_in"] is False
+        assert r["state"] == "busy"
+
+    def test_a_message_being_sent_is_told_apart_from_a_sign_in(self, monkeypatch):
+        # Busy has several causes; the page must not read "sending" as
+        # "not signed in".
+        class Locked:
+            def acquire(self, timeout=0):
+                return False
+
+            def release(self):
+                pass
+
+        monkeypatch.setattr(cg, "_PROFILE_LOCK", Locked())
+        monkeypatch.setattr(cg, "_ask_active", threading.Event())
+        cg._ask_active.set()
+        assert cg.status()["state"] == "asking"
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +199,144 @@ class TestOpenLogin:
         r = cg.open_login()
         assert r["ok"] is True
         assert "already open" in r["message"].lower()
+
+    def test_a_busy_browser_opens_no_window_and_says_so(self, monkeypatch):
+        # The profile is taken before the window counts as open, in one step,
+        # so a send in progress is never shown as a sign-in.
+        started = []
+        monkeypatch.setattr(cg.threading, "Thread", lambda **kw: started.append(kw))
+
+        class Locked:
+            def acquire(self, timeout=0):
+                return False
+
+            def release(self):
+                pass
+
+        monkeypatch.setattr(cg, "_PROFILE_LOCK", Locked())
+        r = cg.open_login()
+        assert r["ok"] is False and "busy" in r["message"].lower()
+        assert started == [] and not cg._login_active.is_set()
+
+    def test_two_requests_at_once_open_one_window(self, monkeypatch):
+        started = []
+
+        class FakeThread:
+            def __init__(self, **kw):
+                started.append(kw)
+
+            def start(self):
+                pass
+
+        real_thread = threading.Thread
+        monkeypatch.setattr(cg.threading, "Thread", FakeThread)
+        results = []
+        threads = [real_thread(target=lambda: results.append(cg.open_login())) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert len(started) == 1, "exactly one sign-in window"
+        assert sum("already open" in r["message"].lower() for r in results) == 7
+        assert cg._login_active.is_set() and cg._login["id"]
+        cg._login.update(id="", queue=None, deadline=0.0)
+        cg._PROFILE_LOCK.release()
+
+
+# ---------------------------------------------------------------------------
+# _check_reply: an answer counts only if it is this message's, whole
+# ---------------------------------------------------------------------------
+
+class _Msgs:
+    def __init__(self, texts):
+        self.texts = texts
+
+    def count(self):
+        return len(self.texts)
+
+    @property
+    def last(self):
+        return types.SimpleNamespace(inner_text=lambda **kw: self.texts[-1])
+
+
+class ReplyPage:
+    def __init__(self, answers, users, stop=False):
+        self.answers, self.users, self.stop = answers, users, stop
+
+    def locator(self, sel):
+        if sel == cg.SEL_ASSISTANT_MSG:
+            return _Msgs(self.answers)
+        if sel == cg.SEL_USER_MSG:
+            return _Msgs(self.users)
+        if sel == cg.SEL_STOP_BUTTON:
+            return FakeLocator(1 if self.stop else 0)
+        return FakeLocator(0)
+
+
+PROMPT = "Review this change to the made-up widget sorter and say where it fails.\n\nMore text."
+
+
+class TestCheckReply:
+
+    def test_a_new_finished_answer_to_this_message_is_read(self):
+        page = ReplyPage(["old answer", "new answer"], ["old ask", PROMPT])
+        assert cg._check_reply(page, "old answer", "old ask", PROMPT, True) == ("", "new answer")
+
+    def test_a_long_chat_showing_only_its_latest_turns_still_reads_the_answer(self):
+        # ChatGPT keeps only the latest turns on the page: after the send the
+        # count of answers is unchanged, but the newest one is new
+        page = ReplyPage(["round two answer", "round three answer"],
+                         ["round two ask", PROMPT])
+        before = ReplyPage(["round one answer", "round two answer"],
+                           ["round one ask", "round two ask"])
+        assert len(page.answers) == len(before.answers)
+        assert cg._check_reply(page, "round two answer", "round two ask",
+                               PROMPT, True) == ("", "round three answer")
+
+    def test_no_new_answer_means_the_old_one_is_never_returned(self):
+        # An existing chat already holds an answer: without a new one the
+        # bridge must not hand the old one back as this message's.
+        page = ReplyPage(["the previous answer"], ["old ask", PROMPT])
+        problem, text = cg._check_reply(page, "the previous answer", "old ask", PROMPT, True)
+        assert "no new answer" in problem and text == ""
+
+    def test_a_message_that_never_appeared_has_no_answer(self):
+        # the chat's newest message is still the one from before the send
+        page = ReplyPage(["old", "new"], ["old ask"])
+        problem, _ = cg._check_reply(page, "old", "old ask", PROMPT, True)
+        assert "never appeared" in problem
+
+    def test_the_new_message_mark_is_recognised(self):
+        assert "data-user-message-bubble" in cg.SEL_USER_MSG
+
+    def test_the_message_box_is_never_a_code_box_in_an_answer(self):
+        assert ':not([aria-label="Edit code"])' in cg.SEL_COMPOSER
+
+    def test_the_new_send_button_is_recognised_but_never_the_stop_button(self):
+        # the composer's main button reads Send, or Stop while an answer is written
+        assert 'button[data-composer-primary-action][aria-label="Send"]' in cg.SEL_SEND_BUTTON
+        assert "Stop" not in cg.SEL_SEND_BUTTON
+
+    def test_an_answer_under_someone_elses_newest_message_is_refused(self):
+        page = ReplyPage(["old", "new"], ["a different message entirely"])
+        problem, _ = cg._check_reply(page, "old", "old ask", PROMPT, True)
+        assert "not the one just sent" in problem
+
+    def test_a_reply_still_being_written_is_reported_unfinished(self):
+        page = ReplyPage(["old", "half of an ans"], [PROMPT], stop=True)
+        problem, text = cg._check_reply(page, "old", "old ask", PROMPT, True)
+        assert "had not finished" in problem and text == "half of an ans"
+
+    def test_a_settle_wait_that_ran_out_is_not_silent(self):
+        page = ReplyPage(["old", "still growing"], [PROMPT])
+        problem, text = cg._check_reply(page, "old", "old ask", PROMPT, False)
+        assert "had not finished" in problem and text == "still growing"
+
+    def test_a_long_message_shown_folded_still_matches_by_its_opening(self):
+        shown = PROMPT[:80].replace(" ", "\n  ") + " … Show more"
+        page = ReplyPage(["old", "new"], [shown])
+        assert cg._check_reply(page, "old", "old ask", PROMPT, True) == ("", "new")
+
 
 
 # ---------------------------------------------------------------------------
@@ -239,3 +397,16 @@ class TestWaitCloudflareClear:
         monkeypatch.setattr(cg, "_CF_CLEAR_TIMEOUT", 0)
         page = FakePage(url="https://chatgpt.com/?__cf_chl_tk=stuck")
         assert cg._wait_cloudflare_clear(page) is False
+
+
+class TestDraftInTheMessageBox:
+
+    def test_an_empty_box_is_fine(self):
+        assert cg._draft_is_ours("", PROMPT)
+        assert cg._draft_is_ours("  \n ", PROMPT)
+
+    def test_this_messages_own_leftover_is_cleared(self):
+        assert cg._draft_is_ours(PROMPT.replace(" ", "\n"), PROMPT)
+
+    def test_the_persons_own_draft_is_never_overwritten(self):
+        assert not cg._draft_is_ours("Notes for the made-up garden planner, half written", PROMPT)

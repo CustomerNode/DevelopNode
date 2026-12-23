@@ -26,6 +26,7 @@ from ..config import (
     _save_name,
     _sessions_dir,
     get_active_project,
+    get_shared_project,
     set_active_project,
     _load_project_names,
     _save_project_names,
@@ -432,8 +433,9 @@ def api_delete_project():
         shutil.rmtree(target)
     except Exception as e:
         return jsonify({"ok": False, "error": "Could not delete: " + str(e)}), 500
-    # If we deleted the active project, reset
-    if get_active_project() == encoded:
+    # If we deleted the project every page shares, reset it (the shared value
+    # itself: the page that asked may name another project as its own).
+    if get_shared_project() == encoded:
         set_active_project("")
     # Clean up project name
     names = _load_project_names()

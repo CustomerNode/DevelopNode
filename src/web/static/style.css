@@ -5391,6 +5391,16 @@ html[data-theme] #live-log .msg.user.vn-tap-msg .msg-body { background: none; bo
 }
 .smart-copy-btn:hover { opacity: 1; background: var(--bg-btn-hover); color: var(--text-primary); }
 .smart-copy-btn.copied { color: var(--accent-green); opacity: 1; }
+/* Full-width "Copy code" under each code block, on touch screens only (iPad, phone). */
+.code-copy-row { display: none; }
+@media (hover: none) and (pointer: coarse) {
+  .code-copy-row { display: flex; gap: 8px; margin: 8px 0 12px; }
+  .code-copy-bar { display: flex; align-items: center; justify-content: center; flex: 1 1 0; height: 44px; margin: 0;
+    border: 0; border-radius: 10px; background: var(--accent); color: #fff; font: inherit; font-size: 15px; font-weight: 600;
+    cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .code-copy-bar.copied { background: var(--accent-green); }
+  .code-download-bar { flex: 0 0 auto; padding: 0 20px; background: rgba(var(--bt), .12); color: var(--text-primary); }
+}
 
 /* Email label */
 .smart-copy-email-label {

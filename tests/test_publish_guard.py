@@ -176,6 +176,115 @@ def test_versions_waiting_to_publish_are_checked_for_names(tmp_path, made_up_peo
     assert {f["type"] for f in g.scan_outgoing_commits(work)} == {"Owner First Name", "Collaborator Name"}
 
 
+def _made_up_key():
+    # Built here so this file never holds anything key-shaped.
+    return "AK" + "IA" + "Q7" * 8
+
+
+def _two_repos(tmp_path):
+    remote, work = tmp_path / "remote.git", tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    subprocess.run(["git", "clone", "-q", str(remote), str(work)], check=True)
+    for k, v in {"user.email": "t@example.org", "user.name": "t"}.items():
+        _git(work, "config", k, v)
+    (work / "a.py").write_text("x = 1\n"); _git(work, "add", "-A"); _git(work, "commit", "-qm", "one")
+    _git(work, "push", "-q", "origin", "HEAD")
+    return remote, work
+
+
+def test_a_key_added_then_removed_is_still_refused_at_publish(tmp_path):
+    """The tree is clean and the history is not: the versions waiting to publish
+    go through the whole content check, not the name rules alone."""
+    from web import git_scanner as g
+    _, work = _two_repos(tmp_path)
+    (work / "a.py").write_text("x = 1\nkey = '" + _made_up_key() + "'\n"); _git(work, "commit", "-qam", "two")
+    (work / "a.py").write_text("x = 1\n"); _git(work, "commit", "-qam", "three")
+    assert g.scan_staged_files(work)["ok"] is True, "the working tree no longer holds it"
+    found = g.scan_outgoing_commits(work)
+    assert "AWS Access Key" in {f["type"] for f in found} and {f["file"] for f in found} == {"a.py"}
+    assert _made_up_key() not in str(found), "a finding never repeats the key"
+
+
+def test_versions_no_remote_holds_are_checked_without_an_upstream(tmp_path):
+    from web import git_scanner as g
+    _, work = _two_repos(tmp_path)
+    _git(work, "checkout", "-q", "-b", "side")          # a new branch: no upstream yet
+    assert g.scan_outgoing_commits(work) == []
+    (work / "b.py").write_text("key = '" + _made_up_key() + "'\n"); _git(work, "add", "-A")
+    _git(work, "commit", "-qm", "two")
+    assert "AWS Access Key" in {f["type"] for f in g.scan_outgoing_commits(work)}
+
+
+def test_a_check_that_cannot_run_refuses_the_publish(tmp_path, monkeypatch):
+    from web import git_scanner as g
+    # Not a repository at all: git cannot tell, so the answer is not "clean".
+    plain = tmp_path / "plain"; plain.mkdir()
+    found = g.scan_outgoing_commits(plain)
+    assert [f["type"] for f in found] == [g.SCAN_COULD_NOT_RUN]
+    # A repository with no version yet has nothing to publish.
+    empty = tmp_path / "empty"; subprocess.run(["git", "init", "-q", str(empty)], check=True)
+    assert g.scan_outgoing_commits(empty) == []
+    # git itself failing (a timeout, a missing program) is "could not run" too.
+    _, work = _two_repos(tmp_path)
+
+    def boom(*a, **k):
+        raise subprocess.TimeoutExpired("git", 60)
+    monkeypatch.setattr(g.subprocess, "run", boom)
+    assert [f["type"] for f in g.scan_outgoing_commits(work)] == [g.SCAN_COULD_NOT_RUN]
+
+
+def test_update_does_not_push_when_the_history_check_cannot_run(tmp_path, monkeypatch):
+    from web import git_ops, git_scanner as g
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(git_ops, "_VIBENODE_DIR", tmp_path)
+    monkeypatch.setattr(git_ops, "_current_branch", lambda *a: "main")
+    monkeypatch.setattr(git_ops, "_default_branch", lambda *a: "main")
+    monkeypatch.setattr(git_ops, "_unmerged_paths", lambda *a: [])
+    monkeypatch.setattr(g, "scan_staged_files", lambda *a, **k: {"ok": True, "summary": "clean"})
+    monkeypatch.setattr(g, "scan_outgoing_commits", lambda *a, **k: g._could_not_run("git log timed out"))
+    monkeypatch.setattr("web.scan_pass.fingerprint", lambda *a: None)
+    calls = []
+
+    def run(cmd, *a, **k):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+    monkeypatch.setattr(git_ops.subprocess, "run", run)
+    monkeypatch.setattr(git_ops, "_git_live", lambda cmd, *a, **k: calls.append(cmd) or
+                        subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""))
+    res = git_ops.do_git_sync("push")
+    assert res["ok"] is False and "could not be checked" in " ".join(res["messages"])
+    assert not any("push" in c for c in calls), "nothing is pushed unchecked"
+
+
+def test_a_listing_that_fails_is_not_an_empty_repository(tmp_path):
+    from web import git_scanner as g
+    plain = tmp_path / "plain"; plain.mkdir()
+    (plain / "a.py").write_text("key = '" + _made_up_key() + "'\n")
+    res = g.scan_staged_files(plain)
+    assert res["ok"] is False and "Scan error" in res["summary"]
+
+
+def test_the_push_check_reads_history_with_the_whole_scanner(tmp_path, monkeypatch, capsys):
+    from web import git_hook
+    _, work = _two_repos(tmp_path)
+    base = _git(work, "rev-parse", "HEAD").strip()
+    (work / "a.py").write_text("x = 1\nkey = '" + _made_up_key() + "'\n"); _git(work, "commit", "-qam", "two")
+    (work / "a.py").write_text("x = 1\n"); _git(work, "commit", "-qam", "three")
+    tip = _git(work, "rev-parse", "HEAD").strip()
+    monkeypatch.chdir(work)
+    assert git_hook.pre_push(f"refs/heads/main {tip} refs/heads/main {base}\n") == 1
+    assert "AWS Access Key" in capsys.readouterr().err
+    # Nothing new to publish passes.
+    assert git_hook.pre_push(f"refs/heads/main {base} refs/heads/main {base}\n") == 0
+    # A remote version this copy has never fetched: everything no remote holds is checked instead.
+    gone = "1" * 40
+    assert git_hook.pre_push(f"refs/heads/main {tip} refs/heads/main {gone}\n") == 1
+    # A version that cannot be read at all refuses the push.
+    capsys.readouterr()
+    assert git_hook.pre_push(f"refs/heads/main {'2' * 40} refs/heads/main {base}\n") == 1
+    assert "Scan Could Not Run" in capsys.readouterr().err
+
+
 def test_update_refuses_to_publish_versions_with_names():
     src = (ROOT / "src" / "web" / "git_ops.py").read_text()
     a, b = src.index("scan_outgoing_commits(proj)"), src.index('["git", "-C", str(proj), "push"]')

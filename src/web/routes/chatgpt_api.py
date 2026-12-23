@@ -5,10 +5,10 @@ in VibeNode to your logged-in ChatGPT (via Playwright) and returns the reply.
 Endpoints:
     GET  /chatgpt              -> the standalone bridge page
     GET  /api/chatgpt/status   -> {logged_in, busy}
-    POST /api/chatgpt/login    -> opens a visible window for manual ChatGPT login
+    POST /api/chatgpt/login    -> opens a visible window for manual ChatGPT login (owner only)
     GET  /api/chatgpt/login/view   -> a picture of that window (owner only)
-    POST /api/chatgpt/login/input  -> a tap, typing or a key for it (owner only)
-    POST /api/chatgpt/ask      -> {prompt, headless?} -> {result}
+    POST /api/chatgpt/login/input  -> a tap, scroll, typing or a key for it (owner only)
+    POST /api/chatgpt/ask      -> {prompt, files?, chat_url?} -> {result} (owner only)
 
 All browser work runs in the request thread (Flask is in async_mode='threading',
 so Playwright's sync API is safe here) and is serialized by a lock in
@@ -32,14 +32,35 @@ def chatgpt_page():
     return render_template("chatgpt.html")
 
 
+def _no_store(resp):
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def _bad(error, **extra):
+    return _no_store(jsonify({"ok": False, "error": error, **extra})), 400
+
+
+def _body():
+    """The JSON object a request carries, or None when it carries anything
+    else (a list, a string, broken JSON), so a wrong body is a 400, never
+    a crash."""
+    data = request.get_json(silent=True)
+    if data is None and not request.get_data():
+        return {}
+    return data if isinstance(data, dict) else None
+
+
 @bp.route("/api/chatgpt/status")
+@local_only     # it reads the browser profile, starting a browser to do so
 def chatgpt_status():
-    return jsonify(chatgpt_bridge.status())
+    return _no_store(jsonify(chatgpt_bridge.status()))
 
 
 @bp.route("/api/chatgpt/login", methods=["POST"])
+@local_only     # it opens a browser on this computer
 def chatgpt_login():
-    return jsonify(chatgpt_bridge.open_login())
+    return _no_store(jsonify(chatgpt_bridge.open_login()))
 
 
 @bp.route("/api/chatgpt/login/view")
@@ -50,39 +71,51 @@ def chatgpt_login_view():
     is closed."""
     view = chatgpt_bridge.login_view()
     if not view["open"]:
-        return jsonify({"ok": False, "open": False}), 410
-    if not view["jpeg"]:
-        return Response(status=204)
-    resp = Response(view["jpeg"], mimetype="image/jpeg")
-    resp.headers["Cache-Control"] = "no-store"
-    resp.headers["X-View-Size"] = f'{view["w"]}x{view["h"]}'
-    return resp
+        return _no_store(jsonify({"ok": False, "open": False})), 410
+    # Every action names the window and the picture it was made on.
+    resp = Response(view["jpeg"], mimetype="image/jpeg") if view["jpeg"] else Response(status=204)
+    resp.headers["X-View-Session"] = view["session"]
+    resp.headers["X-View-Id"] = str(view["view"])
+    if view["jpeg"]:
+        resp.headers["X-View-Size"] = f'{view["w"]}x{view["h"]}'
+    return _no_store(resp)
 
 
 @bp.route("/api/chatgpt/login/input", methods=["POST"])
 @local_only
 def chatgpt_login_input():
-    """One tap, some typing or one key for the open login window.  The body
-    can hold a password: it is passed on and never logged."""
-    data = request.get_json(silent=True) or {}
+    """One tap, scroll, piece of typing or key for the open login window,
+    answered once it was carried out.  The body can hold a password: it is
+    passed on and never logged, and the answer is never cached."""
+    data = _body()
+    if data is None:
+        return _bad("The request must be a JSON object.")
+    kind, session, view = data.get("type", ""), data.get("session", ""), data.get("view", 0)
+    if not isinstance(kind, str) or not isinstance(session, str):
+        return _bad("'type' and 'session' must be text.")
     result = chatgpt_bridge.login_input(
-        data.get("type", ""), x=data.get("x", 0), y=data.get("y", 0),
-        text=data.get("text", ""), key=data.get("key", ""))
-    return jsonify(result), (200 if result.get("ok") else 400)
+        kind, session=session, view=view, x=data.get("x", 0), y=data.get("y", 0),
+        dy=data.get("dy", 0), text=data.get("text", ""), key=data.get("key", ""))
+    return _no_store(jsonify(result)), (200 if result.get("ok") else 400)
 
 
 @bp.route("/api/chatgpt/ask", methods=["POST"])
+@local_only     # it drives a browser on this computer and attaches its files
 def chatgpt_ask():
-    data = request.get_json(silent=True) or {}
+    data = _body()
+    if data is None:
+        return _bad("The request must be a JSON object.", result=None, chat_url="")
     prompt = data.get("prompt", "")
-    files = data.get("files") or []
-    chat_url = data.get("chat_url") or ""
-    if not isinstance(files, list):
-        return jsonify({"ok": False, "result": None, "chat_url": "",
-                        "error": "'files' must be a list of file paths."}), 400
-    if chat_url and not isinstance(chat_url, str):
-        return jsonify({"ok": False, "result": None, "chat_url": "",
-                        "error": "'chat_url' must be a string."}), 400
+    files = data.get("files", [])
+    chat_url = data.get("chat_url", "")
+    files = [] if files is None else files
+    chat_url = "" if chat_url is None else chat_url
+    if not isinstance(prompt, str):
+        return _bad("'prompt' must be a string.", result=None, chat_url="")
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+        return _bad("'files' must be a list of file paths.", result=None, chat_url="")
+    if not isinstance(chat_url, str):
+        return _bad("'chat_url' must be a string.", result=None, chat_url="")
     result = chatgpt_bridge.ask(prompt, files=files, chat_url=chat_url)
     status_code = 200 if result.get("ok") else 502
-    return jsonify(result), status_code
+    return _no_store(jsonify(result)), status_code

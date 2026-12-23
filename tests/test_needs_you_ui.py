@@ -105,19 +105,17 @@ def _badge(app):
 
 
 @pytest.mark.parametrize("phone", [False, True])
-def test_the_button_and_the_row_show_the_count(browser, phone):
+def test_the_button_shows_the_count_and_no_banner_row_is_drawn(browser, phone):
     server = _Server(ITEMS)
     app = _app(browser, server, phone=phone)
     try:
         got = _badge(app)
         assert got["btn"] or phone, got            # on a phone the session list hides the top bar
         assert got["has"] and got["badge"] == "3", got
-        # The row is the phone's: on a computer the button says the same, always in view.
-        if phone:
-            assert got["row"] and "Needs you · 3" in got["row"], got
-        else:
-            assert got["row"] is None, got
-        # Nothing waits: the button stays, quiet, with no count; the row goes.
+        # No "Needs you · N across projects" banner over the session list, on any width.
+        assert got["row"] is None, got
+        assert app.eval("() => !document.querySelector('.sidebar .vni-entry')")
+        # Nothing waits: the button stays, quiet, with no count.
         server.items = []
         app.eval("() => VNInbox.refresh()")
         app.advance(200)
@@ -157,20 +155,6 @@ def test_the_inbox_opens_lists_newest_first_and_closes_back_to_its_button(browse
         app.advance(100)
         assert app.eval("() => document.getElementById('vn-inbox').hidden")
         assert app.eval("() => document.activeElement && document.activeElement.id") == "vn-inbox-btn"
-        assert not app.errors, app.errors
-    finally:
-        app.close()
-
-
-def test_on_a_phone_the_row_opens_the_inbox(browser):
-    app = _app(browser, _Server(ITEMS), phone=True)
-    try:
-        app.page.click("#vn-inbox-row")
-        app.advance(200)
-        assert not app.eval("() => document.getElementById('vn-inbox').hidden")
-        app.page.click("#vn-inbox .vni-x")
-        app.advance(100)
-        assert app.eval("() => document.activeElement && document.activeElement.id") == "vn-inbox-row"
         assert not app.errors, app.errors
     finally:
         app.close()

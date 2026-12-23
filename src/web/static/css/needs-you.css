@@ -35,25 +35,6 @@
   header .vni-btn { width: 34px; height: 34px; }
 }
 
-/* ── The row at the top of the session list: phone only ── */
-.vni-entry {
-  box-sizing: border-box; display: flex; align-items: center; gap: 9px; width: calc(100% - 24px); margin: 10px 12px 8px;
-  min-height: 38px; padding: 0 11px; border-radius: 10px; cursor: pointer; text-align: left;
-  border: 1px solid rgba(var(--vni-you), .4); background: rgba(var(--vni-you), .08);
-  font: 600 13px var(--font-sans, Inter, system-ui, sans-serif); color: var(--text-heading);
-}
-.vni-entry[hidden] { display: none; }
-.vni-entry:hover { background: rgba(var(--vni-you), .15); }
-.vni-entry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.vni-entry > svg:first-child { width: 15px; height: 15px; color: var(--vni-amber); flex: none; }
-.vni-entry-n { white-space: nowrap; }
-.vni-entry-q { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; color: var(--text-muted); }
-.vni-entry-ch { margin-left: auto; width: 12px; height: 12px; flex: none; color: var(--text-faint); }
-.sidebar.collapsed .vni-entry { display: none; }
-/* On a computer the button under the logo is always in view with the same count;
- * on a phone the session list covers the top bar that holds it. */
-@media (min-width: 701px) { .vni-entry { display: none; } }
-
 /* ── The inbox: a panel from the right, over whatever is open ── */
 .vni { position: fixed; inset: 0; z-index: 900; }
 .vni[hidden] { display: none; }

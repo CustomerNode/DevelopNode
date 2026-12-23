@@ -1,12 +1,11 @@
 /* needs-you-ui.js — the "Needs you" inbox across every project, and the
  * morning brief.
  *
- * Entry points, both opening the same inbox:
- *  - an amber inbox button with a count badge: on the desktop rail right under
- *    the logo, in the phone's top bar before the cloud.  It is always there;
- *    with nothing waiting it goes quiet and shows no count;
- *  - on a phone only, a "Needs you · N across projects" row at the top of the
- *    session list (which covers the top bar), shown only while something waits.
+ * Entry point: an amber inbox button with a count badge, on the desktop rail
+ * right under the logo, in the phone's top bar before the cloud.  It is always
+ * there; with nothing waiting it goes quiet and shows no count.  There is no
+ * banner row at the top of the session list, on any width: on a phone the
+ * list's own Needs you count and the More menu already lead there.
  *
  * The inbox slides in from the right over whatever is open (full screen on a
  * phone).  Close, Escape or the dimmed backdrop puts focus back where it was.
@@ -138,7 +137,7 @@
   }
 
   // ── The entry points ──────────────────────────────────────────────────
-  let btn = null, row = null;
+  let btn = null;
   function buildEntries() {
     if (!btn) {
       btn = document.createElement('button');
@@ -148,18 +147,9 @@
       btn.innerHTML = ICON.inbox + '<span class="vni-bdg" hidden></span>';
       btn.addEventListener('click', e => { e.stopPropagation(); if (isOpen()) close(); else open(); });
     }
-    if (!row) {
-      row = document.createElement('button');
-      row.type = 'button';
-      row.id = 'vn-inbox-row';
-      row.className = 'vni-entry';
-      row.hidden = true;
-      row.innerHTML = ICON.inbox + '<span class="vni-entry-n"></span><span class="vni-entry-q">across projects</span>' + ICON.chev.replace('<svg', '<svg class="vni-entry-ch"');
-      row.addEventListener('click', e => { e.stopPropagation(); open(); });
-    }
   }
-  /** Put each entry where this width shows it.  Other code moves the sidebar's
-   *  controls about (topbar.js), so this runs again on every draw. */
+  /** Put the button in the header.  Other code moves the header's controls
+   *  about (topbar.js), so this runs again on every draw. */
   function place() {
     buildEntries();
     const header = document.querySelector('header');
@@ -167,16 +157,6 @@
     if (header && btn.parentNode !== header) {
       if (spacer) header.insertBefore(btn, spacer.nextSibling); else header.appendChild(btn);
     }
-    const sidebar = document.querySelector('.sidebar');
-    if (!sidebar) return;
-    const pill = sidebar.querySelector(':scope > .vn-new-row');
-    const mast = sidebar.querySelector(':scope > .vn-mast');
-    const head = sidebar.querySelector(':scope > .sidebar-header');
-    let before = null;
-    if (pill && pill.parentNode === sidebar) before = pill;
-    else if (mast) before = mast.nextSibling;
-    else if (head) before = head.nextSibling;
-    if (row.parentNode !== sidebar || (before !== row && row.nextSibling !== before)) sidebar.insertBefore(row, before);
   }
   function drawEntries() {
     place();
@@ -188,8 +168,6 @@
     btn.classList.toggle('on', isOpen());
     btn.title = n ? 'Needs you: ' + n + ' across projects' : 'Needs you: nothing waiting';
     btn.setAttribute('aria-label', btn.title);
-    row.hidden = !n;
-    row.querySelector('.vni-entry-n').textContent = 'Needs you · ' + n;
   }
 
   // ── The inbox ─────────────────────────────────────────────────────────
@@ -560,7 +538,7 @@
     setTimeout(() => { refresh(); checkBrief(); }, FIRST_LOAD_MS);
     setInterval(() => { if (!document.hidden) refresh(); }, REFRESH_MS);
     setInterval(() => { if (!document.hidden && document.hasFocus()) recordOpen(true); }, SEEN_EVERY_MS);
-    // Other code redraws the sidebar's top (topbar.js); keep the row in place.
+    // Other code redraws the header (topbar.js); keep the button in place.
     if (window.SessionStore && typeof SessionStore.subscribe === 'function') SessionStore.subscribe(() => place());
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();

@@ -152,3 +152,68 @@ def test_api_reports_a_corrupt_registry_without_touching_it(client, reg):
     r = client.get("/api/jobs")
     assert r.status_code == 500 and r.get_json()["registry_error"]
     assert reg.read_bytes() == b"{broken"
+
+
+# ── A person's relaunch past a step that cannot be undone ────────────────
+
+def _past_the_step(reg, tmp_path, monkeypatch, step="invoices sent"):
+    """A registered job whose log shows its irreversible step; the launches made."""
+    launches = []
+
+    def fake_launch(command, cwd, log_path, env):
+        launches.append(log_path)
+        Path(log_path).touch()
+        return {"ok": True, "pid": 1, "launcher": "", "error": ""}
+
+    monkeypatch.setattr(dj, "launch_detached", fake_launch)
+    rec = dj.run_job(launch=fake_launch, name="bill", command="x", cwd=str(tmp_path),
+                     done_test="D", job_id="bill", log_path=str(tmp_path / "bill-{ts}.log"),
+                     irreversible_after=step)
+    Path(rec["last_log"]).write_text(step + "\n")
+    return launches
+
+
+def test_api_relaunch_past_the_step_asks_once_more_and_names_the_step(client, reg, tmp_path, monkeypatch):
+    launches = _past_the_step(reg, tmp_path, monkeypatch)
+    r = client.post("/api/jobs/bill/relaunch")
+    body = r.get_json()
+    assert r.status_code == 409 and body["ok"] is False and body["needs_confirm"] is True, body
+    assert body["step"] == "invoices sent" and body["step_seen"] is True
+    assert "invoices sent" in body["error"]
+    assert len(launches) == 1 and dj.get_job("bill", reg)["relaunch_count"] == 0
+    # Only the step's own name is the second ask.
+    for wrong in ({"past_step": "yes"}, {"past_step": True}, {"confirm": True},
+                  {"past_step": ["invoices sent"]}, ["invoices sent"]):
+        r = client.post("/api/jobs/bill/relaunch", json=wrong)
+        assert r.status_code == 409 and r.get_json()["needs_confirm"] is True, wrong
+    assert len(launches) == 1
+    r = client.post("/api/jobs/bill/relaunch", json={"past_step": "invoices sent"})
+    assert r.status_code == 200 and r.get_json()["ok"], r.get_json()
+    assert len(launches) == 2 and r.get_json()["job"]["state"] == "relaunched"
+
+
+def test_api_relaunch_before_the_step_needs_one_ask(client, reg, tmp_path, monkeypatch):
+    launches = _past_the_step(reg, tmp_path, monkeypatch)
+    Path(dj.get_job("bill", reg)["last_log"]).write_text("drafting invoices\n")
+    r = client.post("/api/jobs/bill/relaunch")
+    assert r.status_code == 200 and r.get_json()["ok"] and len(launches) == 2
+
+
+def test_cli_relaunch_past_the_step_asks_once_more_and_names_the_step(reg, tmp_path):
+    env = {"VIBENODE_JOBS_FILE": str(reg)}
+    cmd = f'"{sys.executable}" -c "print(\'invoices sent\')"'
+    r = _cli("job", "run", "--name", "bill", "--command", cmd, "--cwd", str(tmp_path),
+             "--done", "NEVER PRINTED", "--irreversible", "invoices sent",
+             "--log", str(tmp_path / "bill-{ts}.log"), env=env)
+    assert r.returncode == 0, r.stderr
+    job_id, log, _ = r.stdout.strip().split("|")
+    assert _wait_for(lambda: log, "invoices sent"), dj.read_tail(log)
+    r = _cli("job", "relaunch", job_id, env=env)
+    assert r.returncode == 4, (r.returncode, r.stdout, r.stderr)
+    assert "invoices sent" in r.stderr and "--past-step" in r.stderr
+    assert dj.get_job(job_id, reg)["relaunch_count"] == 0, "the first ask launches nothing"
+    r = _cli("job", "relaunch", job_id, "--past-step", "something else", env=env)
+    assert r.returncode == 4 and dj.get_job(job_id, reg)["relaunch_count"] == 0
+    r = _cli("job", "relaunch", job_id, "--past-step", "invoices sent", env=env)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert dj.get_job(job_id, reg)["relaunch_count"] == 1

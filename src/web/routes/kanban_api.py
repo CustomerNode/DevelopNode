@@ -184,6 +184,31 @@ def _task_response(task):
     return task
 
 
+def _unconfirmed_completes(board, all_tasks) -> dict:
+    """task id -> ``session`` or ``unknown``: the Complete tasks some other
+    task waits on whose Complete the person has not given (a session gave
+    it, or nothing recorded who did).  Confirming one is what releases the
+    work waiting on it, so only those carry the Confirm button.  Empty when
+    the board has no waits or its record cannot be read."""
+    try:
+        from .. import task_waits
+        data = task_waits.load(board)
+        if not data["waits"]:
+            return {}
+        waited_on = {u for ups in data["waits"].values() for u in ups}
+        out = {}
+        for t in all_tasks:
+            status = t.status.value if hasattr(t.status, "value") else str(t.status)
+            if t.id in waited_on and status == task_waits.COMPLETE and not t.parent_id:
+                rec = data["given"].get(t.id)
+                if not rec or rec.get("by") != "person":
+                    out[t.id] = "session" if rec else "unknown"
+        return out
+    except Exception:
+        logging.getLogger(__name__).debug("task waits: unconfirmed lookup failed", exc_info=True)
+        return {}
+
+
 def _board_and_folder(task=None):
     """The board a task is on (its own record says) and the encoded folder
     that board's sessions run in, when this request names that project."""
@@ -349,6 +374,10 @@ def get_board():
                 ]
             tasks = filtered
 
+        # A Complete another task waits on, not given by the person, carries
+        # a Confirm button on its card (src/web/task_waits.py).
+        unconfirmed = _unconfirmed_completes(project_id, all_tasks_flat)
+
         # Enrich tasks with computed fields + apply per-column pagination
         enriched_flat = []
         column_dicts = []
@@ -374,6 +403,8 @@ def get_board():
                 td['children_complete'] = cc[1]
                 td['session_count'] = session_counts.get(td['id'], 0)
                 td['active_sessions'] = 0
+                if td['id'] in unconfirmed:
+                    td['unconfirmed'] = unconfirmed[td['id']]
                 enriched_flat.append(td)
 
         _bt.append(_t.perf_counter())  # [4] after enrichment

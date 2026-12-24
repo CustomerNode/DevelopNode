@@ -119,7 +119,8 @@ class ChatPage:
         self.busy = False
         self.reply = "It fails on parcels wider than the belt."
         self.lands = None               # the address the page shows once it has loaded, when not the chat's
-        self.did = []
+        self.account = True             # whether the page shows an account as signed in
+        self.did, self.waits = [], []
         self.keyboard = types.SimpleNamespace(press=self._press, insert_text=self._type)
 
     # what the bridge calls
@@ -129,8 +130,11 @@ class ChatPage:
             self.url = self.lands
 
     def wait_for_selector(self, sel, **kw):
+        self.waits.append((sel, kw))
         if sel == cg.SEL_STOP_BUTTON:
             raise TimeoutError("no stop button on this page")
+        if sel == cg.SEL_SIGNED_IN and not self.account:
+            raise TimeoutError("no account control on this page")
 
     def evaluate(self, js, arg=None):
         if js == cg._FILE_FIELDS_JS:
@@ -150,6 +154,8 @@ class ChatPage:
             return Loc([Text(t) for t in self.users] if self.users_marked else [])
         if sel == cg.SEL_STOP_BUTTON:
             return Loc([1] if self.busy else [])
+        if sel == cg.SEL_SIGNED_IN:
+            return Loc([1] if self.account else [])
         if sel == cg.SEL_SEND_BUTTON:
             return Loc([types.SimpleNamespace(is_enabled=lambda **kw: self.send_ready,
                                               click=self._press_send)] if self.send_button else [])
@@ -2446,3 +2452,297 @@ def test_a_sign_in_that_shows_up_while_the_picture_is_taken_is_not_written(bridg
     page.content = content
     cg._dump_debug(page, "ask-error")
     assert len(reads) == 2 and _capture_files(bridge) == []
+
+
+# ── Nothing is typed on a page that shows no signed-in account ───────────
+
+def test_a_page_that_shows_no_signed_in_account_gets_nothing_typed_and_nothing_sent(bridge):
+    """ChatGPT gives a visitor a message box too, and a sign-in that ran out
+    leaves its cookie behind: neither the box nor the cookie says whose chat
+    the page is."""
+    page = ChatPage()
+    page.account = False
+    bridge.open(page)                                    # the sign-in cookie is still there
+    got = cg.ask(PROMPT, done_mark=MARK)
+    assert not got["ok"] and got["sent"] == "no" and got["result"] is None, got
+    assert "signed in" in got["error"] and "nothing was typed" in got["error"]
+    assert got["error"].count("Nothing was sent.") == 1
+    assert page.did == [("goto", cg.CHATGPT_URL)], "no click in the box, no typing, no press"
+    assert page.users == [] and page.draft == ""
+    # The mark was never used: the send that follows a new sign-in may carry it.
+    again = ChatPage()
+    again.reply = "It fails on wide parcels.\n" + MARK
+    bridge.open(again)
+    assert cg.ask(PROMPT, done_mark=MARK)["ok"]
+
+
+def test_a_draft_and_a_file_in_the_box_are_not_even_looked_at_without_an_account(bridge, notes):
+    page = ChatPage(draft="my own half-written question")
+    page.account, page.shown = False, "holiday.png"
+    bridge.open(page)
+    got = cg.ask(PROMPT, files=[notes])
+    assert "signed in" in got["error"] and got["sent"] == "no"
+    assert page.draft == "my own half-written question" and page.shown == "holiday.png"
+    assert page.did == [("goto", cg.CHATGPT_URL)]
+
+
+def test_the_account_s_control_is_waited_for_in_the_page_not_on_screen(bridge):
+    """The control is drawn after the message box, and a folded sidebar hides
+    it while the account is signed in all the same."""
+    page = ChatPage()
+    bridge.open(page)
+    assert cg.ask(PROMPT)["ok"]
+    looks = [kw for sel, kw in page.waits if sel == cg.SEL_SIGNED_IN]
+    assert len(looks) == 1 and looks[0].get("state") == "attached", looks
+    assert 0 < looks[0]["timeout"] <= cg._SIGNED_IN_TIMEOUT
+    order = [sel for sel, kw in page.waits]
+    assert order.index(cg.SEL_COMPOSER) < order.index(cg.SEL_SIGNED_IN)
+
+
+def test_an_account_control_that_shows_up_while_it_is_waited_for_lets_the_send_go(bridge):
+    page = ChatPage()
+    page.account = False
+    plain = page.wait_for_selector
+
+    def appears(sel, **kw):
+        if sel == cg.SEL_SIGNED_IN:
+            page.account = True                          # drawn a moment after the box
+        return plain(sel, **kw)
+
+    page.wait_for_selector = appears
+    bridge.open(page)
+    got = cg.ask(PROMPT)
+    assert got["ok"] and page.users == [PROMPT], got
+
+
+def test_a_wait_that_fails_does_not_decide_the_page_is_looked_at_once_more(bridge):
+    """The wait can fail for a reason of its own (it ran out as the control
+    was drawn, the page was busy).  Whether an account is shown is read from
+    the page after it, never from how the wait ended."""
+    page = ChatPage()
+    plain = page.wait_for_selector
+
+    def fails(sel, **kw):
+        if sel == cg.SEL_SIGNED_IN:
+            raise TimeoutError("the wait ran out")
+        return plain(sel, **kw)
+
+    page.wait_for_selector = fails
+    bridge.open(page)                                    # the control is in the page
+    got = cg.ask(PROMPT)
+    assert got["ok"] and page.users == [PROMPT], got
+
+
+def test_the_look_for_an_account_never_runs_past_the_time_the_call_has_left(bridge, clock):
+    page = ChatPage()
+    page.account = False
+    asked = []
+
+    def slow(sel, timeout=0, **kw):
+        asked.append((sel, timeout))
+        if sel == cg.SEL_COMPOSER:
+            clock.sleep(cg._ASK_BUDGET_SECONDS - 3)      # the box took all but three seconds
+        if sel == cg.SEL_SIGNED_IN:
+            clock.sleep(timeout / 1000.0)
+            raise TimeoutError("no account control on this page")
+
+    page.wait_for_selector = slow
+    bridge.open(page)
+    got = cg.ask(PROMPT)
+    look = [t for sel, t in asked if sel == cg.SEL_SIGNED_IN]
+    assert look and 0 < look[0] <= 3000 < cg._SIGNED_IN_TIMEOUT, look
+    assert got["sent"] == "no" and "Nothing was sent." in got["error"], got
+
+
+def test_a_refusal_for_no_account_keeps_one_capture_of_the_page(bridge):
+    page = ChatPage()
+    page.account = False
+    bridge.open(page)
+    cg.ask(PROMPT)
+    kept = sorted(p.name for p in bridge.captures.iterdir()) if bridge.captures.exists() else []
+    assert len(kept) == 2 and all(n.startswith("ask-" + "error-") for n in kept), kept
+
+
+def test_reading_an_answer_again_needs_no_account_control(bridge):
+    """A read types nothing, so the rule for typing does not hold it back."""
+    page = ChatPage(answers=["It fails on wide parcels.\n" + MARK], users=[PROMPT])
+    page.account = False
+    bridge.open(page)
+    got = cg.latest(CHAT, prompt=PROMPT, done_mark=MARK)
+    assert got["ok"], got
+
+
+# ── Why a message opens with its mark as well as ending with it ──────────
+
+def test_a_long_message_cut_short_on_the_page_shows_only_a_mark_that_opens_it(bridge):
+    """The chat shows only the opening of a long message.  A mark that stands
+    only at the message's end is then not on the page, so an unfinished answer
+    read by the mark alone cannot be tied to its message; a mark that also
+    opens the message can."""
+    body = "Check the made-up parcel sorter and say where it fails. " * 400
+    ends_only = body + "End with " + MARK
+    opens_too = "Message " + MARK + "\n\n" + ends_only
+    part = "It fails on wide parcels, and also when"
+    for message, tied in ((ends_only, False), (opens_too, True)):
+        page = ChatPage(answers=[part], users=[message[:9500]])      # what the page shows of it
+        bridge.open(page)
+        got = cg.latest(CHAT, done_mark=MARK)
+        assert not got["ok"], got
+        assert (got.get("partial") == part) is tied, (tied, got)
+
+
+def test_the_second_opinion_message_opens_with_its_mark_and_ends_by_asking_for_it():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1] / "src" / "features" / "workforce"
+            / "second-opinion.md").read_text(encoding="utf-8")
+    start = text.index("```", text.index("**Build the message**"))
+    skeleton = [ln.strip() for ln in text[start:text.index("```", start + 3)].splitlines()[1:] if ln.strip()]
+    assert skeleton[0] == "Message <the closing mark>", skeleton[0]
+    assert skeleton[-1].endswith("<the closing mark>") and skeleton[-1].startswith("End your reply")
+    # A message built that way passes the bridge's own first look at a mark.
+    message = "Message " + MARK + "\n\nSecond opinion wanted.\nEnd your reply with this line: " + MARK
+    assert MARK in message[:cg._PROMPT_HEAD_CHARS]
+
+
+# ── A new chat shows a placeholder address before its own ────────────────
+#
+# After the first message of a new chat the page shows a placeholder address
+# and, a moment later, the chat's own.  The placeholder is not another chat,
+# and it is never kept as the chat's address: it cannot be opened again.
+
+NEW_CHAT = "https://chatgpt.com/"
+PASSING_CHAT = "https://chatgpt.com/?temporary-chat=true"
+HOLD_ID = "local-chatgpt%3A" + "0f0f0f0f-1111-4222-8333-444455556666"
+HOLD = "https://chatgpt.com/c/" + HOLD_ID
+OTHER_HOLD = "https://chatgpt.com/c/local-chatgpt%3A" + "7a7a7a7a-1111-4222-8333-444455556666"
+
+
+def _a_new_chat(page, monkeypatch, start, placeholder, own):
+    """``page`` as ChatGPT draws a new chat: at ``start`` until the message
+    goes, at ``placeholder`` right after, and at ``own`` (when given) by the
+    time the answer is read."""
+    page.url = start
+    real_send, real_wait = page._send, cg._wait_for_mark
+
+    def send(how):
+        real_send(how)
+        page.url = placeholder
+
+    def wait(p, *a, **kw):
+        if own is not None:
+            p.url = own
+        return real_wait(p, *a, **kw)
+
+    page._send = send
+    monkeypatch.setattr(cg, "_wait_for_mark", wait)
+
+
+@pytest.mark.parametrize("start, placeholder, own", [
+    (NEW_CHAT, HOLD, CHAT),
+    (PASSING_CHAT, HOLD + "?temporary-chat=true", CHAT + "?temporary-chat=true"),
+])
+def test_a_new_chat_s_placeholder_address_is_not_taken_for_another_chat(
+        bridge, monkeypatch, start, placeholder, own):
+    page = ChatPage()
+    page.reply = "It fails on wide parcels.\n" + MARK
+    _a_new_chat(page, monkeypatch, start, placeholder, own)
+    bridge.open(page)
+    got = cg.ask(PROMPT, chat_url="" if start == NEW_CHAT else start, done_mark=MARK)
+    assert got["ok"] and got["sent"] == "yes" and got["whole_by"] == "mark", got
+    assert got["result"] == page.reply and got["chat_url"] == own, got
+    kept = cg._sent_record(MARK)
+    assert (kept["chat_url"], kept["sent"]) == (own, "yes"), kept
+
+
+def test_a_placeholder_is_never_handed_back_or_kept_as_the_chat_s_address(bridge, monkeypatch):
+    """The chat's own address never showed.  The answer is still this
+    message's (the chat shows the message, and the answer ends on its mark),
+    but the address named is not one that cannot be opened again."""
+    page = ChatPage()
+    page.reply = "It fails on wide parcels.\n" + MARK
+    _a_new_chat(page, monkeypatch, NEW_CHAT, HOLD, None)
+    bridge.open(page)
+    got = cg.ask(PROMPT, done_mark=MARK)
+    assert got["ok"] and got["result"] == page.reply, got
+    assert "local-" not in got["chat_url"], got
+    assert "local-" not in cg._sent_record(MARK)["chat_url"]
+
+
+def test_a_failure_while_the_placeholder_shows_names_no_placeholder(bridge, monkeypatch):
+    page = ChatPage()
+    _a_new_chat(page, monkeypatch, NEW_CHAT, HOLD, None)
+
+    def breaks(p, *a, **kw):
+        raise RuntimeError("the page closed")
+
+    monkeypatch.setattr(cg, "_wait_for_mark", breaks)
+    bridge.open(page)
+    got = cg.ask(PROMPT, done_mark=MARK)
+    assert not got["ok"] and got["sent"] in ("yes", "unknown"), got
+    assert "local-" not in got["chat_url"] and "local-" not in cg._sent_record(MARK)["chat_url"], got
+
+
+def test_once_its_own_address_is_known_a_new_chat_is_held_to_it(bridge, monkeypatch):
+    page = ChatPage()
+    page.reply = "It fails on wide parcels.\n" + MARK
+    _a_new_chat(page, monkeypatch, NEW_CHAT, HOLD, CHAT)
+    real = cg._check_reply
+
+    def then_it_moves(p, *a, **kw):
+        out = real(p, *a, **kw)
+        p.url = OTHER_CHAT
+        return out
+
+    monkeypatch.setattr(cg, "_check_reply", then_it_moves)
+    bridge.open(page)
+    got = cg.ask(PROMPT, done_mark=MARK)
+    assert not got["ok"] and got["result"] is None and "another chat" in got["error"], got
+    assert got["chat_url"] == CHAT and got["sent"] == "yes", got
+
+
+@pytest.mark.parametrize("then", [OTHER_HOLD, NEW_CHAT, "https://chatgpt.com.example/c/" + HOLD_ID])
+def test_a_placeholder_gives_way_only_to_a_chat_s_own_address(bridge, monkeypatch, then):
+    """Another placeholder is another new chat, and a page with no chat is no
+    chat: neither is this message's, whatever stands on it."""
+    page = ChatPage()
+    page.reply = "It fails on wide parcels.\n" + MARK
+    _a_new_chat(page, monkeypatch, NEW_CHAT, HOLD, then)
+    bridge.open(page)
+    got = cg.ask(PROMPT, done_mark=MARK)
+    assert not got["ok"] and got["result"] is None and not got.get("partial"), got
+    assert "another chat" in got["error"] and "local-" not in got["chat_url"], got
+
+
+def test_a_chat_that_was_given_never_becomes_a_placeholder(bridge, monkeypatch):
+    """Only a new chat passes through a placeholder.  A chat given by its
+    address that then shows one has been left."""
+    page = ChatPage()
+    page.reply = "It fails on wide parcels.\n" + MARK
+    _a_new_chat(page, monkeypatch, CHAT, HOLD, None)
+    bridge.open(page)
+    got = cg.ask(PROMPT, chat_url=CHAT, done_mark=MARK)
+    assert not got["ok"] and got["result"] is None and "another chat" in got["error"], got
+    assert got["chat_url"] == CHAT, got
+
+
+def test_a_placeholder_is_no_address_to_send_to_or_read_from(bridge):
+    page = ChatPage(answers=["It fails on wide parcels.\n" + MARK], users=[PROMPT])
+    bridge.open(page)
+    got = cg.ask(PROMPT, chat_url=HOLD, done_mark=MARK)
+    assert not got["ok"] and got["sent"] == "no" and bridge.launches == 0, got
+    assert "placeholder" in got["error"] and got["error"].count("Nothing was sent.") == 1, got
+    read = cg.latest(HOLD, prompt=PROMPT, done_mark=MARK)
+    assert not read["ok"] and bridge.launches == 0, read
+
+
+@pytest.mark.parametrize("chat_id, is_one", [
+    (HOLD_ID, True),
+    ("local-chatgpt:0f0f0f0f-1111-4222-8333-444455556666", True),
+    ("LOCAL-chatgpt%3a0f0f0f0f", True),
+    ("11111111-2222-3333-4444-555555555555", False),
+    ("my-local-notes", False),
+    ("", False),
+    (None, False),
+])
+def test_what_counts_as_a_placeholder(chat_id, is_one):
+    assert cg._placeholder_id(chat_id) is is_one

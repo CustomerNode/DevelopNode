@@ -8426,7 +8426,9 @@ paths:
         otherwise. Nothing is typed or sent when the page is not on
         chatgpt.com or shows another chat than the one given; that is looked
         at again right before the message goes and after it, and no reply is
-        read from a page that has left the message's chat.
+        read from a page that has left the message's chat. Nothing is typed
+        either when the page does not show an account as signed in: a
+        visitor's page has a message box of its own.
       operationId: chatgptAsk
       requestBody:
         content:
@@ -8510,8 +8512,9 @@ paths:
                     type: string
         "502":
           description: >-
-            No whole reply (not logged in, busy, a file that did not attach,
-            a browser error, an unfinished reply). 'sent' says whether asking
+            No whole reply (not logged in, a page that shows no signed-in
+            account, busy, a file that did not attach, a browser error, an
+            unfinished reply). 'sent' says whether asking
             again could send the message twice.
           content:
             application/json:
@@ -10299,12 +10302,27 @@ paths:
       description: |
         Re-runs the command already registered for this job. A person
         decided, so the no-progress count and the acknowledgement reset.
+        A job that passed a step that cannot be undone is not relaunched on
+        the first request: the answer is a 409 that names the step, and only
+        a second request carrying that name as past_step relaunches it.
       parameters:
         - name: job_id
           in: path
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                past_step:
+                  type: string
+                  description: >-
+                    The name of the step that cannot be undone, exactly as the
+                    409 answer gave it. Needed only for a job that passed it.
       responses:
         "200":
           description: Relaunch attempted; ok is false (with error) when the launch failed
@@ -10321,6 +10339,27 @@ paths:
                     type: string
         "404":
           description: No such job
+        "409":
+          description: >-
+            The job passed a step that cannot be undone and the request did
+            not name it. Nothing was launched.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  needs_confirm:
+                    type: boolean
+                  step:
+                    type: string
+                    description: The step's name (the pattern the job was registered with).
+                  step_seen:
+                    type: boolean
+                    description: False when the job's log could not be read; whether the step was passed is then unknown.
+                  error:
+                    type: string
         "500":
           description: The jobs registry could not be read or written
   /api/jobs/{job_id}/leave:

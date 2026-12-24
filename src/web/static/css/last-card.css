@@ -1260,7 +1260,13 @@ html.lm-ov-open, html.lm-ov-open body { overflow: hidden !important; }
 .lm .lm-ckfold:focus-visible { outline: 2px solid rgba(var(--tone), .8); outline-offset: 2px; border-radius: 4px; }
 .lm .lm-ckfold .ch { display: inline-block; transition: transform .15s; }
 .lm .lm-ckfold.open .ch { transform: rotate(90deg); }
-.lm .lm-checked .lm-ckrows[hidden] { display: none; }
+.lm .lm-checked .lm-ckrows[hidden], .lm .lm-checked .lm-ckmore[hidden] { display: none; }
+/* Checked reads as one summary line, at most two lines, until Details opens. */
+.lm .lm-checked .lm-cksum { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; margin: 0; }
+.lm .lm-checked .dd:has(> .lm-ckfold.open) > .lm-cksum { display: block; -webkit-line-clamp: unset; line-clamp: none; }
+.lm .lm-checked .lm-cksum + .lm-ckfold { margin-top: 4px; }
+.lm .lm-checked .lm-ckmore { margin-top: 8px; }
+.lm .lm-checked .lm-ckmore > :first-child { margin-top: 0; }
 .lm.skim .lm-checked .lm-ckrows { margin-top: 4px; border: 0; background: none; }
 .lm.skim .lm-checked .lm-ckrows .lm-row { display: block; padding: 4px 0 4px 18px; border: 0; background: none; }
 .lm.skim .lm-checked .lm-ckrows .lm-row + .lm-row { border-top: 0; }

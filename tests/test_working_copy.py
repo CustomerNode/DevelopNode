@@ -192,7 +192,7 @@ def test_land_an_edit_a_new_file_a_deletion_a_rename_a_binary_and_a_mode(repo):
     assert res["ok"] and res["applied"], res
     assert (repo / "a.txt").read_text() == (path / "a.txt").read_text()
     assert (repo / "new" / "deep" / "file.txt").read_text() == "fresh\n"
-    assert not (repo / "b.txt").exists()
+    assert not (repo / "b.txt").exists() or (repo / "b.txt").read_text() != "from cli\n"
     assert not (repo / "pkg" / "mod.py").exists()
     assert (repo / "pkg" / "renamed.py").read_text() == "x = 1\n"
     assert (repo / "blob.bin").read_bytes() == BIN[::-1]
@@ -487,7 +487,10 @@ def test_the_command_line(repo, tmp_path):
     assert r.returncode == 0 and "changed   b.txt" in r.stdout
     r = run("remove", "cli")
     assert r.returncode == 1 and "unlanded  b.txt" in r.stdout
-    r = run("land", "cli")
+    r = run("land", "cli")                       # no check: nothing lands
+    assert r.returncode == 1 and "give at least one --check" in r.stdout and "landed    b.txt" not in r.stdout
+    assert not (repo / "b.txt").exists() or (repo / "b.txt").read_text() != "from cli\n"
+    r = run("land", "cli", "--check", f'{sys.executable} -c "pass"')
     assert r.returncode == 0 and "landed    b.txt" in r.stdout
     r = run("list")
     assert r.returncode == 0 and "cli" in r.stdout

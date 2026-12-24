@@ -702,6 +702,17 @@ function renderTaskCard(task, depth) {
     bottomHtml = `<div class="kanban-card-bottom">${tagHtml}${verIcon}</div>`;
   }
 
+  // A Complete other work waits on, given by a session or by nobody on
+  // record: the person's Confirm is what releases that work.
+  let confirmHtml = '';
+  if (task.unconfirmed && task.status === 'complete') {
+    const who = task.unconfirmed === 'session'
+      ? 'A session marked this Complete.'
+      : 'Nobody recorded who marked this Complete.';
+    confirmHtml = `<div class="kanban-card-confirm"><span>${who}</span>`
+      + `<button class="kanban-confirm-btn" onclick="event.stopPropagation();confirmKanbanComplete('${task.id}', this)">Confirm</button></div>`;
+  }
+
   const depthStyle = depth > 0 ? ` style="margin-left:${depth * 12}px;"` : '';
 
   const _isNew = window._kanbanHighlightIds && window._kanbanHighlightIds.has(task.id);
@@ -724,7 +735,30 @@ function renderTaskCard(task, depth) {
     ${descHtml}
     ${(subtaskHtml || sessCount > 0) ? '<div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;">' + subtaskHtml + (sessCount > 0 ? sessBadgeHtml : '') + '</div>' : ''}
     ${bottomHtml}
+    ${confirmHtml}
   </div>`;
+}
+
+/**
+ * confirmKanbanComplete(taskId, btn) — the person confirms a Complete that
+ * other tasks wait on; the server then starts what that releases.
+ */
+async function confirmKanbanComplete(taskId, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/queue/tasks/' + taskId + '/confirm-complete', { method: 'POST' });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Could not confirm it');
+    }
+    const line = btn && btn.closest('.kanban-card-confirm');
+    if (line) line.remove();
+    if (typeof showToast === 'function') showToast('Confirmed. Tasks waiting on it can start.');
+    initKanban(true);
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    if (typeof showToast === 'function') showToast(e.message, true);
+  }
 }
 
 /**

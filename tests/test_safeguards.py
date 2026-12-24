@@ -484,18 +484,48 @@ def _let_through(box, rec, why="The table is a scratch copy here"):
     return req
 
 
-def test_letting_one_through_is_the_users_tap_and_lasts_fifteen_minutes(box, monkeypatch):
+def test_letting_one_through_is_the_users_tap_one_use_in_the_asking_session(box, monkeypatch):
     rec = box.guard()
     box.approve(rec)
-    assert sg.guard_decide(*fault_call(), str(box.project)) is not None
+    assert sg.guard_decide(*fault_call(), str(box.project), SID) is not None
     sg.request_override(box.project, rec["id"], SID, "The table is a scratch copy here")
-    assert sg.guard_decide(*fault_call(), str(box.project)) is not None         # asking changes nothing
+    assert sg.guard_decide(*fault_call(), str(box.project), SID) is not None    # asking changes nothing
     sg.update(box.project, lambda reg: reg["overrides"].clear())
+    req = _let_through(box, rec)
+    assert sg.guard_decide(*fault_call(), str(box.project), "another-session") is not None   # not its grant
+    assert sg.guard_decide(*fault_call(), str(box.project)) is not None                       # no session named
+    assert sg.guard_decide(*fault_call(), str(box.project), SID) is None                      # its one use
+    assert sg.load(box.project)["overrides"][req["id"]]["state"] == "used"
+    assert sg.guard_decide(*fault_call(), str(box.project), SID) is not None                  # used up
+    assert any(e.get("event") == "override_used" and e.get("request") == req["id"]
+               for e in sg.events(box.project))
+
+
+def test_an_unused_grant_lapses(box, monkeypatch):
+    rec = box.guard()
+    box.approve(rec)
     _let_through(box, rec)
-    assert sg.guard_decide(*fault_call(), str(box.project)) is None
     real = time.time
     monkeypatch.setattr(sg.time, "time", lambda: real() + sg.OVERRIDE_SECONDS + 5)
-    assert sg.guard_decide(*fault_call(), str(box.project)) is not None         # in force again
+    assert sg.guard_decide(*fault_call(), str(box.project), SID) is not None
+
+
+def test_the_band_promises_one_use_in_this_session(box):
+    rec = box.guard()
+    box.approve(rec)
+    sg.request_override(box.project, rec["id"], SID, "The table is a scratch copy here")
+    band = sg.band_for(SID, str(box.project))
+    assert "once" in band["answer"] and "this session" in band["answer"]
+    assert "sets it aside" not in band["answer"] and "steps aside for" not in band["explained"]
+
+
+def test_the_tool_guard_slot_passes_the_session_on(box):
+    from engine import tool_guards
+    rec = box.guard()
+    box.approve(rec)
+    _let_through(box, rec)
+    assert tool_guards.decide(*fault_call(), str(box.project), session_id="another-session") is not None
+    assert tool_guards.decide(*fault_call(), str(box.project), session_id=SID) is None
 
 
 def test_a_safeguard_let_through_three_times_is_listed_as_noisy(box):
@@ -507,7 +537,7 @@ def test_a_safeguard_let_through_three_times_is_listed_as_noisy(box):
     listed = sg.review(box.project)
     assert [(r["id"], r["reasons"][0][0]) for r in listed] == [(rec["id"], "noisy")]
     assert listed[0]["reasons"][0][1] == "you let it through 3 times; it caught something 0 times"
-    assert sg.guard_decide("Bash", {"command": "psql -c 'DROP TABLE orders' --again"}, str(box.project)) is None   # still set aside
+    assert sg.guard_decide("Bash", {"command": "psql -c 'DROP TABLE orders' --again"}, str(box.project), SID) is None   # one grant used
     assert sg.review(box.project)[0]["reasons"][0][1] == "you let it through 3 times; it caught something once"
 
 

@@ -49,8 +49,8 @@ def test_a_marker_seen_while_the_job_runs_is_kept_for_good(w):
     assert sup.tick()[0]["action"] == "alive"
     seen_at = w.job()["irreversible_seen_at"]
     assert seen_at, "kept on the record the moment it shows"
-    # A person relaunches it: a new log, with no marker in it.
-    dj.relaunch_job("auth", by="user", launch=w.launch, path=w.reg)
+    # A person relaunches it, naming the step: a new log, with no marker in it.
+    dj.relaunch_job("auth", by="user", launch=w.launch, path=w.reg, past_step=MARKER.strip())
     assert MARKER.strip() not in w.log().read_text()
     w.procs = []
     w.now += 600

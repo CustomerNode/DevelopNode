@@ -89,4 +89,6 @@ def test_a_done_card_still_folds_its_links_under_checked():
     c = {"type": "done", "title": "Shop", "headline": "Done.", "context": "x",
          "links": [{"label": "Log", "kind": "link", "url": "https://shop.example/log"}],
          "needs": {"kind": "none", "why": "y", "next": "n"}}
-    assert "1 thing it looked at" in _html(c)
+    h = _html(c)
+    ck = h[h.index('<div class="dt">Checked</div>'):]
+    assert "lm-ckfold" in ck and ck.index('<div class="lm-ckmore" hidden>') < ck.index("shop.example/log")

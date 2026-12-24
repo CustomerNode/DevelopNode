@@ -16,6 +16,7 @@ It holds:
 """
 
 import asyncio
+import functools
 import logging
 import os
 from typing import Any, AsyncIterator, Optional
@@ -136,9 +137,12 @@ class ClaudeAgentSDK(AgentSDK):
                 data = input_data if isinstance(input_data, dict) else {}
                 # Off the event loop: the publish guard runs the scanner in a
                 # subprocess (~0.2 s), which must not stall every other session.
+                # The session id lets a safeguard's "let it through once" act
+                # only in the session that asked for it.
                 reason = await asyncio.get_running_loop().run_in_executor(
-                    None, tool_guards.decide,
-                    data.get("tool_name", ""), data.get("tool_input") or {}, cwd_for_guards)
+                    None, functools.partial(tool_guards.decide, data.get("tool_name", ""),
+                                            data.get("tool_input") or {}, cwd_for_guards,
+                                            session_id=str(data.get("session_id") or "")))
                 return tool_guards.hook_output(reason)
             except Exception as e:
                 logger.warning("tool guard slot failed: %s", e)

@@ -966,9 +966,14 @@ def _apply(repo: Path, h: Path, name: str, att: dict) -> list:
 
 
 @_safe
-def land(repo, name, checks=None, check_timeout=CHECK_TIMEOUT) -> dict:
+def land(repo, name, checks=None, check_timeout=CHECK_TIMEOUT, require_check=False) -> dict:
     """Apply everything the copy changed to the SHARED working tree, all files
     or none.  Not a commit, and the shared index is not touched.
+
+    With ``require_check`` (what the ``land`` command passes, the way sessions
+    land), changes with no check are refused and nothing is applied: code
+    reaches the shared folder only after a check passed on the integrated
+    result.
 
     With ``checks`` (shell commands), each is run on the integrated result
     first, in a folder of its own, and nothing lands unless all pass.  The
@@ -992,6 +997,11 @@ def land(repo, name, checks=None, check_timeout=CHECK_TIMEOUT) -> dict:
                 return {"ok": False, "files": [], "clashes": att["clashes"],
                         "reasons": att["reasons"], "already": att["already"], "applied": False,
                         "error": f"{len(att['clashes'])} file(s) clash; nothing was applied"}
+            if require_check and att["changes"] and not checks:
+                return {"ok": False, "files": [], "clashes": [], "reasons": {},
+                        "already": att["already"], "applied": False,
+                        "error": "nothing was landed: give at least one --check, a command that proves "
+                                 "the change, and it runs on the integrated code first"}
             if not att["changes"] and not checks:
                 return {"ok": True, "files": [], "clashes": [], "reasons": {},
                         "already": [], "applied": False}
@@ -1371,7 +1381,8 @@ def main(argv=None) -> int:
     ap.add_argument("--repo", default=str(_default_repo()))
     ap.add_argument("--force", action="store_true", help="remove even with unlanded changes")
     ap.add_argument("--check", action="append", default=[], metavar="COMMAND",
-                    help="land: a command that must pass on the integrated code (repeatable)")
+                    help="land: a command that must pass on the integrated code (repeatable; "
+                         "at least one is required to land changes)")
     a = ap.parse_args(argv)
     if a.action in ("list", "recover", "sweep"):
         name = ""
@@ -1436,7 +1447,7 @@ def main(argv=None) -> int:
             else:
                 print("nothing has landed from this copy")
     elif a.action == "land":
-        r = land(a.repo, name, checks=a.check)
+        r = land(a.repo, name, checks=a.check, require_check=True)
         for c in r.get("checks", []):
             print(f"check     {'passed' if c['exit'] == 0 else 'FAILED'} in {c['seconds']}s  {c['command']}")
             if c["exit"] != 0 and c.get("output"):

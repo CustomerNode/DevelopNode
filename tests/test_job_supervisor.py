@@ -154,8 +154,9 @@ def test_3_past_the_irreversible_marker_needs_a_person_and_pushes(w):
     # Asked once: a later tick does not push again or relaunch.
     assert w.supervisor().tick() == [] and len(w.sm.pushes) == 1
     # The irreversible marker wins even over a done-looking run: Relaunch by a
-    # person is the only way on, and it launches.
-    rec, res = dj.relaunch_job("auth", by="user", launch=w.launch, path=w.reg)
+    # person who names the step is the only way on, and it launches.
+    rec, res = dj.relaunch_job("auth", by="user", launch=w.launch, path=w.reg,
+                               past_step="rebuild launched on builder")
     assert res["ok"] and rec["state"] == "relaunched" and len(w.launches) == 2
 
 

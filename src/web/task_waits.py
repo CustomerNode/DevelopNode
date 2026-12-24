@@ -26,14 +26,21 @@ Rules that are load-bearing:
 
 - **Only the person's Complete meets a wait.**  A Complete a session gave
   through the AI status route is recorded as the session's and meets
-  nothing until the person confirms it.  A task that was Complete before
-  any record existed counts as met: nothing recorded who gave it.
+  nothing until the person confirms it.  A Complete with no record of who
+  gave it (it was Complete before the record existed, or it was moved on
+  another machine) meets nothing either until the person confirms it:
+  missing evidence is never read as the person's word.
 - **An automatic start follows a Complete, never an edit of the list.**  A
   task is released for an automatic start only when a Complete it waited
   on came after its list was saved; saving a list whose tasks are all
   Complete already starts nothing.
 - **Exactly once.**  The start is claimed in the file, under the lock,
-  before the session is started; a second pass finds the claim.
+  before the session is started; a second pass finds the claim.  The claim
+  is marked ``linked`` once the session is tied to the task.  A claim left
+  unlinked by a stop in between is settled by a later pass
+  (``task_autostart.recover``): the session it names is tied to the task
+  when it exists, the claim is freed when it surely does not, and it is
+  left alone while nobody can say.
 - **A circular wait is refused when saved**, with the tasks that form it.
 - **Nothing is stored for rework.**  A task that has started while a task
   it waits on is not Complete is flagged from the live statuses, so every
@@ -140,14 +147,14 @@ def unblocks_all(waits: dict, task_id: str) -> list:
 
 def wait_state(up_id: str, statuses: dict, given: dict) -> str:
     """One wait: ``met``, ``waiting``, ``rework`` (the task went back to
-    rework), ``unconfirmed`` (Complete, but a session gave it) or
-    ``missing`` (the task is gone from the board)."""
+    rework), ``unconfirmed`` (Complete, but a session gave it or nothing
+    recorded who did) or ``missing`` (the task is gone from the board)."""
     status = statuses.get(up_id)
     if status is None:
         return "missing"
     if status == COMPLETE:
         rec = given.get(up_id)
-        return "met" if (rec is None or rec.get("by") == "person") else "unconfirmed"
+        return "met" if (rec is not None and rec.get("by") == "person") else "unconfirmed"
     return "rework" if status == REWORK else "waiting"
 
 
@@ -184,6 +191,19 @@ def to_start(data: dict, statuses: dict, has_session) -> list:
     return out
 
 
+def stranded(data: dict, statuses: dict, has_session, now: float, after_s: float) -> list:
+    """Claimed automatic starts that never got as far as tying their session
+    to the task, claimed at least *after_s* seconds ago: the app stopped
+    between the claim and the link.  ``[(task id, session id)]``."""
+    out = []
+    for tid, rec in data["started"].items():
+        if rec.get("linked") or statuses.get(tid) != NOT_STARTED or has_session(tid):
+            continue
+        if now - float(rec.get("at") or 0) >= after_s:
+            out.append((tid, str(rec.get("session_id") or "")))
+    return out
+
+
 def describe(data: dict, task_id: str, statuses: dict, titles: dict, has_session: bool, hold: str = "") -> dict:
     """What the board shows for one task: what it waits on, what it
     unblocks, and where it stands.
@@ -207,6 +227,10 @@ def describe(data: dict, task_id: str, statuses: dict, titles: dict, has_session
             state = "waiting"
         elif released(data, task_id, statuses) and task_id not in data["started"]:
             state = "starting"
+        elif (data["started"].get(task_id) or {}) and not data["started"][task_id].get("linked"):
+            state = "starting"
+            hold = ("Its automatic start was interrupted before the session was tied to the task; "
+                    "DevelopNode is checking whether that session began.")
         else:
             state = "ready"
     rec = data["started"].get(task_id) or {}
@@ -214,7 +238,7 @@ def describe(data: dict, task_id: str, statuses: dict, titles: dict, has_session
     out = {"waits_on": waits_on, "unblocks": blocks, "unblocks_count": len(
         [d for d in unblocks_all(data["waits"], task_id) if statuses.get(d) not in (COMPLETE, None)]),
            "state": state, "auto_started": bool(rec),
-           "unconfirmed": (data["given"].get(task_id) or {}).get("by") == "session" and statuses.get(task_id) == COMPLETE}
+           "unconfirmed": (data["given"].get(task_id) or {}).get("by") != "person" and statuses.get(task_id) == COMPLETE}
     if state == "starting":
         if int(fail.get("tries") or 0) >= MAX_TRIES:
             out["state"] = "ready"
@@ -351,15 +375,31 @@ def claim(board: str, task_id: str, session_id: str, after: list, now: float | N
         return _save(board, data)
 
 
-def unclaim(board: str, task_id: str, error: str, now: float | None = None) -> None:
-    """The claimed start did not happen: free the claim and count the try."""
+def mark_linked(board: str, task_id: str, session_id: str) -> None:
+    """The claimed start's session is tied to the task: the claim is settled."""
     with _LOCK:
         data = load(board)
+        rec = data["started"].get(task_id)
+        if rec is not None and str(rec.get("session_id") or "") == session_id:
+            rec["linked"] = True
+            _save(board, data)
+
+
+def unclaim(board: str, task_id: str, error: str, now: float | None = None, session_id: str | None = None) -> bool:
+    """The claimed start did not happen: free the claim and count the try.
+    With *session_id*, only that claim is freed (a newer claim is left
+    alone).  True when a claim was freed."""
+    with _LOCK:
+        data = load(board)
+        rec = data["started"].get(task_id)
+        if session_id is not None and (rec is None or str(rec.get("session_id") or "") != session_id):
+            return False
         data["started"].pop(task_id, None)
         tries = int((data["failed"].get(task_id) or {}).get("tries") or 0) + 1
         data["failed"][task_id] = {"error": str(error or "")[:300], "tries": tries,
                                    "at": time.time() if now is None else now}
         _save(board, data)
+        return True
 
 
 def forget(board: str, task_id: str) -> None:

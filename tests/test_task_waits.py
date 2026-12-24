@@ -62,8 +62,9 @@ class TestWaitState:
         assert tw.wait_state("c", st, {}) == "rework"
         assert tw.wait_state("gone", st, {}) == "missing"
 
-    def test_a_complete_with_no_record_counts_as_met(self):
-        assert tw.wait_state("a", {"a": "complete"}, {}) == "met"
+    def test_a_complete_with_no_record_meets_nothing(self):
+        # Missing evidence of who gave a Complete is never the person's word.
+        assert tw.wait_state("a", {"a": "complete"}, {}) == "unconfirmed"
 
 
 class TestReleased:
@@ -81,8 +82,19 @@ class TestReleased:
 
     def test_a_list_saved_over_tasks_already_complete_releases_nothing(self):
         st = {"a": "not_started", "b": "complete", "c": "complete"}
-        assert not tw.released(self._data(100, {"b": {"by": "person", "at": 50}}), "a", st)
-        assert tw.all_met(self._data(100, {}), "a", st)
+        both = {"b": {"by": "person", "at": 50}, "c": {"by": "person", "at": 60}}
+        assert not tw.released(self._data(100, both), "a", st)
+        assert tw.all_met(self._data(100, both), "a", st)
+
+    def test_a_complete_nobody_recorded_holds_the_release(self):
+        # The person's Complete of one task cannot carry another task whose
+        # Complete has no record of who gave it.
+        st = {"a": "not_started", "b": "complete", "c": "complete"}
+        d = self._data(100, {"b": {"by": "person", "at": 150}})
+        assert not tw.all_met(d, "a", st) and not tw.released(d, "a", st)
+        assert tw.to_start(d, st, lambda t: False) == []
+        d["given"]["c"] = {"by": "person", "at": 160}                  # the person confirms it
+        assert tw.released(d, "a", st) and tw.to_start(d, st, lambda t: False) == ["a"]
 
     def test_one_wait_not_met_holds_it(self):
         st = {"a": "not_started", "b": "complete", "c": "validating"}
@@ -95,7 +107,7 @@ class TestReleased:
 
     def test_what_is_owed_a_start(self):
         st = {"a": "not_started", "b": "complete", "c": "complete"}
-        d = self._data(100, {"b": {"by": "person", "at": 150}})
+        d = self._data(100, {"b": {"by": "person", "at": 150}, "c": {"by": "person", "at": 50}})
         assert tw.to_start(d, st, lambda t: False) == ["a"]
         assert tw.to_start(d, st, lambda t: True) == []                      # it has a session
         assert tw.to_start(d, dict(st, a="working"), lambda t: False) == []   # it has started
@@ -312,6 +324,93 @@ class TestDoneWhen:
         assert _starts(app) == 1
         states = sorted(_row(client, t["id"])["wait"]["state"] for t in firsts)
         assert states == ["started", "starting", "starting"]
+
+
+class Died(BaseException):
+    """The app stopping at this exact point: nothing after it runs, and no
+    ordinary error handler sees it."""
+
+
+class TestAnInterruptedStart:
+    """A stop between claiming a start and tying its session to the task."""
+
+    @pytest.fixture()
+    def stopped(self, world, monkeypatch, tmp_path):
+        app, client, repo = world
+        monkeypatch.setattr(ta, "CLAUDE_PROJECTS", tmp_path / "transcripts")
+        (tmp_path / "transcripts" / "proj").mkdir(parents=True)
+        a, b = _mk(client, "Checkout page"), _mk(client, "Payment form")
+        _waits(client, a["id"], [b["id"]])
+        return app, client, repo, a, b, tmp_path / "transcripts" / "proj"
+
+    def _sessions(self, repo, a):
+        return [ts.session_id for ts in repo.get_task_sessions(a["id"])]
+
+    def test_stopped_before_the_session_began_it_starts_once_later(self, stopped, monkeypatch):
+        app, client, repo, a, b, _ = stopped
+        app.session_manager.start_session.side_effect = Died()
+        with pytest.raises(Died):
+            _move(client, b["id"], "complete")
+        claim = tw.load(PROJECT)["started"][a["id"]]
+        assert self._sessions(repo, a) == [] and not claim.get("linked")
+        wait = _row(client, a["id"])["wait"]
+        assert wait["state"] == "starting" and "interrupted" in wait["hold"]
+        # The app is back.  A young claim may still be in flight: left alone.
+        app.session_manager.start_session.side_effect = None
+        app.session_manager.get_session_state.return_value = None
+        assert ta._pass(app, PROJECT, PROJECT) == [] and _starts(app) == 1
+        # Old enough, and the engine and the transcripts both say it never began.
+        monkeypatch.setattr(ta, "RECOVER_AFTER_S", 0)
+        out = ta._pass(app, PROJECT, PROJECT)
+        assert {"task_id": a["id"], "freed": True} in out
+        assert _starts(app) == 2
+        new_id = app.session_manager.start_session.call_args.kwargs["session_id"]
+        assert new_id != claim["session_id"] and self._sessions(repo, a) == [new_id]
+        assert tw.load(PROJECT)["started"][a["id"]]["linked"] is True
+        assert ta._pass(app, PROJECT, PROJECT) == [] and _starts(app) == 2      # exactly once
+
+    def test_stopped_after_the_session_began_the_same_session_is_tied(self, stopped, monkeypatch):
+        app, client, repo, a, b, _ = stopped
+        real_tie = ta._tie
+        monkeypatch.setattr(ta, "_tie", lambda *args: (_ for _ in ()).throw(Died()))
+        with pytest.raises(Died):
+            _move(client, b["id"], "complete")
+        first = app.session_manager.start_session.call_args.kwargs["session_id"]
+        assert _starts(app) == 1 and self._sessions(repo, a) == []
+        monkeypatch.setattr(ta, "_tie", real_tie)
+        monkeypatch.setattr(ta, "RECOVER_AFTER_S", 0)
+        app.session_manager.get_session_state.return_value = "idle"
+        out = ta._pass(app, PROJECT, PROJECT)
+        assert {"task_id": a["id"], "session_id": first, "recovered": True} in out
+        assert _starts(app) == 1 and self._sessions(repo, a) == [first]          # no second session
+        assert repo.get_task(a["id"]).status.value == "working"
+        assert ta._pass(app, PROJECT, PROJECT) == [] and _starts(app) == 1
+
+    def test_a_transcript_counts_when_the_engine_has_forgotten_the_session(self, stopped, monkeypatch):
+        app, client, repo, a, b, folder = stopped
+        real_tie = ta._tie
+        monkeypatch.setattr(ta, "_tie", lambda *args: (_ for _ in ()).throw(Died()))
+        with pytest.raises(Died):
+            _move(client, b["id"], "complete")
+        first = app.session_manager.start_session.call_args.kwargs["session_id"]
+        monkeypatch.setattr(ta, "_tie", real_tie)
+        monkeypatch.setattr(ta, "RECOVER_AFTER_S", 0)
+        (folder / f"{first}.jsonl").write_text("{}\n", encoding="utf-8")
+        app.session_manager.get_session_state.return_value = None          # restarted, dormant
+        ta._pass(app, PROJECT, PROJECT)
+        assert _starts(app) == 1 and self._sessions(repo, a) == [first]
+
+    def test_when_nobody_can_say_nothing_starts_and_the_claim_stays(self, stopped, monkeypatch):
+        app, client, repo, a, b, _ = stopped
+        app.session_manager.start_session.side_effect = Died()
+        with pytest.raises(Died):
+            _move(client, b["id"], "complete")
+        app.session_manager.start_session.side_effect = None
+        monkeypatch.setattr(ta, "RECOVER_AFTER_S", 0)
+        app.session_manager.get_session_state.return_value = {"ok": False, "error": "timeout"}
+        out = ta._pass(app, PROJECT, PROJECT)
+        assert out == [{"task_id": a["id"], "held": "Checking whether an interrupted automatic start began."}]
+        assert _starts(app) == 1 and a["id"] in tw.load(PROJECT)["started"]
 
 
 class TestHolds:

@@ -120,8 +120,10 @@ _HUMAN_ONLY = (
 )
 
 
-def decide(tool_name: str, tool_input, cwd: str = "", config=None):
+def decide(tool_name: str, tool_input, cwd: str = "", config=None, session_id: str = ""):
     """The first reason a guard gives to refuse this call, or None to let it run.
+    *session_id* is the calling session (a safeguard's one-time override acts
+    only there).
 
     VibeNode's own guards run first: a write into this public repository that the
     Publish scan would fail (``src/engine/publish_guard.py``; it fails open), and a
@@ -151,7 +153,7 @@ def decide(tool_name: str, tool_input, cwd: str = "", config=None):
     # safeguard that cannot run refuses, and that answer is its own.
     try:
         from engine import safeguards
-        why = safeguards.guard_decide(tool_name, tool_input, cwd)
+        why = safeguards.guard_decide(tool_name, tool_input, cwd, session_id)
     except Exception:   # noqa: BLE001 - a broken record never stops every session
         why = None
     if why:

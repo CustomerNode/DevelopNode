@@ -43,7 +43,7 @@ WAIT_WORDS = {
     "met": "Complete",
     "waiting": "not Complete yet",
     "rework": "back in rework",
-    "unconfirmed": "Complete, but a session gave it: it counts once the person confirms it",
+    "unconfirmed": "Complete, but a session gave it or nothing recorded who did: it counts once the person confirms it",
     "missing": "no longer on the board",
 }
 STATE_WORDS = {

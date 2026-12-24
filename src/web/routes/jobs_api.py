@@ -9,8 +9,9 @@ tailnet proxy and is refused.
 
 The list, the log tail and the two buttons are for people, so they are open to
 every VibeNode client.  Relaunch only re-runs a command that is already
-registered.  The supervisor in the Session Engine reads the same file; nothing
-here talks to the daemon.
+registered, and asks once more, naming the step, before it re-runs a job that
+passed a step that cannot be undone.  The supervisor in the Session Engine
+reads the same file; nothing here talks to the daemon.
 """
 
 from __future__ import annotations
@@ -115,9 +116,20 @@ def api_job_session(job_id):
 @bp.route("/api/jobs/<job_id>/relaunch", methods=["POST"])
 def api_job_relaunch(job_id):
     """The Relaunch button.  A person decided, so the no-progress count and
-    the acknowledgement reset."""
+    the acknowledgement reset.
+
+    A job that passed a step that cannot be undone is not relaunched on the
+    first ask: the answer is a 409 with ``needs_confirm`` and the step's name
+    (``step``; ``step_seen`` is false when the log could not be read).  Only a
+    second ask whose body carries that name as ``past_step`` relaunches it."""
+    data = request.get_json(silent=True)
+    named = data.get("past_step") if isinstance(data, dict) else None
     try:
-        rec, res = dj.relaunch_job(job_id, by="user")
+        rec, res = dj.relaunch_job(job_id, by="user",
+                                   past_step=named if isinstance(named, str) else "")
+    except dj.ConfirmNeeded as exc:
+        return jsonify(ok=False, needs_confirm=True, step=exc.step, step_seen=exc.seen,
+                       error=str(exc)), 409
     except dj.JobError as exc:
         return jsonify(ok=False, error=str(exc)), 404
     except dj.RegistryError as exc:

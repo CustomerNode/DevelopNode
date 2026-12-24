@@ -99,7 +99,14 @@ def _job_status(a) -> int:
 
 def _job_relaunch(a) -> int:
     try:
-        rec, res = dj.relaunch_job(a.job_id, by="user")
+        rec, res = dj.relaunch_job(a.job_id, by="user", past_step=a.past_step or "")
+    except dj.ConfirmNeeded as exc:
+        # Past a step that cannot be undone: nothing is launched until the
+        # person asks again and names the step they were just shown.
+        import shlex
+        print(f"{exc}\nTo relaunch it anyway: vibenode job relaunch {a.job_id} "
+              f"--past-step {shlex.quote(exc.step)}", file=sys.stderr)
+        return 4
     except dj.JobError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -226,6 +233,8 @@ def build_parser() -> argparse.ArgumentParser:
     st.set_defaults(fn=_job_status)
     rl = jsub.add_parser("relaunch")
     rl.add_argument("job_id")
+    rl.add_argument("--past-step", metavar="STEP",
+                    help="the step that cannot be undone, by name: needed to relaunch a job that passed it")
     rl.set_defaults(fn=_job_relaunch)
 
     imp = jsub.add_parser("import-resume-jobs", help="register jobs from a run-detached resume list (no launch)")

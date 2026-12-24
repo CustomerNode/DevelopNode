@@ -63,7 +63,8 @@ def page(request):
         pg.set_content(PAGE.format(app=(ROOT / "src/web/static/style.css").read_text(encoding="utf-8"),
                                    card=(ROOT / "src/web/static/css/last-card.css").read_text(encoding="utf-8")))
         pg.add_script_tag(content=(ROOT / "src/web/static/js/last-card.js").read_text(encoding="utf-8"))
-        pg.evaluate("cs => { document.getElementById('h').innerHTML = cs.map(c => VNLastCard.render(c)).join(''); }", [CARD, BLOCKED])
+        pg.evaluate("cs => { document.getElementById('h').innerHTML = cs.map(c => VNLastCard.render(c)).join(''); "
+                    "document.querySelectorAll('.lm-ckmore').forEach(e => { e.hidden = false; }); }", [CARD, BLOCKED])
         yield pg
         b.close()
 

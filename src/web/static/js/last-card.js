@@ -995,8 +995,14 @@
     h += band('What was done', wd || '<p class="lm-line lm-none">Nothing listed.</p>',
       'lm-sec lm-status lm-wdone' + (m.type === 'done' && !L && !B ? ' lm-changed' : ''));
     // Checked: the session's plain line, the checks it ran, the links it used.
-    let ck = runBlock(m.proof_run) + regressionBlock(m.regression) + line(m.checked);
-    if (m.verified && m.verified.length) ck += list(m.verified.map(v => ({ what: v.check, why: v.result, ok: v.ok })), 'ok');
+    // Drawn as ONE summary line (at most two lines on screen) with everything
+    // else behind a single Details fold: in full it ran a screen long.
+    const vfd = (m.verified || []).filter(v => v && typeof v === 'object');
+    const vBad = vfd.filter(v => v.ok === false).length;
+    const ckSum = typeof m.checked === 'string' && m.checked.trim() ? m.checked.trim()
+      : vfd.length ? vfd.length + (vfd.length === 1 ? ' check' : ' checks') + (vBad ? ', ' + vBad + ' failed' : ', all passed') : '';
+    let ck = runBlock(m.proof_run) + regressionBlock(m.regression);
+    if (vfd.length) ck += list(vfd.map(v => ({ what: v.check, why: v.result, ok: v.ok })), 'ok');
     // Review & respond holds ONE main thing (screenshots beside the main action
     // are confusing).  Screenshots are drawn only as Validate: beside a page to
     // try, as "Try it yourself / OR just look", or alone on a card whose job is
@@ -1021,17 +1027,18 @@
     const askLook = otherEvent && !dv && !((m.needs && m.needs.look) || []).length
       ? (m.links || []).filter(l => l && !optImg.has(l) && (isImg(l) || !_isDownload(String(l.url || '')))) : [];
     const ckLinks = (m.links || []).filter(l => !isImg(l) && l !== tryLink && askLook.indexOf(l) < 0);
-    // Folded behind one quiet line: drawn as full rows they look as loud as
+    // Inside the fold, quiet rows: drawn as full rows they look as loud as
     // Try it, the primary action.
     if (ckLinks.length) {
-      ck += '<button type="button" class="lm-ckfold" aria-expanded="false"><span class="ch">›</span>' +
-        ckLinks.length + (ckLinks.length === 1 ? ' thing' : ' things') + ' it looked at</button>' +
-        '<div class="lm-rows lm-ckrows" hidden>' + ckLinks.map(linkRow).join('') + '</div>';
+      ck += '<div class="lm-rows lm-ckrows">' + ckLinks.map(linkRow).join('') + '</div>';
     }
     // The bar the work was started with, last: the session's own checks
     // first, then what it had said would prove the work.
     ck += barBlock(m.bar);
-    h += band('Checked', ck || '<p class="lm-line lm-none">Nothing listed.</p>', 'lm-sec lm-checked');
+    const ckBody = (ckSum ? '<p class="lm-line lm-cksum">' + inl(ckSum) + '</p>' : '') + (ck
+      ? '<button type="button" class="lm-ckfold" aria-expanded="false"><span class="ch">›</span>Details</button>' +
+        '<div class="lm-ckmore" hidden>' + ck + '</div>' : '');
+    h += band('Checked', ckBody || '<p class="lm-line lm-none">Nothing listed.</p>', 'lm-sec lm-checked');
     // Smart Record: what the session wrote to its project's task list this turn
     // (a project add-on, src/engine/stop_plugins RECORDS).  Drawn from the card
     // first; _syncRecords then swaps in what was really written, with View and Undo.

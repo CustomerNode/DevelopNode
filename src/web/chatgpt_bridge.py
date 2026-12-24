@@ -52,7 +52,7 @@ import stat
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .config import _VIBENODE_DIR
 
@@ -102,6 +102,11 @@ SEL_FILE_INPUT = 'input[type="file"]'
 SEL_ATTACH_AREA = '[data-composer-attachments]'
 # The control on an attached file that takes it out of the message box again.
 SEL_ATTACH_REMOVE = 'button[aria-label^="Remove" i]'
+# What the page carries only for an account that is signed in: the control
+# that opens the account's own menu.  ChatGPT gives a visitor with no account
+# a message box too, and a sign-in that ran out can leave its cookie behind,
+# so neither the box nor the cookie says whose chat the page is.
+SEL_SIGNED_IN = 'button[aria-label="Open profile menu"]'
 # A Cloudflare interstitial is present if any of these match.
 SEL_CLOUDFLARE_HINTS = ["text=Verifying", "text=Just a moment", "#challenge-running"]
 
@@ -111,6 +116,7 @@ MAX_FILES = 20                  # ChatGPT's per-message attachment cap
 # --- Timeouts (ms unless noted) --------------------------------------------
 _NAV_TIMEOUT = 40_000
 _COMPOSER_TIMEOUT = 25_000      # wait for composer after Cloudflare clears
+_SIGNED_IN_TIMEOUT = 15_000     # wait for the account's control, drawn after the composer
 _CF_CLEAR_TIMEOUT = 30          # seconds to let Cloudflare auto-clear (headed)
 _GEN_START_TIMEOUT = 20_000     # wait for generation to start (stop btn appears)
 _GEN_FINISH_TIMEOUT = 240_000   # wait for generation to finish (stop btn gone)
@@ -1053,6 +1059,23 @@ def _chat_id(url: str) -> str:
     return found.group(1) if found else ""
 
 
+def _placeholder_id(chat_id: str) -> bool:
+    """Whether a chat id is the placeholder a new chat shows before it has an
+    id of its own (``local-...``, as in ``local-chatgpt:<id>`` with the colon
+    written out or as ``%3A``).
+
+    Right after the first message of a new chat the page's address names the
+    placeholder, and a moment later the chat's own id takes its place.  The
+    placeholder is the same chat, not another one; and it is no address of
+    the chat, because nothing can be opened under it afterwards."""
+    if not isinstance(chat_id, str) or not chat_id:
+        return False
+    try:
+        return unquote(chat_id).lower().startswith("local-")
+    except Exception:
+        return False
+
+
 def _elsewhere(page, want_url: str) -> str:
     """Where the page is, when it is not where the call works: "" when it is
     on ChatGPT's own site and, if ``want_url`` names one chat, on that chat.
@@ -1065,6 +1088,23 @@ def _elsewhere(page, want_url: str) -> str:
     if want and _chat_id(here) != want:
         return "another chat than the one given"
     return ""
+
+
+def _account_shown(page, wait_ms: int) -> bool:
+    """Whether the page shows an account as signed in (``SEL_SIGNED_IN``).
+
+    The control is waited for, because it is drawn after the message box, and
+    it is looked for in the page, not on screen: a folded sidebar hides it and
+    the account is signed in all the same.  A page that cannot be asked shows
+    nothing."""
+    try:
+        page.wait_for_selector(SEL_SIGNED_IN, state="attached", timeout=wait_ms)
+    except Exception:
+        pass        # the look below decides
+    try:
+        return page.locator(SEL_SIGNED_IN).count() > 0
+    except Exception:
+        return False
 
 
 def _is_chatgpt_url(url: str) -> bool:
@@ -1130,7 +1170,10 @@ def ask(prompt: str, files=None, headless: bool = False,
 
     The page must be on ChatGPT's own site and, when a chat was given, on
     that chat: before anything is typed, again right before the one action
-    that sends, and after it.  An answer is never read, and nothing is taken
+    that sends, and after it.  Before anything is typed it must also show an
+    account as signed in (``_account_shown``): a visitor's page has a message
+    box too, and nothing is typed, clicked or read in that one.  An answer is
+    never read, and nothing is taken
     out of a message box, on a page that has left the message's chat.  A
     message with files is sent only by a send button that is ready, which is
     looked at together with the files as the last thing before the press.
@@ -1183,6 +1226,10 @@ def ask(prompt: str, files=None, headless: bool = False,
             return {"ok": False, "result": None, "chat_url": "", "sent": "no",
                     "error": f"chat_url must be an https://chatgpt.com URL; "
                              f"got: {chat_url}"}
+        if _placeholder_id(_chat_id(chat_url)):
+            return {"ok": False, "result": None, "chat_url": "", "sent": "no",
+                    "error": "chat_url is the placeholder address a new chat shows for a "
+                             "moment, not the address of a chat. Nothing was sent."}
         target_url = chat_url
 
     started = time.monotonic()
@@ -1249,7 +1296,10 @@ def ask(prompt: str, files=None, headless: bool = False,
             ctx = _launch_context(p, headless=False)
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             # The chat the message is in, once it is out: the one given, or for
-            # a new chat the first address the page shows after the send.
+            # a new chat the first address the page shows after the send.  A
+            # new chat shows a placeholder first and its own id a moment later
+            # (``_placeholder_id``): the id that takes a placeholder's place is
+            # that same chat's, and from then on the chat is held to it.
             went_to = {"id": _chat_id(target_url)}
 
             def moved() -> bool:
@@ -1257,13 +1307,21 @@ def ask(prompt: str, files=None, headless: bool = False,
                 here = _url_of(page)
                 if not _is_chatgpt_url(here):
                     return True
-                went_to["id"] = went_to["id"] or _chat_id(here)
-                return _chat_id(here) != went_to["id"]
+                now, was = _chat_id(here), went_to["id"]
+                if not was or (_placeholder_id(was) and now and not _placeholder_id(now)):
+                    went_to["id"] = was = now or was
+                return now != was
+
+            def address() -> str:
+                """The page's address as it may be kept for the chat: "" for
+                a placeholder, which cannot be opened again."""
+                here = _url_of(page)
+                return "" if _placeholder_id(_chat_id(here)) else here
 
             def note_url() -> None:
                 """Keep the chat's address, while the page is still on it."""
                 if not moved():
-                    state["url"] = _url_of(page) or state["url"]
+                    state["url"] = address() or state["url"]
 
             try:
                 if not _has_session_cookie(ctx):
@@ -1283,6 +1341,14 @@ def ask(prompt: str, files=None, headless: bool = False,
                     # ChatGPT may open another chat when the one given is gone.
                     return refuse(f"The browser is on {where}, so nothing was sent.",
                                   chat_url=_url_of(page))
+                if not _account_shown(page, ms(_SIGNED_IN_TIMEOUT)):
+                    # A visitor's page has a message box too.  Nothing is
+                    # typed, clicked or read in it: what is typed there would
+                    # go to a chat that is not the account's.
+                    _dump_debug(page, "ask-error")
+                    return refuse("ChatGPT's page does not show your account as signed in, "
+                                  "so nothing was typed. Nothing was sent. Log in to "
+                                  "ChatGPT again, then send.")
 
                 # Type the prompt.  insert_text avoids accidental newline-sends
                 # and is far faster than per-key typing.
@@ -1359,7 +1425,7 @@ def ask(prompt: str, files=None, headless: bool = False,
                 if has_button and not _send_ready(page, limit=left()):
                     return give_up("ask-error", "ChatGPT's send button was not ready, so it "
                                                 "was not pressed. Nothing was sent.")
-                if done_mark and not _reserve_send(done_mark, _url_of(page)):
+                if done_mark and not _reserve_send(done_mark, address()):
                     return give_up("ask-error", "The record of sends could not be written, so "
                                                 "this message's closing mark could not be kept "
                                                 "from a second use. Nothing was sent.")
@@ -1384,7 +1450,7 @@ def ask(prompt: str, files=None, headless: bool = False,
                         stop = ("upload-unconfirmed", gone + " Nothing was sent.")
                 if stop:
                     return give_up(*stop)
-                state["sent"], state["url"], state["reserved"] = "unknown", _url_of(page), False
+                state["sent"], state["url"], state["reserved"] = "unknown", address(), False
                 # A page already on one chat when the message goes is that
                 # message's chat, whether or not a chat was given.
                 went_to["id"] = went_to["id"] or _chat_id(state["url"])
@@ -1441,6 +1507,11 @@ def ask(prompt: str, files=None, headless: bool = False,
                 verified = _wait_for_mark(page, old_answer, done_mark, limit=left()) if done_mark else ""
                 settled = bool(verified) if done_mark else _wait_until_settled(page, old_answer,
                                                                                limit=left())
+                # The address is looked at right before the answer is read and
+                # again right after.  By now a new chat's own id has taken its
+                # placeholder's place; looked at only afterwards, an id the
+                # page went on to during the read would pass for the chat's.
+                note_url()
                 problem, text = _check_reply(page, old_answer, old_user, prompt, settled,
                                              done_mark, verified)
                 if moved():
@@ -1492,8 +1563,8 @@ def ask(prompt: str, files=None, headless: bool = False,
 
 def _is_chat_url(url: str) -> bool:
     """A chatgpt.com address of one conversation (``/c/<id>``, also inside a
-    project)."""
-    if not _is_chatgpt_url(url):
+    project).  A new chat's placeholder is not one: nothing opens under it."""
+    if not _is_chatgpt_url(url) or _placeholder_id(_chat_id(url)):
         return False
     try:
         return "/c/" in urlsplit(url.strip()).path

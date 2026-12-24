@@ -551,7 +551,8 @@ def test_an_irreversible_step_is_kept_whatever_the_ending(w, ending):
     sup = w.supervisor()
     tick(w, sup)
     assert w.job()["irreversible_seen_at"], "the step was passed: %r" % w.job()["state"]
-    dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg)     # a person's own decision
+    dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg,     # a person's own decision,
+                    past_step="charged the card")                      # asked twice
     d = tick(w, sup)                                                   # the new launch died
     assert d["action"] == "needs_person" and "irreversible" in d["reason"], d
     assert len(w.launches) == 2
@@ -950,3 +951,84 @@ def test_a_launcher_that_raises_is_a_start_that_failed(w):
     assert rec["state"] == "failed" and "Permission denied" in rec["reason"] and rec["ended_at"]
     assert dj.get_job("ok", w.reg)["state"] == "finished", "the other job's decision is kept"
     assert [ev for ev, _ in w.sm.pushes] == ["job_needs_person"]
+
+
+# ── A person's relaunch past a step that cannot be undone ────────────────
+
+STEP = "charged the card"
+
+
+def past_the_step(w):
+    """A job that passed its irreversible step and stopped: it needs a person."""
+    w.register(irreversible_after=STEP)
+    w.write(STEP + "\n")
+    sup = w.supervisor()
+    assert tick(w, sup)["action"] == "needs_person"
+    return sup
+
+
+def test_a_person_s_relaunch_past_the_step_is_asked_for_once_more_and_names_the_step(w):
+    past_the_step(w)
+    before = w.job()
+    with pytest.raises(dj.ConfirmNeeded) as asked:
+        dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg)
+    assert asked.value.step == STEP and asked.value.seen and STEP in str(asked.value)
+    assert len(w.launches) == 1, "the first ask launches nothing"
+    assert w.job() == before, "and leaves the record as it was: no count reset, no note"
+
+
+@pytest.mark.parametrize("named", ["", "yes", "charged", STEP.upper(), STEP + " ", True, 1, None, [STEP]])
+def test_only_the_step_s_own_name_counts_as_the_second_ask(w, named):
+    """The second ask carries the name the person was shown.  A bare yes was
+    never shown anything."""
+    past_the_step(w)
+    with pytest.raises(dj.ConfirmNeeded):
+        dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg, past_step=named)
+    assert len(w.launches) == 1 and w.job()["state"] == "needs_person"
+
+
+def test_the_second_ask_that_names_the_step_relaunches_and_is_kept_as_history(w):
+    past_the_step(w)
+    rec, res = dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg, past_step=STEP)
+    assert res["ok"] and rec["state"] == "relaunched" and len(w.launches) == 2
+    assert any(STEP in h["text"] and "confirmed" in h["text"] for h in rec["history"]), rec["history"]
+
+
+def test_the_step_is_asked_about_again_before_every_later_relaunch(w):
+    """The new launch writes a new log with no marker in it.  The step was
+    passed all the same, so the next relaunch asks again."""
+    sup = past_the_step(w)
+    dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg, past_step=STEP)
+    assert tick(w, sup)["action"] == "needs_person"                    # the new launch died too
+    with pytest.raises(dj.ConfirmNeeded):
+        dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg)
+    assert len(w.launches) == 2
+
+
+def test_a_job_that_has_not_reached_its_step_relaunches_on_one_ask(w):
+    w.register(irreversible_after=STEP)
+    w.write("company 3 of 40\n")
+    rec, res = dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg)
+    assert res["ok"] and len(w.launches) == 2
+
+
+def test_a_step_that_cannot_be_looked_for_is_asked_about_and_says_so(w, monkeypatch):
+    """A log that cannot be read is not taken for "the step was not passed"."""
+    w.register(irreversible_after=STEP)
+    w.write(STEP + "\n" + ("x" * 99 + "\n") * 4000)
+    unreadable_to(monkeypatch, reader="search_whole")
+    with pytest.raises(dj.ConfirmNeeded) as asked:
+        dj.relaunch_job("src", by="user", launch=w.launch, path=w.reg)
+    assert asked.value.step == STEP and not asked.value.seen
+    assert "cannot be read" in str(asked.value) and len(w.launches) == 1
+
+
+def test_only_a_person_relaunches_past_the_step(w):
+    """Naming the step is a person's second ask.  Anything else that asks is
+    refused, with or without the name."""
+    past_the_step(w)
+    for named in ("", STEP):
+        with pytest.raises(dj.JobError) as refused:
+            dj.relaunch_job("src", launch=w.launch, path=w.reg, past_step=named)
+        assert not isinstance(refused.value, dj.ConfirmNeeded) and STEP in str(refused.value)
+    assert len(w.launches) == 1

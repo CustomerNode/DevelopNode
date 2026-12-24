@@ -95,7 +95,8 @@ def test_the_bar_is_the_last_thing_in_checked(out):
     assert h.count("lm-barin") == 1
     c = checked_of(h)
     # The session's own line, its checks and the things it looked at come first.
-    assert c.index("Opened the exported file") < c.index("Export March") < c.index("lm-ckfold") < c.index("lm-barin")
+    # The session's line is the summary; the Details fold holds the rest.
+    assert c.index("Opened the exported file") < c.index("lm-ckfold") < c.index("Export March") < c.index("lm-ckrows") < c.index("lm-barin")
     b = block_of(h)
     assert b.index('<div class="lm-barlbl">Done means</div>') < b.index(MEANS) < b.index("<ul")
     assert b.count("<li") == 3
@@ -172,7 +173,8 @@ def test_a_block_in_an_odd_shape_never_breaks_the_summary(out):
 
 def test_with_nothing_else_listed_the_bar_is_the_section(out):
     c = checked_of(out["alone"])
-    assert "Nothing listed." not in c and c.index('<div class="dd">') + len('<div class="dd">') == c.index('<div class="lm-barin">')
+    # Behind Details, the bar is the whole of what it holds.
+    assert "Nothing listed." not in c and c.index('<div class="lm-ckmore" hidden>') + len('<div class="lm-ckmore" hidden>') == c.index('<div class="lm-barin">')
 
 
 # ── The record is what is drawn ────────────────────────────────────────────
@@ -208,8 +210,9 @@ GEOM = r"""() => {
   const cs = (el, p) => getComputedStyle(el)[p];
   return [...document.querySelectorAll('.lm')].map(c => {
     const ck = c.querySelector('.lm-checked'), bar = ck.querySelector('.lm-barin');
-    const own = ck.querySelector('.dd > .lm-line'), ownIc = ck.querySelector('.dd > .lm-list .ic'),
-          ownW = ck.querySelector('.dd > .lm-list .w');
+    ck.querySelectorAll('.lm-ckmore').forEach(e => { e.hidden = false; });   // measured with Details open
+    const own = ck.querySelector('.dd > .lm-line'), ownIc = ck.querySelector('.lm-ckmore > .lm-list .ic'),
+          ownW = ck.querySelector('.lm-ckmore > .lm-list .w');
     const first = bar.querySelector('li'), dropped = bar.querySelector('li.dropped .t');
     return {
       card: box(c), bar: box(bar), lbl: box(bar.querySelector('.lm-barlbl')),

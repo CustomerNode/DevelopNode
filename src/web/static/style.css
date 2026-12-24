@@ -7878,6 +7878,29 @@ html[data-theme] #live-log .msg.user.vn-tap-msg .msg-body { background: none; bo
   border-radius: var(--r-lg);
   font-weight: 600;
 }
+/* A Complete other tasks wait on that the person has not confirmed. */
+.kanban-card-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.kanban-confirm-btn {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--status-complete);
+  background: var(--status-complete-dim);
+  color: var(--status-complete);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.kanban-confirm-btn:disabled { opacity: .5; cursor: default; }
+
 .kanban-card-subtask-text {
   display: inline-block;
   font-size: var(--fs-xs);

@@ -31,12 +31,15 @@ import logging
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from . import task_waits as tw
 
 log = logging.getLogger(__name__)
 
 TICK_SECONDS = 60
+RECOVER_AFTER_S = 600     # a claim this old with no session tied was interrupted, not in flight
+CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
 DEFAULT_CAP = 3
 PREF_ON = "task_auto_start"
 PREF_CAP = "task_auto_start_max_working"
@@ -159,7 +162,6 @@ def _emit(event: str, data) -> None:
 def _start(app, repo, board: str, folder: str, task_id: str, after: list, titles: dict) -> dict:
     from . import workflow_queue as wq
     from .kanban.context_builder import build_task_context
-    from .kanban.state_machine import handle_session_start
     sm = app.session_manager
     new_id = str(uuid.uuid4())
     if not tw.claim(board, task_id, new_id, after):
@@ -185,14 +187,94 @@ def _start(app, repo, board: str, folder: str, task_id: str, after: list, titles
         tw.unclaim(board, task_id, err)
         log.warning("task waits: automatic start of %s failed: %s", task_id, err)
         return {"task_id": task_id, "error": err}
-    repo.link_session(task_id, new_id, "session")
+    _tie(repo, board, task_id, new_id)
+    log.info("task waits: started %s for task %s after %s", new_id, task_id, ", ".join(after))
+    return {"task_id": task_id, "session_id": new_id}
+
+
+def _tie(repo, board: str, task_id: str, session_id: str) -> None:
+    """Tie a started session to its task and settle the claim."""
+    from .kanban.state_machine import handle_session_start
+    repo.link_session(task_id, session_id, "session")
     try:
-        updated = handle_session_start(repo, task_id, session_id=new_id)
+        updated = handle_session_start(repo, task_id, session_id=session_id)
     except Exception:
         updated = repo.get_task(task_id)
-    log.info("task waits: started %s for task %s after %s", new_id, task_id, ", ".join(after))
+    tw.mark_linked(board, task_id, session_id)
     _emit("kanban_task_updated", updated)
-    return {"task_id": task_id, "session_id": new_id}
+
+
+def _transcript_ids(session_id: str, folder: str) -> list:
+    """The ids a started session can be found under: its own, and the one the
+    Session Engine or the project recorded when the CLI renamed it."""
+    ids = [session_id]
+    try:
+        from shared import session_names
+        new = session_names.load_engine_aliases().get(session_id)
+        if new:
+            ids.append(str(new))
+        if folder:
+            remaps = session_names.load_remaps_at(session_names.remaps_path(CLAUDE_PROJECTS / folder))
+            new = remaps.get(session_id) if isinstance(remaps, dict) else None
+            if isinstance(new, str) and new:
+                ids.append(new)
+    except Exception:
+        pass
+    return ids
+
+
+def session_began(session_manager, session_id: str, folder: str):
+    """Did the session a claim names begin?  True when the Session Engine
+    knows it or a transcript exists for it, False when the engine answered
+    that it does not know it and no transcript exists, None when that cannot
+    be told (the engine did not answer, or the folders could not be read)."""
+    ids = _transcript_ids(session_id, folder)
+    unknown = True
+    for sid in ids:
+        try:
+            state = session_manager.get_session_state(sid)
+        except Exception:
+            return None
+        if isinstance(state, dict) and state.get("ok") is False:
+            return None                     # no answer is not "no such session"
+        if state is not None:
+            unknown = False
+    if not unknown:
+        return True
+    try:
+        for d in CLAUDE_PROJECTS.iterdir():
+            if d.is_dir() and any((d / f"{sid}.jsonl").exists() for sid in ids):
+                return True
+    except OSError:
+        return None
+    return False
+
+
+def recover(app, repo, board: str, folder: str, data: dict, view: dict, now: float | None = None) -> list:
+    """Settle the claims a stop left between the claim and the link
+    (``task_waits.stranded``): tie the session when it began, free the claim
+    (one try counted) when it surely did not, leave it when nobody can say.
+    A start whose outcome is uncertain is never repeated."""
+    now = time.time() if now is None else now
+    out = []
+    for task_id, sid in tw.stranded(data, view["statuses"], view["has_session"], now, RECOVER_AFTER_S):
+        began = session_began(app.session_manager, sid, folder) if sid else False
+        if began is True:
+            try:
+                _tie(repo, board, task_id, sid)
+            except Exception as e:  # noqa: BLE001 - try again next pass
+                out.append({"task_id": task_id, "held": f"Could not tie its session yet: {type(e).__name__}"})
+                continue
+            log.info("task waits: tied interrupted start %s to task %s", sid, task_id)
+            out.append({"task_id": task_id, "session_id": sid, "recovered": True})
+        elif began is False:
+            if tw.unclaim(board, task_id, "the automatic start was interrupted before its session began",
+                          session_id=sid):
+                log.info("task waits: freed interrupted start of task %s", task_id)
+                out.append({"task_id": task_id, "freed": True})
+        else:
+            out.append({"task_id": task_id, "held": "Checking whether an interrupted automatic start began."})
+    return out
 
 
 def evaluate(app, repo, board: str, folder: str = "") -> list:
@@ -203,8 +285,11 @@ def evaluate(app, repo, board: str, folder: str = "") -> list:
         return []
     folder = folder or data["folder"]
     view = board_view(repo, board)
+    out = recover(app, repo, board, folder, data, view)
+    if out:
+        data, view = tw.load(board), board_view(repo, board)
     due = tw.to_start(data, view["statuses"], view["has_session"])
-    out, begun = [], 0
+    begun = 0
     for task_id in due:
         why = hold_reason(app.session_manager, _cwd(folder), extra_working=begun)
         if why:

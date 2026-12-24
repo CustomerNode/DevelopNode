@@ -498,14 +498,58 @@ def register_existing(*, path: Path | None = None, **fields) -> dict:
     return rec
 
 
+class ConfirmNeeded(JobError):
+    """A person asked to relaunch a job past its irreversible step without
+    naming that step.  ``step`` is the step's name; ``seen`` is False when the
+    log could not be read, so it cannot be told whether the step was passed."""
+
+    def __init__(self, job_id: str, step: str, seen: bool = True):
+        self.job_id, self.step, self.seen = job_id, step, seen
+        how = ("passed a step that cannot be undone" if seen else
+               "may have passed a step that cannot be undone (its log cannot be read)")
+        super().__init__(f"job {job_id!r} {how}: {step!r}. Relaunching runs its command "
+                         "again. Ask again naming that step to relaunch it anyway.")
+
+
+def step_to_confirm(rec: dict) -> tuple[str, bool]:
+    """``(step, seen)`` for a job that is relaunched only on a second ask
+    naming its irreversible step; ``("", True)`` for a job that needs none.
+
+    The step is named as the supervisor's own reason names it: by the pattern
+    the job was registered with.  A log that cannot be read is not taken for
+    "the step was not passed": the second ask is needed all the same, and
+    ``seen`` is False so the question can say so."""
+    step = (rec.get("irreversible_after") or {}).get("pattern") or ""
+    if not step:
+        return "", True
+    try:
+        return (step, True) if is_past_irreversible(rec) else ("", True)
+    except ObservationError:
+        return step, False
+
+
 def relaunch_job(job_id: str, *, by: str = "supervisor", launch=None,
-                 path: Path | None = None) -> dict:
+                 path: Path | None = None, past_step: str = "") -> dict:
     """Launch a registered job again.  ``by="user"`` (the Relaunch button)
-    resets the no-progress count and the acknowledgement."""
+    resets the no-progress count and the acknowledgement.
+
+    A job that passed its irreversible step is relaunched only by a person,
+    and only on a second ask: the first raises :class:`ConfirmNeeded` with the
+    step's name and leaves the record as it was, and ``past_step`` must then
+    carry that name.  A bare yes is not enough, because it does not say the
+    person was shown which step would be repeated."""
     with edit_registry(path) as reg:
         rec = reg["jobs"].get(job_id)
         if rec is None:
             raise JobError(f"no job {job_id!r}")
+        step, seen = step_to_confirm(rec)
+        if step:
+            if by != "user":
+                raise JobError(f"job {job_id!r} is past a step that cannot be undone "
+                               f"({step!r}): only a person relaunches it")
+            if not isinstance(past_step, str) or past_step != step:
+                raise ConfirmNeeded(job_id, step, seen)
+            note(rec, f"a person confirmed a relaunch past the irreversible step ({step!r})")
         if by == "user":
             rec["relaunches_without_progress"] = 0
             rec["result_tries"] = 0

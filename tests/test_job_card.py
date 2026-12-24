@@ -288,3 +288,141 @@ def test_the_system_menu_and_page_wire_it_in():
     assert "js/jobs.js" in html
     utils = (STATIC / "js" / "utils.js").read_text(encoding="utf-8")
     assert ".vn-job-toast" in utils, "the card must be in the float stack (_floatEls)"
+
+
+# ── Relaunch past a step that cannot be undone: asked once more ──────────
+
+STEP = "rebuild launched on builder"
+ASKS = {"status": 409, "body": {"ok": False, "needs_confirm": True, "step": STEP, "step_seen": True,
+                                "error": "job passed a step that cannot be undone"}}
+RELAUNCHED = {"status": 200, "body": {"ok": True, "job": {"id": "final-rebuild-waiter"}}}
+
+
+def _relaunch_answers(page, answers):
+    """The page's relaunch posts are answered with ``answers``, in order, and
+    the body of each is kept in ``window.__bodies``."""
+    page.evaluate("""(answers) => {
+      var plain = window.fetch;
+      window.__bodies = [];
+      window.fetch = function (url, opts) {
+        var post = opts && opts.method === 'POST';
+        if (!post || url.slice(-9) !== '/relaunch') return plain(url, opts);
+        window.__bodies.push(JSON.parse(opts.body || '{}'));
+        var a = answers.shift() || { status: 200, body: { ok: true } };
+        return Promise.resolve({ status: a.status, ok: a.status < 400,
+                                 json: function () { return Promise.resolve(a.body); } });
+      };
+    }""", answers)
+
+
+def test_a_relaunch_past_the_step_asks_once_more_and_names_the_step(page):
+    _relaunch_answers(page, [ASKS, RELAUNCHED])
+    page.evaluate("(d) => handlers['job_needs_person'](d)", PAYLOAD)
+    page.wait_for_selector(".vn-job-toast.show")
+    page.click(".vn-job-relaunch")
+    page.wait_for_selector("#pm-overlay.show #pm-confirm")
+    asked = page.locator("#pm-overlay .pm-card").text_content()
+    assert STEP in asked and "final rebuild waiter" in asked and "cannot be undone" in asked
+    assert page.locator("#pm-confirm").text_content() == "Relaunch anyway"
+    # Nothing was relaunched by the first press, and the card is still there.
+    assert page.evaluate("() => window.__bodies") == [{}]
+    assert page.locator(".vn-job-toast").count() == 1
+    page.click("#pm-confirm")
+    page.wait_for_function("() => !document.querySelector('.vn-job-toast')")
+    assert page.evaluate("() => window.__bodies") == [{}, {"past_step": STEP}]
+    assert "Relaunched" in page.evaluate("() => document.getElementById('toast').textContent")
+
+
+def test_saying_no_relaunches_nothing_and_keeps_the_card(page):
+    _relaunch_answers(page, [ASKS, RELAUNCHED])
+    page.evaluate("(d) => handlers['job_needs_person'](d)", PAYLOAD)
+    page.wait_for_selector(".vn-job-toast.show")
+    page.click(".vn-job-relaunch")
+    page.wait_for_selector("#pm-overlay.show #pm-cancel")
+    page.click("#pm-cancel")
+    page.wait_for_function("() => !document.querySelector('.vn-job-relaunch').disabled")
+    assert page.evaluate("() => window.__bodies") == [{}], "no second post"
+    assert page.locator(".vn-job-toast").count() == 1 and not page.locator(".vn-job-leave").is_disabled()
+    assert "Relaunched" not in page.evaluate("() => document.getElementById('toast').textContent")
+
+
+def test_a_step_that_could_not_be_looked_for_is_asked_about_in_those_words(page):
+    unknown = {"status": 409, "body": dict(ASKS["body"], step_seen=False)}
+    _relaunch_answers(page, [unknown])
+    page.evaluate("(d) => handlers['job_needs_person'](d)", PAYLOAD)
+    page.wait_for_selector(".vn-job-toast.show")
+    page.click(".vn-job-relaunch")
+    page.wait_for_selector("#pm-overlay.show #pm-confirm")
+    asked = page.locator("#pm-overlay .pm-card").text_content()
+    assert "may have passed" in asked and "cannot be read" in asked and STEP in asked
+
+
+def test_the_step_s_name_is_shown_as_text_never_run_as_markup(page):
+    step = '<img src=x onerror="window.__ran = 1">'
+    _relaunch_answers(page, [{"status": 409, "body": dict(ASKS["body"], step=step)}])
+    page.evaluate("(d) => handlers['job_needs_person'](d)", dict(PAYLOAD, name="<b>waiter</b>"))
+    page.wait_for_selector(".vn-job-toast.show")
+    page.click(".vn-job-relaunch")
+    page.wait_for_selector("#pm-overlay.show #pm-confirm")
+    card = page.locator("#pm-overlay .pm-card")
+    assert step in card.text_content() and "<b>waiter</b>" in card.text_content()
+    assert card.locator("img").count() == 0 and page.evaluate("() => window.__ran") is None
+
+
+def test_the_system_list_asks_the_same_question_and_comes_back(page):
+    jobs = [{"id": "final-rebuild-waiter", "name": "final rebuild waiter", "state": "needs_person",
+             "command": "python waiter.py", "reason": "stopped past an irreversible step",
+             "progress_value": None}]
+    page.evaluate("(j) => { window.__jobs = j; }", jobs)
+    _relaunch_answers(page, [ASKS, RELAUNCHED])
+    page.evaluate("() => openDurableJobs()")
+    page.wait_for_selector(".vn-job-row")
+    page.click(".vn-job-relaunch-btn")
+    page.wait_for_selector("#pm-overlay.show #pm-confirm")
+    assert STEP in page.locator("#pm-overlay .pm-card").text_content()
+    assert page.evaluate("() => window.__bodies") == [{}]
+    page.click("#pm-confirm")
+    # The list is on screen again once the question is answered.
+    page.wait_for_selector("#pm-overlay.show .vn-job-row")
+    assert page.evaluate("() => window.__bodies") == [{}, {"past_step": STEP}]
+    page.wait_for_timeout(250)      # past the closed dialog's own clean-up, which must not empty the list
+    assert page.locator("#pm-overlay.show .vn-job-row").count() == 1
+
+
+def test_saying_no_in_the_system_list_brings_the_list_back_unchanged(page):
+    jobs = [{"id": "final-rebuild-waiter", "name": "final rebuild waiter", "state": "needs_person",
+             "command": "python waiter.py", "reason": "stopped past an irreversible step",
+             "progress_value": None}]
+    page.evaluate("(j) => { window.__jobs = j; }", jobs)
+    _relaunch_answers(page, [ASKS, RELAUNCHED])
+    page.evaluate("() => openDurableJobs()")
+    page.wait_for_selector(".vn-job-row")
+    page.click(".vn-job-relaunch-btn")
+    page.wait_for_selector("#pm-overlay.show #pm-cancel")
+    page.click("#pm-cancel")
+    page.wait_for_selector("#pm-overlay.show .vn-job-row")
+    assert page.evaluate("() => window.__bodies") == [{}]
+    assert not page.locator(".vn-job-relaunch-btn").is_disabled()
+
+
+def test_a_notice_drawn_by_the_copy_before_this_one_gets_the_button_that_asks(page):
+    """A tab open across the update still shows a notice whose Relaunch posts
+    once and never asks.  Loading this file draws it again."""
+    page.evaluate("""() => {
+      window.__job = { id: 'final-rebuild-waiter', name: 'final rebuild waiter', state: 'needs_person',
+                       reason: 'stopped past an irreversible step', project: 'AcmeBoard', acknowledged: false };
+      var old = document.createElement('div');
+      old.className = 'vn-job-toast show';
+      old.setAttribute('data-job-id', 'final-rebuild-waiter');
+      old.setAttribute('data-vn-where', '1');          // the copy before this one drew it
+      old.innerHTML = '<button class="vn-job-relaunch" id="old-relaunch">Relaunch</button>';
+      document.body.appendChild(old);
+      VNJobs.upgradeCards();
+    }""")
+    page.wait_for_function("() => !document.getElementById('old-relaunch')")
+    page.wait_for_selector(".vn-job-toast[data-vn-ask] .vn-job-relaunch")
+    assert page.locator(".vn-job-toast").count() == 1
+    _relaunch_answers(page, [ASKS])
+    page.click(".vn-job-relaunch")
+    page.wait_for_selector("#pm-overlay.show #pm-confirm")
+    assert STEP in page.locator("#pm-overlay .pm-card").text_content()

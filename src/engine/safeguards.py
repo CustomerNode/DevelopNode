@@ -92,7 +92,7 @@ PREFIXES = (SG, SO, SR, SN)
 CAME_BACK = (("Problem:", "problem"), ("Flagged summary:", "flag"))
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 SHELLS = frozenset({"Bash", "PowerShell"})
-OVERRIDE_SECONDS = 15 * 60     # how long a safeguard the user let through stays aside
+OVERRIDE_SECONDS = 15 * 60     # how long an unused "let it through once" stays available
 NOISY_OVERRIDES = 3            # let through this often, it is listed as noisy
 NOISY_MIN_FIRED = 5            # "wrong more often than right" needs this many firings
 REDUNDANT_MIN_FIRED = 3
@@ -888,13 +888,14 @@ def _override_band(project, req: dict, rec: dict) -> dict:
         "id": req["id"],
         "what": f"Let this through once: {rec['what']}",
         "answer": (f"A safeguard you approved stopped this session: {rec['what']}. The session says it is wrong "
-                   f"here. Reason given: {req['why']}. Approving sets it aside for {mins} minutes in "
-                   f"{Path(project).name}; then it enforces again."),
+                   f"here. Reason given: {req['why']}. Approving lets the next thing it stops in this session "
+                   f"through, once; unused, it lapses after {mins} minutes."),
         "explained": ("## What this is\n\nA safeguard you approved earlier stopped something this session was "
                       f"doing.\n\n## The safeguard\n\n{rec['what']}.\n\n## Why the session asks\n\n{req['why']}\n\n"
-                      f"## What approving does\n\nThe safeguard steps aside for {mins} minutes in this project, "
-                      "then enforces again. Each time you let one through is counted; three times and it is "
-                      "listed for review as noisy."),
+                      "## What approving does\n\nThe next thing the safeguard stops in this session goes through, "
+                      "once. Other sessions stay covered, and the one after that is stopped again. Unused, the "
+                      f"permission lapses after {mins} minutes. Each time you let one through is counted; three "
+                      "times and it is listed for review as noisy."),
         "full_answer": (f"Safeguard {rec['id']} ({rec['kind'].replace('_', ' ')}, {rec['class']}). The session "
                         f"gave this reason: {req['why']}. Leave it unapproved and the safeguard keeps holding."),
     }
@@ -993,9 +994,43 @@ def _active(reg: dict, kind: str) -> list:
     return [r for r in reg["safeguards"].values() if r["state"] == "active" and r["kind"] == kind]
 
 
-def _set_aside(reg: dict, sg_id: str, now: float) -> bool:
-    return any(o.get("sg") == sg_id and o["state"] == "granted" and float(o.get("until") or 0) > now
-               for o in reg["overrides"].values())
+def _set_aside(reg: dict, sg_id: str, now: float, session_id: str = "") -> Optional[str]:
+    """The id of a granted, unused override of *sg_id* for *session_id*, or
+    None.  "Let it through once" is one use, in the session that asked, before
+    it lapses (``OVERRIDE_SECONDS``); a call with no session is never let
+    through."""
+    if not session_id:
+        return None
+    for oid, o in reg["overrides"].items():
+        if o.get("sg") == sg_id and o["state"] == "granted" and o.get("session") == session_id \
+                and float(o.get("until") or 0) > now:
+            return oid
+    return None
+
+
+def _let_through(project, reg: dict, rec_ids: list, now: float, session_id: str) -> bool:
+    """True when every one of *rec_ids* has an override for this session, and
+    then each is used up (recorded as ``used``), under the record's lock so
+    two calls at once cannot both spend one."""
+    oids = [_set_aside(reg, i, now, session_id) for i in rec_ids]
+    if not rec_ids or not all(oids):
+        return False
+    spent = []
+
+    def change(fresh):
+        for oid in oids:
+            o = fresh["overrides"].get(oid)
+            if not o or o["state"] != "granted":
+                return
+        for oid in oids:
+            fresh["overrides"][oid].update(state="used", used_at=round(now, 1))
+            spent.append(oid)
+    update(project, change)
+    if len(spent) != len(oids):
+        return False
+    for oid in spent:
+        log_event(project, reg["overrides"][oid].get("sg", ""), "override_used", session=session_id, request=oid)
+    return True
 
 
 def _timed(project, sg_id: str, seconds: float) -> None:
@@ -1067,9 +1102,11 @@ def refusal_text(rec: dict, why: str) -> str:
             f"summary then carries the button. If the user already approved that, run {command()} sync and try again.")
 
 
-def guard_decide(tool_name: str, tool_input, cwd: str = "") -> Optional[str]:
+def guard_decide(tool_name: str, tool_input, cwd: str = "", session_id: str = "") -> Optional[str]:
     """A reason to refuse this tool call, or None.  Asked on every call of
-    every session, so a project with nothing on record costs one lookup."""
+    every session, so a project with nothing on record costs one lookup.
+    *session_id* is the calling session: only its own override lets a call
+    through, once."""
     if not on():
         return None
     found = _project_for(cwd)
@@ -1097,11 +1134,10 @@ def guard_decide(tool_name: str, tool_input, cwd: str = "") -> Optional[str]:
     ids = [r["id"] for r, _w in hits]
     for rec, _why in hits:
         _fired(project, rec, "tool", [i for i in ids if i != rec["id"]], mark)
-    now = time.time()
-    for rec, why in hits:
-        if not _set_aside(reg, rec["id"], now):
-            return refusal_text(rec, why)
-    return None
+    if _let_through(project, reg, ids, time.time(), session_id):
+        return None
+    rec, why = hits[0]
+    return refusal_text(rec, why)
 
 
 def _rel(project, path: str) -> Optional[str]:
@@ -1169,8 +1205,9 @@ def stop_findings(card, message: str, facts, session_id: str = "") -> list:
     ids = [r["id"] for r, _w in hits]
     for rec, _why in hits:
         _fired(project, rec, "stop", [i for i in ids if i != rec["id"]], mark, session_id)
-    now = time.time()
-    return [refusal_text(rec, why) for rec, why in hits if not _set_aside(reg, rec["id"], now)]
+    if _let_through(project, reg, ids, time.time(), session_id):
+        return []
+    return [refusal_text(rec, why) for rec, why in hits]
 
 
 # ── The two rules that start by recording ──────────────────────────────────

@@ -10,6 +10,8 @@
  *                      stack above the composer with the reason and two
  *                      buttons, Relaunch and Leave it, and the same attention
  *                      ping a stalled session gets (VNNotify.attention).
+ *                      Relaunch past a step that cannot be undone asks once
+ *                      more, naming the step (_relaunch).
  *   job_registry_error the registry file cannot be read.  A plain error toast.
  *
  * The job list and each log tail live under System → Durable Jobs for
@@ -33,9 +35,44 @@
     else if (typeof _layoutFloats === 'function') _layoutFloats();
   }
 
-  function _post(url) {
-    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+  function _post(url, body) {
+    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { j._status = r.status; return j; }); });
+  }
+
+  // The second question before a job is relaunched past a step that cannot
+  // be undone.  It names the job and the step, as text, never as markup.
+  // Resolves true only on a yes; a page with no way to ask answers no.
+  function _askPastStep(name, step, seen) {
+    var passed = seen === false
+      ? 'may have passed a step that cannot be undone (its log cannot be read):'
+      : 'already passed a step that cannot be undone:';
+    var after = 'Relaunching runs the job\'s command again, so that step can happen a second time.';
+    if (typeof showConfirm === 'function') {
+      return showConfirm('Relaunch past this step?',
+        '<p><strong>' + _esc(name) + '</strong> ' + passed + '</p><p><code>' + _esc(step) + '</code></p><p>' + after + '</p>',
+        { danger: true, confirmText: 'Relaunch anyway', cancelText: 'Cancel' });
+    }
+    if (typeof window.confirm === 'function') {
+      return Promise.resolve(window.confirm(name + ' ' + passed + '\n\n' + step + '\n\n' + after));
+    }
+    return Promise.resolve(false);
+  }
+
+  // A person's relaunch.  The server does not relaunch a job past a step
+  // that cannot be undone on the first ask: it answers with the step's name.
+  // The person is then asked once more with that name in front of them, and
+  // only a yes sends the relaunch again, carrying the name they were shown.
+  // The answer has `asked` when the question was put and `cancelled` on a no.
+  function _relaunch(jobId, name) {
+    var url = '/api/jobs/' + encodeURIComponent(jobId) + '/relaunch';
+    return _post(url).then(function (j) {
+      if (!j || !j.needs_confirm) return j || {};
+      return _askPastStep(name || jobId, j.step || '', j.step_seen).then(function (yes) {
+        if (!yes) return { ok: false, asked: true, cancelled: true };
+        return _post(url, { past_step: j.step }).then(function (k) { k.asked = true; return k; });
+      });
+    });
   }
 
   function _dismiss(jobId) {
@@ -84,6 +121,7 @@
     el.className = 'vn-job-toast';
     el.setAttribute('data-job-id', jobId);
     el.setAttribute('data-vn-where', '1');   // drawn by a copy that names where it came from
+    el.setAttribute('data-vn-ask', '1');     // and by a copy whose Relaunch asks before a step is repeated
 
     var head = document.createElement('div');
     head.className = 'vn-job-toast-head';
@@ -161,7 +199,11 @@
     relaunch.addEventListener('click', function (ev) {
       ev.stopPropagation();
       relaunch.disabled = leave.disabled = true;
-      _post('/api/jobs/' + encodeURIComponent(jobId) + '/relaunch').then(function (j) {
+      _relaunch(jobId, data.name).then(function (j) {
+        if (j.cancelled) {               // the person said no: the card stays as it was
+          relaunch.disabled = leave.disabled = false;
+          return;
+        }
         if (typeof showToast === 'function') showToast(j.ok ? 'Relaunched ' + (data.name || jobId) : 'Relaunch failed: ' + (j.error || j._status), !j.ok);
         _dismiss(jobId);
       }).catch(function (e) {
@@ -311,6 +353,9 @@
   async function openDurableJobs() {
     var overlay = document.getElementById('pm-overlay');
     if (!overlay) return;
+    // A dialog that just closed empties this window a moment later: stop
+    // that, or the list opened right after an answer would be wiped.
+    if (typeof _pmCloseTimer !== 'undefined' && _pmCloseTimer) { clearTimeout(_pmCloseTimer); _pmCloseTimer = null; }
     overlay.innerHTML = '<div class="pm-card pm-enter" style="max-width:640px;"><h2 class="pm-title">Durable Jobs</h2>' +
       '<div class="pm-body"><div class="vn-job-intro">Long jobs launched through VibeNode. They come back by themselves after a restart; one asks for you only when it cannot decide alone.</div>' +
       '<div id="vn-job-list"><span class="spinner"></span> Loading…</div></div>' +
@@ -345,9 +390,11 @@
         });
       } else if (e.target.classList.contains('vn-job-relaunch-btn')) {
         e.target.disabled = true;
-        _post('/api/jobs/' + encodeURIComponent(id) + '/relaunch').then(function (j) {
-          if (typeof showToast === 'function') showToast(j.ok ? 'Relaunched' : 'Relaunch failed: ' + (j.error || ''), !j.ok);
-          return refresh();
+        var named = row.querySelector('.vn-job-name');
+        _relaunch(id, named ? named.textContent : id).then(function (j) {
+          if (!j.cancelled && typeof showToast === 'function') showToast(j.ok ? 'Relaunched' : 'Relaunch failed: ' + (j.error || ''), !j.ok);
+          // The second question took this window's place: open the list again.
+          return j.asked ? openDurableJobs() : refresh();
         });
       }
     });
@@ -365,9 +412,10 @@
   }
 
   // A notice drawn by an older copy of this file (a tab open across an
-  // update) has no project or session line: draw it again with this copy.
+  // update) has no project or session line, or a Relaunch button that does
+  // not ask before a step is repeated: draw it again with this copy.
   function upgradeCards() {
-    document.querySelectorAll('.vn-job-toast:not([data-vn-where])').forEach(function (old) {
+    document.querySelectorAll('.vn-job-toast:not([data-vn-ask])').forEach(function (old) {
       var id = old.getAttribute('data-job-id');
       if (!id) return;
       fetch('/api/jobs/' + encodeURIComponent(id)).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {

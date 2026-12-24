@@ -24,7 +24,9 @@ is not sent when the record cannot be written or cannot be read, and a read
 by mark alone then needs the chat's address.  Both routes refuse when the
 page is not on chatgpt.com or shows another chat than the one given, and a
 send looks again after the message went: no answer is read from a page that
-has left the message's chat.
+has left the message's chat.  A send also refuses, before anything is typed,
+when the page does not show an account as signed in: a visitor's page has a
+message box of its own.
 
 All browser work runs in the request thread (Flask is in async_mode='threading',
 so Playwright's sync API is safe here) and is serialized by a lock in

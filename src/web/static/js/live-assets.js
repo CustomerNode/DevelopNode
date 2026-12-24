@@ -190,9 +190,13 @@
     try {
       if (want.enc === _ALL) localStorage.setItem('vnAllProjects', '1');
       else { localStorage.removeItem('vnAllProjects'); localStorage.setItem('activeProject', want.enc); }
-      if (want.chip) {
-        let all = {};
-        try { all = JSON.parse(localStorage.getItem('vnSessionFilters') || '{}') || {}; } catch (_e) { all = {}; }
+      let all = {};
+      try { all = JSON.parse(localStorage.getItem('vnSessionFilters') || '{}') || {}; } catch (_e) { all = {}; }
+      if (!want.chip) {
+        // The row itself opens all of the project's sessions.
+        delete all[want.enc];
+        localStorage.setItem('vnSessionFilters', JSON.stringify(all));
+      } else {
         all[want.enc] = [want.chip];
         localStorage.setItem('vnSessionFilters', JSON.stringify(all));
         localStorage.setItem('sortMode', 'date');

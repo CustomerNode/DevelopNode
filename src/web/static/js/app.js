@@ -817,7 +817,7 @@ function _renderProjectOverlay(fromStatus) {
   });
   // Event delegation for project items
   const _allItem = list.querySelector('.project-item-all');
-  if (_allItem) _allItem.onclick = () => selectProjectFromOverlay(VNAllProjects.ALL);
+  if (_allItem) _allItem.onclick = () => { _dropProjectFilter(VNAllProjects.ALL); selectProjectFromOverlay(VNAllProjects.ALL); };
   // The arrow beside All projects folds open its projects, each with its own
   // counts and a tick that puts it in or out of the row's total.
   const _fold = list.querySelector('.project-item-all .ap-fold');
@@ -848,7 +848,12 @@ function _renderProjectOverlay(fromStatus) {
     const enc = item.dataset.encoded;
     const name = item.dataset.name;
     // In Edit order a tap never opens a project (nor the one a drag just let go).
-    item.onclick = () => { if (_projEditing || item._dragged) return; selectProjectFromOverlay(enc); };
+    // The row (not a count) opens ALL its sessions: drop a filter an earlier count tap left.
+    item.onclick = () => {
+      if (_projEditing || item._dragged) return;
+      if (!(window.VNAllProjects && VNAllProjects.choosing && VNAllProjects.choosing())) _dropProjectFilter(enc);
+      selectProjectFromOverlay(enc);
+    };
     item.querySelector('.project-rename-btn').onclick = e => { e.stopPropagation(); renameProjectOverlay(enc, name); };
     item.querySelector('.project-delete-btn').onclick = e => { e.stopPropagation(); deleteProjectOverlay(enc, name); };
     // Right-click offers the same Rename and Delete as the row's hover buttons,
@@ -3636,6 +3641,16 @@ function toggleSessionFilter(chip) {
   try { localStorage.setItem(_SESSION_FILTERS_KEY, JSON.stringify(all)); } catch (e) { /* private mode */ }
   _resetSessionWindow();
   filterSessions();
+}
+
+/** Drop the saved filter of one project (or All projects): opening a
+ *  project by its name shows all of it, whatever count was tapped before. */
+function _dropProjectFilter(key) {
+  if (!key) return;
+  const all = _readAllSessionFilters();
+  if (!(key in all)) return;
+  delete all[key];
+  try { localStorage.setItem(_SESSION_FILTERS_KEY, JSON.stringify(all)); } catch (e) { /* private mode */ }
 }
 
 /** "Show all sessions" in the funnel menu: drop every filter for this project. */

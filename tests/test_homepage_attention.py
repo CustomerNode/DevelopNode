@@ -345,3 +345,46 @@ def test_a_tab_on_old_code_turns_the_tap_into_a_reload_that_lands_filtered(brows
         assert got == {"reloaded": True, "all": "1", "filt": ["needs"], "sort": "date", "asc": "false"}, got
     finally:
         app.close()
+
+
+@pytest.mark.slow
+def test_opening_a_project_by_name_shows_all_its_sessions(browser):
+    """Tapping a count (Working, 0 of them) saves that filter for the project.
+    Opening the project itself afterwards (Open, a double-click on its row,
+    the Projects window row) must show ALL its sessions, never the empty list
+    the old filter leaves; a count still opens filtered."""
+    other = "-home-test-other"
+    projects = [{"encoded": PROJECT, "display": CWD, "custom_name": "", "session_count": 4, "active": True},
+                {"encoded": other, "display": "/home/test/other", "custom_name": "Other", "session_count": 9, "active": False}]
+    app = _home(browser, _sessions(4), routes={"/api/projects": lambda req: (200, projects)})
+    try:
+        app.page.wait_for_function("document.getElementById('hd-open') !== null", timeout=5000)
+        filt = "(e) => (JSON.parse(localStorage.getItem('vnSessionFilters') || '{}'))[e]"
+        # The open project: a Working filter is left over; Open shows all 4.
+        app.eval("(e) => localStorage.setItem('vnSessionFilters', JSON.stringify({[e]: ['working']}))", PROJECT)
+        app.eval("() => document.getElementById('hd-open').click()")
+        assert app.eval(filt, PROJECT) is None
+        app.page.wait_for_function(
+            "document.querySelectorAll('#session-list .session-item, #workforce-grid .wf-card:not(.vn-sit-peek)').length === 4",
+            timeout=5000)
+        # Another project: Open and a double-click drop its filter too.
+        app.eval("() => { window.__switched = null; window.selectProjectFromOverlay = (e) => { window.__switched = e; }; }")
+        app.eval("(e) => localStorage.setItem('vnSessionFilters', JSON.stringify({[e]: ['needs']}))", other)
+        app.eval("(e) => _hpOpenProject(e)", other)
+        assert app.eval("() => window.__switched") == other
+        assert app.eval(filt, other) is None
+        app.eval("(e) => localStorage.setItem('vnSessionFilters', JSON.stringify({[e]: ['needs']}))", other)
+        app.eval("(e) => document.querySelector('.hd-proj[data-enc=\"' + e + '\"]').dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))", other)
+        assert app.eval(filt, other) is None
+        # A count still opens with its filter on.
+        app.eval("(e) => _hpOpenFiltered(e, 'working')", other)
+        assert app.eval(filt, other) == ["working"]
+        # The Projects window row (not a count) drops it as well.
+        app.eval("() => openProjectOverlay()")
+        app.page.wait_for_function("(e) => document.querySelector('#project-list .project-item[data-encoded=\"' + e + '\"]') !== null",
+                                   arg=other, timeout=5000)
+        app.eval("(e) => document.querySelector('#project-list .project-item[data-encoded=\"' + e + '\"]').click()", other)
+        assert app.eval(filt, other) is None
+        assert not app.errors, app.errors
+    finally:
+        app.close()

@@ -717,9 +717,18 @@ function _hpChoose(enc) {
     _hpLoadDetail(true);
   }
 }
-/** Open: the project's sessions (switching project when it is another one). */
-function _hpOpenProject(enc) {
-  if (!enc || enc === _hpActiveEnc()) { if (typeof setViewMode === 'function') setViewMode('sessions'); return; }
+/** Open: ALL the project's sessions (switching project when it is another
+ *  one).  A filter left by an earlier count tap ("Working", 0 of them) is
+ *  dropped, or the list opens empty.  _hpOpenFiltered keeps its own filter. */
+function _hpOpenProject(enc, keepFilter) {
+  if (!enc) return;
+  if (!keepFilter) _hpDropFilter(enc);
+  if (enc === _hpActiveEnc()) {
+    if (typeof _resetSessionWindow === 'function') _resetSessionWindow();
+    if (typeof setViewMode === 'function') setViewMode('sessions');
+    if (typeof filterSessions === 'function') filterSessions();
+    return;
+  }
   _hpSel = null;
   if (typeof selectProjectFromOverlay === 'function') selectProjectFromOverlay(enc);
 }
@@ -727,9 +736,20 @@ function _hpOpenProject(enc) {
  *  with only that filter on; All (chip null) opens them with no filter.  The filter is written under the key the session
  *  list will read once the project is open (another project turns All
  *  projects off, so its own folder name). */
+/** The key the session list reads a project's filter under once it is open. */
+function _hpFilterKey(enc) {
+  return enc === _hpActiveEnc() && window.VNAllProjects ? VNAllProjects.settingsKey() : enc;
+}
+function _hpDropFilter(enc) {
+  try {
+    const all = JSON.parse(localStorage.getItem('vnSessionFilters') || '{}') || {};
+    delete all[_hpFilterKey(enc)];
+    localStorage.setItem('vnSessionFilters', JSON.stringify(all));
+  } catch (e) { /* private mode: nothing saved to drop */ }
+}
 function _hpOpenFiltered(enc, chip) {
   if (!enc) return;
-  const key = enc === _hpActiveEnc() && window.VNAllProjects ? VNAllProjects.settingsKey() : enc;
+  const key = _hpFilterKey(enc);
   try {
     const all = JSON.parse(localStorage.getItem('vnSessionFilters') || '{}') || {};
     if (chip) all[key] = [chip]; else delete all[key];   // All: no filter
@@ -738,7 +758,7 @@ function _hpOpenFiltered(enc, chip) {
   if (typeof _resetSessionWindow === 'function') _resetSessionWindow();
   // A count (Needs you, Working) opens its newest session beside the list.
   if (chip && typeof _requestFilterOpenFirst === 'function') _requestFilterOpenFirst();
-  _hpOpenProject(enc);
+  _hpOpenProject(enc, true);
   if (typeof filterSessions === 'function') filterSessions();
 }
 /** A total in the Home banner (Needs you, Working): every project's sessions

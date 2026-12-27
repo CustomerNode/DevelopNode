@@ -178,6 +178,19 @@ def facts_for(session_id: str, cwd: str = "", extra_user: str = ""):
         return None
 
 
+def ended_waiting_on_background(session_id: str, cwd: str = "") -> bool:
+    """``handoff_evidence.ended_waiting_on_background`` for a session read
+    from its history on disk (the session need not be running).  False when
+    the history is missing or cannot be read."""
+    if not session_id:
+        return False
+    try:
+        from engine import handoff_evidence as ev
+        return ev.ended_waiting_on_background(_entries(session_id, cwd))
+    except Exception:
+        return False
+
+
 def freeform_on() -> bool:
     """Whether this CLI's session captured Freeform ON (the engine sets the
     environment name when it launches the CLI).  Advisory: the stop re-judges

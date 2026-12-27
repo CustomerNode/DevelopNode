@@ -35,6 +35,18 @@ RECOVERY_CONTINUE_PROMPT = (
     "[VibeNode] The computer shut down or the Session Engine stopped while "
     "you were in the middle of this. Continue from where you left off.")
 
+# Sent to a session that had ENDED its turn and was waiting on background
+# work it launched (a command, an agent, a monitor, a scheduled check-in)
+# when the computer went down.  That work died with the shutdown and can
+# never report back, so without this message the session waits for ever
+# under a summary that still says it is working.
+RECOVERY_BACKGROUND_PROMPT = (
+    "[VibeNode] The computer shut down or the Session Engine stopped while "
+    "you were waiting on background work you had started (a command, an "
+    "agent, a monitor or a scheduled check-in). That work did not survive. "
+    "Check what it finished, start again whatever is still needed, and "
+    "continue from where you left off.")
+
 # States that mean a session was in active use before the last shutdown.
 # These are the states we "remember" across a restart so the UI can mark the
 # session as previously-active instead of collapsing it to a generic
@@ -228,6 +240,7 @@ class SessionRegistry:
         mark_inbox_dirty_fn: Optional[Callable[[str], bool]] = None,
         skip_sids: Optional[set] = None,
         armed_sids: Optional[set] = None,
+        waiting_on_background_fn: Optional[Callable[[str, str], bool]] = None,
     ) -> None:
         """Recover sessions that were active before a crash.
 
@@ -252,6 +265,13 @@ class SessionRegistry:
             auto-retry or usage-limit continue (``session_durable.
             armed_session_ids``).  Relaunched even when they were idle at the
             restart (within ``ARMED_RECOVERY_AGE``), so the timer fires.
+        waiting_on_background_fn: ``(session_id, cwd) -> bool``, True when the
+            session's history ends with it waiting on background work it
+            launched (``handoff_evidence.ended_waiting_on_background``).  An
+            idle session for which it is True is relaunched with
+            ``RECOVERY_BACKGROUND_PROMPT``: the shutdown killed that work, so
+            nothing would ever wake the session.  Without it idle sessions
+            are never relaunched.
         """
         if max_age is None:
             max_age = MAX_RECOVERY_AGE
@@ -348,7 +368,16 @@ class SessionRegistry:
             except Exception as _qerr:
                 logger.warning("Could not read queue file for recovery: %s", _qerr)
 
-            for sid, meta in sessions.items():
+            # Sessions cut off mid-task come back first: telling whether an
+            # idle one was waiting on background work reads its whole history
+            # from disk, and that must not delay the others.
+            mid_task_states = ("working", "waiting", "starting")
+            ordered = sorted(
+                sessions.items(),
+                key=lambda kv: 0 if isinstance(kv[1], dict)
+                and kv[1].get("state") in mid_task_states else 1)
+
+            for sid, meta in ordered:
                 if sid in skip_sids:
                     logger.info("Not recovering %s: re-attached to its live "
                                 "Session Host", sid)
@@ -360,10 +389,15 @@ class SessionRegistry:
                 # be delivered.  Pure-idle sessions with no queue are skipped
                 # — the user isn't expecting them to do anything until they
                 # send a new message (which auto-resumes them via the
-                # send_message fallback path).
-                if state not in ("working", "waiting", "starting") \
+                # send_message fallback path).  The one exception is an idle
+                # session that was waiting on background work it launched:
+                # that is decided below, once the cheap checks have passed.
+                idle_check = False
+                if state not in mid_task_states \
                         and sid not in queued_sids and not armed:
-                    continue
+                    if state != "idle" or waiting_on_background_fn is None:
+                        continue
+                    idle_check = True
 
                 # Never recover planner sessions
                 if meta.get("session_type") == "planner":
@@ -372,9 +406,12 @@ class SessionRegistry:
                 last_activity = meta.get("last_activity", 0) or 0
                 age = last_alive - last_activity
                 if age > (max(max_age, ARMED_RECOVERY_AGE) if armed else max_age):
-                    logger.info(
-                        "Skipping stale session %s (%.0f min old)", sid, age / 60
-                    )
+                    # Most idle entries are old dormant ones carried forward
+                    # for display: not worth a log line each.
+                    if not idle_check:
+                        logger.info(
+                            "Skipping stale session %s (%.0f min old)", sid, age / 60
+                        )
                     continue
 
                 name = meta.get("name", "")
@@ -387,10 +424,24 @@ class SessionRegistry:
                 # the session), do NOT recover it — that would undo the delete.
                 jsonl_path = store.find_session_path(sid, cwd=cwd)
                 if not jsonl_path:
-                    logger.info(
-                        "Skipping recovery of %s — .jsonl file was deleted", sid
-                    )
+                    if not idle_check:
+                        logger.info(
+                            "Skipping recovery of %s — .jsonl file was deleted", sid
+                        )
                     continue
+
+                if idle_check:
+                    # A failed read must never take the rest of recovery down
+                    # with it, and an idle session we cannot read stays idle.
+                    try:
+                        waiting = bool(waiting_on_background_fn(sid, cwd))
+                    except Exception as e:
+                        logger.debug(
+                            "Could not tell whether %s was waiting on "
+                            "background work: %s", sid, e)
+                        waiting = False
+                    if not waiting:
+                        continue
 
                 # Repair incomplete assistant turns so --resume doesn't choke.
                 # If the daemon was killed mid-response, the last .jsonl entry
@@ -399,7 +450,10 @@ class SessionRegistry:
                 store.repair_incomplete_turn(sid, cwd=cwd)
 
                 logger.info(
-                    "Recovering session %s (%s) from registry", sid, name or "unnamed"
+                    "Recovering session %s (%s) from registry%s", sid,
+                    name or "unnamed",
+                    ": it was waiting on background work the shutdown ended"
+                    if idle_check else "",
                 )
 
                 # Subsessions: read parent
@@ -430,9 +484,14 @@ class SessionRegistry:
                 # its last summary still said Working.  "waiting" is an open
                 # permission prompt (reported as lost by SessionDurable), and a
                 # queued or armed session is driven by its queue or timer, so
-                # those reconnect only.
-                prompt = RECOVERY_CONTINUE_PROMPT if state in (
-                    "working", "starting") else ""
+                # those reconnect only.  An idle session that was waiting on
+                # background work is told that work is gone.
+                if state in ("working", "starting"):
+                    prompt = RECOVERY_CONTINUE_PROMPT
+                elif idle_check:
+                    prompt = RECOVERY_BACKGROUND_PROMPT
+                else:
+                    prompt = ""
                 # Use start_session with resume=True to reconnect via SDK --resume
                 result = start_session_fn(
                     session_id=sid,

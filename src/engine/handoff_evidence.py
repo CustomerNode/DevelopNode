@@ -212,6 +212,50 @@ def _background_live(entries: list, last_human: int) -> bool:
     return bool(out) or anonymous > 0 or wake_live
 
 
+def ended_waiting_on_background(entries) -> bool:
+    """The session's history ENDS with it waiting on background work it
+    launched: nothing was said to it and it did nothing after that.
+
+    Read when the computer went down under an idle session
+    (``SessionRegistry.recover_sessions``).  The shutdown killed that work,
+    so it can never report back and the session would wait for ever.  All
+    three must hold:
+
+    * The last thing in the history is the session's own message.  A later
+      message started a turn of its own, and a history that ends inside a
+      turn (a tool call, a result) was cut off or stopped by the user, which
+      is never this case.
+    * That message says it is waiting on its own work: a "working" card, or,
+      from a session that writes no cards, wording that names background
+      work (``silent_wait.says_waiting_on_background``).  Work left running
+      under any other ending (a server started for the user, say) is not
+      something the session was waiting on.
+    * Something it launched had not reported back (``_background_live``).
+    """
+    entries = list(entries or ())
+    last = -1
+    for i in range(len(entries) - 1, -1, -1):
+        if getattr(entries[i], "kind", "") not in ("system", "stream"):
+            last = i
+            break
+    if last < 0 or getattr(entries[last], "kind", "") != "asst":
+        return False
+    text = getattr(entries[last], "text", "") or ""
+    if "```handoff" in text:
+        from engine import handoff_rules  # local: handoff_rules imports this module
+        card, _, err = handoff_rules.extract(text)
+        if err or not isinstance(card, dict) or card.get("type") != "working":
+            return False
+    else:
+        from engine import silent_wait
+        if not silent_wait.says_waiting_on_background(text):
+            return False
+    human = [i for i, e in enumerate(entries)
+             if getattr(e, "kind", "") == "user" and not _automated(e)
+             and _is_request(clean_request(getattr(e, "text", "")))]
+    return _background_live(entries, human[-1] if human else -1)
+
+
 def working_problems(card: dict, facts: TurnFacts) -> list:
     """A "working" card says background work is running; the session's own
     calls must show some."""

@@ -605,3 +605,53 @@ def test_a_launch_without_an_id_still_pairs_with_a_notice():
     bare = tool("Bash", "bash render_all.sh", "Command running in background with ID")
     assert _working_faults(bare) == []
     assert _working_faults(bare, user("<task-notification><status>completed</status></task-notification>"))
+
+
+# ── A history that ends waiting on background work ───────────────────────
+# Read when the computer went down under an idle session: the work it was
+# waiting on died with the shutdown, so the session is told to carry on.
+
+_WAITING = asst(msg({"type": "working", "title": "Render run"}))
+
+
+def test_a_history_ending_on_a_working_card_with_work_out_was_waiting():
+    assert ev.ended_waiting_on_background(entries(user("render every page"), RENDER, _WAITING))
+    # A trailing system line (turn timing, a stream marker) changes nothing.
+    assert ev.ended_waiting_on_background(
+        entries(user("render every page"), RENDER, _WAITING, E(kind="system", text="Turn took 4s")))
+
+
+def test_a_scheduled_check_in_counts_as_work_out():
+    wake = tool("ScheduleWakeup", "check the render in 20 minutes", "Scheduled.")
+    assert ev.ended_waiting_on_background(entries(user("render every page"), wake, _WAITING))
+
+
+def test_work_left_running_under_another_ending_is_not_waited_on():
+    # A server started for the user and a Done card: nothing to carry on with.
+    done = asst(msg({"type": "done", "title": "Preview server"}))
+    assert not ev.ended_waiting_on_background(entries(user("start the preview"), RENDER, done))
+
+
+def test_a_working_card_with_nothing_out_was_not_waiting():
+    assert not ev.ended_waiting_on_background(
+        entries(user("render every page"), RENDER, _final("bren7"), _WAITING))
+
+
+def test_a_history_that_does_not_end_on_the_sessions_own_message_was_not_waiting():
+    # The job reported back (a turn of its own began), or a turn was cut off
+    # inside a tool call: mid-turn recovery or the user's stop, never this.
+    assert not ev.ended_waiting_on_background(
+        entries(user("render every page"), RENDER, _WAITING, _final("bren7")))
+    assert not ev.ended_waiting_on_background(
+        entries(user("render every page"), RENDER, _WAITING, user("stop, do it differently")))
+    assert not ev.ended_waiting_on_background(
+        entries(user("render every page"), RENDER, _WAITING, tool("Bash", "ls", "a b")))
+    assert not ev.ended_waiting_on_background([])
+
+
+def test_a_session_without_cards_is_read_by_its_wording():
+    said = asst("The render is still running in the background; I will report when it finishes.")
+    assert ev.ended_waiting_on_background(entries(user("render every page"), RENDER, said))
+    asked = asst("Rendered page 1. Waiting on your pick for the cover.")
+    assert not ev.ended_waiting_on_background(entries(user("render every page"), RENDER, asked))
+

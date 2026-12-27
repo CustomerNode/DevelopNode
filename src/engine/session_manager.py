@@ -1031,6 +1031,13 @@ class SessionManager:
             _armed = _sd.armed_session_ids()
         except Exception:
             _armed = set()
+        # An idle session that was waiting on background work it launched is
+        # recovered too: the shutdown ended that work, so nothing else would
+        # ever wake it.  Read from its history on disk.
+        try:
+            from engine.handoff_check import ended_waiting_on_background as _bg_wait
+        except Exception:
+            _bg_wait = None
         threading.Thread(
             target=lambda: self._reg.recover_sessions(
                 self.start_session,
@@ -1038,6 +1045,7 @@ class SessionManager:
                 mark_inbox_dirty_fn=self.mark_inbox_dirty,
                 skip_sids=set(self._host_attached),
                 armed_sids=_armed,
+                waiting_on_background_fn=_bg_wait,
             ),
             daemon=True,
             name="session-recovery"

@@ -519,6 +519,99 @@ class TestRecoverSessions:
         # Drawn in the chat as an automated message, never as the owner's.
         assert automated_source(RECOVERY_CONTINUE_PROMPT)
 
+    def test_an_idle_session_waiting_on_background_work_is_told_it_is_gone(self, tmp_path):
+        """A session that ended its turn waiting on a command, an agent or a
+        scheduled check-in is idle, and the shutdown killed what it waited
+        on.  It is relaunched and told so; a plain idle session stays asleep."""
+        from engine.session_registry import RECOVERY_BACKGROUND_PROMPT
+        from shared.transcripts import automated_source
+        reg = SessionRegistry()
+        registry_file = tmp_path / "registry.json"
+        now = time.time()
+        _write_registry(registry_file, {
+            "sess-bg": {"name": "B", "state": "idle", "cwd": "/tmp",
+                        "model": "", "last_activity": now},
+            "sess-idle": {"name": "I", "state": "idle", "cwd": "/tmp",
+                          "model": "", "last_activity": now},
+        })
+        start_fn = MagicMock(return_value={"ok": True})
+        asked = []
+
+        def waiting(sid, cwd):
+            asked.append((sid, cwd))
+            return sid == "sess-bg"
+
+        with patch('engine.session_registry.REGISTRY_PATH', registry_file):
+            reg.recover_sessions(start_fn, self._make_mock_store(), max_age=3600,
+                                 waiting_on_background_fn=waiting)
+        assert sorted(sid for sid, _ in asked) == ["sess-bg", "sess-idle"]
+        assert all(cwd == os.path.normpath("/tmp") for _, cwd in asked)
+        assert len(start_fn.call_args_list) == 1
+        kw = start_fn.call_args_list[0].kwargs
+        assert kw["session_id"] == "sess-bg" and kw["resume"] is True
+        assert kw["prompt"] == RECOVERY_BACKGROUND_PROMPT
+        # Drawn in the chat as an automated message, never as the owner's.
+        assert automated_source(RECOVERY_BACKGROUND_PROMPT)
+
+    def test_idle_histories_are_read_only_when_it_could_matter(self, tmp_path):
+        """Reading a history is the costly step, so it is the last one: an
+        old dormant entry, a planner, a deleted session and a session back
+        on its live host are never read."""
+        reg = SessionRegistry()
+        registry_file = tmp_path / "registry.json"
+        now = time.time()
+        idle = {"state": "idle", "cwd": "/tmp", "model": "", "last_activity": now}
+        _write_registry(registry_file, {
+            "sess-live": dict(idle, name="L"),
+            "sess-old": dict(idle, name="O", last_activity=now - 7200),
+            "sess-plan": dict(idle, name="P", session_type="planner"),
+            "sess-gone": dict(idle, name="G"),
+            "sess-host": dict(idle, name="H"),
+        })
+        store = self._make_mock_store()
+        store.find_session_path.side_effect = \
+            lambda sid, cwd=None: None if sid == "sess-gone" else Path("/fake/s.jsonl")
+        waiting = MagicMock(return_value=False)
+        start_fn = MagicMock(return_value={"ok": True})
+        with patch('engine.session_registry.REGISTRY_PATH', registry_file):
+            reg.recover_sessions(start_fn, store, max_age=3600,
+                                 skip_sids={"sess-host"},
+                                 waiting_on_background_fn=waiting)
+        assert [c.args[0] for c in waiting.call_args_list] == ["sess-live"]
+        start_fn.assert_not_called()
+        # Nothing is repaired in a history that is only being looked at.
+        store.repair_incomplete_turn.assert_not_called()
+
+    def test_a_history_that_cannot_be_read_never_stops_recovery(self, tmp_path):
+        """Sessions cut off mid-turn come back first, and a failure reading
+        an idle session's history leaves that session idle and the rest of
+        recovery untouched."""
+        from engine.session_registry import RECOVERY_CONTINUE_PROMPT
+        reg = SessionRegistry()
+        registry_file = tmp_path / "registry.json"
+        now = time.time()
+        _write_registry(registry_file, {
+            "sess-idle": {"name": "I", "state": "idle", "cwd": "/tmp",
+                          "model": "", "last_activity": now},
+            "sess-w": {"name": "W", "state": "working", "cwd": "/tmp",
+                       "model": "", "last_activity": now},
+        })
+        order = []
+
+        def start_fn(**kw):
+            order.append(("start", kw["session_id"], kw["prompt"]))
+            return {"ok": True}
+
+        def waiting(sid, cwd):
+            order.append(("read", sid))
+            raise OSError("history unreadable")
+
+        with patch('engine.session_registry.REGISTRY_PATH', registry_file):
+            reg.recover_sessions(start_fn, self._make_mock_store(), max_age=3600,
+                                 waiting_on_background_fn=waiting)
+        assert order == [("start", "sess-w", RECOVERY_CONTINUE_PROMPT),
+                         ("read", "sess-idle")]
+
     def test_skips_planner_sessions(self, tmp_path):
         """Planner sessions are never recovered.
 

@@ -237,7 +237,11 @@ def test_the_band_is_held_to_the_record_when_the_folder_is_not_known(box):
 
 def test_a_project_reached_through_a_link_is_the_same_project(box):
     link = box.tmp / "shop-link"
-    link.symlink_to(box.project, target_is_directory=True)
+    try:
+        link.symlink_to(box.project, target_is_directory=True)
+    except OSError:                       # Windows without the symlink privilege: a junction is a link too
+        import _winapi
+        _winapi.CreateJunction(str(box.project), str(link))
     rec = sg.propose(link, kind="tool_guard", klass="ordinary", what=WHAT_GUARD, session_id=SID,
                      file=box.write("guard.py", GUARD), case=GUARD_CASE)
     assert sg.apply_approvals(link, [rec["id"]], SID) == [(rec["id"], "active")]
@@ -682,7 +686,7 @@ def _notes(box, size=24_500):
     (box.project / "docs").mkdir()
     (box.project / "CLAUDE.md").write_text("# Rules\n\n@docs/notes.md\n@docs/missing.md\n", encoding="utf-8")
     notes = box.project / "docs" / "notes.md"
-    notes.write_text("## A rule\n" + "x" * (size - 10), encoding="utf-8")
+    notes.write_bytes(("## A rule\n" + "x" * (size - 10)).encode())     # exactly size bytes on every system
     sg.ensure_notes(project=box.project)
     return notes
 

@@ -22,6 +22,18 @@ PY = f'"{sys.executable}"'
 DONE = {"type": "done", "title": "Export button", "headline": "Export works"}
 
 
+def sh(path) -> str:
+    """A folder as a shell command names it: forward slashes, which bash reads
+    as the path itself (an unquoted backslash is an escape to bash)."""
+    return Path(path).as_posix()
+
+
+def git_bash(path) -> str:
+    """The same folder as Git Bash writes it on Windows: ``/c/Users/...``."""
+    text = sh(path)
+    return f"/{text[0].lower()}{text[2:]}" if os.name == "nt" and text[1:2] == ":" else text
+
+
 def git(cwd, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_AUTHOR_NAME="Test Person", GIT_AUTHOR_EMAIL="test@example.invalid",
@@ -125,10 +137,14 @@ def test_a_project_without_the_preference_is_left_alone(repo, monkeypatch):
     # Around a here-document: its body is data, the line that starts it is not.
     "cat <<'EOF' > {repo}/src/app.py\nx = 3\nEOF",
     "python - <<'EOF'\nprint(1)\nEOF\nrm src/app.py",
+    # The folder as Git Bash writes it on Windows.
+    "echo x > {git_bash}/src/app.py",
+    "cd {git_bash} && rm src/app.py",
+    "git -C {git_bash} stash",
 ])
 def test_a_shell_command_whose_text_shows_a_write_to_the_shared_folder_is_refused(copies_on, command):
     repo = copies_on
-    assert copy_guard.decide("Bash", {"command": command.format(repo=repo)}, str(repo))
+    assert copy_guard.decide("Bash", {"command": command.format(repo=sh(repo), git_bash=git_bash(repo))}, str(repo))
 
 
 @pytest.mark.parametrize("command", [
@@ -172,20 +188,21 @@ def test_a_shell_command_whose_text_shows_a_write_to_the_shared_folder_is_refuse
 ])
 def test_a_shell_command_that_does_not_is_let_through(copies_on, command):
     repo = copies_on
-    assert copy_guard.decide("Bash", {"command": command.format(repo=repo)}, str(repo)) is None
+    assert copy_guard.decide("Bash", {"command": command.format(repo=sh(repo))}, str(repo)) is None
 
 
 def test_a_command_that_works_in_the_sessions_copy_is_let_through(copies_on):
     repo = copies_on
-    path = wc.mine(repo, SID)["path"]
-    for command in (f"cd {path} && sed -i 's/1/2/' src/app.py && echo done > src/made.py",
+    path, shared = sh(wc.mine(repo, SID)["path"]), sh(repo)
+    for command in (f"cd {git_bash(path)} && rm src/app.py",
+                    f"cd {path} && sed -i 's/1/2/' src/app.py && echo done > src/made.py",
                     f"cd {path} && git checkout -- src/app.py && git stash",
                     f"git -C {path} reset --hard",
                     f"rm {path}/src/app.py",
-                    f'"{sys.executable}" "{wc.__file__}" land --repo "{repo}" --check "pytest -q"'):
+                    f'"{sys.executable}" "{wc.__file__}" land --repo "{shared}" --check "pytest -q"'):
         assert copy_guard.decide("Bash", {"command": command}, str(repo)) is None, command
     # Back in the shared folder after the copy, the same write is refused again.
-    assert copy_guard.decide("Bash", {"command": f"cd {path} && ls; cd {repo} && rm src/app.py"}, str(repo))
+    assert copy_guard.decide("Bash", {"command": f"cd {path} && ls; cd {shared} && rm src/app.py"}, str(repo))
 
 
 def test_the_guard_fails_open(copies_on, monkeypatch):

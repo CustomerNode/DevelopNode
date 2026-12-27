@@ -568,7 +568,7 @@ def test_a_done_marker_with_an_irreversible_step_keeps_the_step_too(w):
 @pytest.mark.parametrize("line", [
     'RESULT {"state": "ok", "processed": ' + "9" * 400 + "}",          # too large for a float
     'RESULT {"state": "ok", "external": ' + "[" * 100_000,             # nested past any limit
-])
+], ids=["too-large-number", "nested-past-any-limit"])   # a 100k-character id cannot go in PYTEST_CURRENT_TEST on Windows
 def test_a_malformed_result_stops_no_other_job(w, line):
     w.register()
     dj.run_job(launch=w.launch, path=w.reg, name="healthy", command="python healthy.py",

@@ -492,7 +492,12 @@ def test_a_later_page_that_merely_never_answered_ends_nothing(cards, watch, cloc
     watch.step()
     silent = cards()
     silent.go_silent()
-    monkeypatch.setattr(aw, "PROBE_TIMEOUT_S", SILENT_TIMEOUT_S)
+    # Only the silent page gets the short wait. The page that answers keeps
+    # the real one: on a loaded parallel run 0.05s can miss a live page, which
+    # would then fall out for a reason this test is not about.
+    real = watch._fetch
+    watch._fetch = lambda url, timeout: real(url, SILENT_TIMEOUT_S if url == silent.url else aw.PROBE_TIMEOUT_S)
+    monkeypatch.setattr(aw, "PROBE_TIMEOUT_S", 2.5)
     watch.register(TITLE, MESSAGE, SOURCE, silent.url)
     for _ in range(3):
         check(watch, clock, aw.CONFIRM_WINDOW_S / 2)

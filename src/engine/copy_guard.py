@@ -50,7 +50,18 @@ _GIT_CHANGES_FILES = ("apply", "checkout", "restore", "reset", "stash", "merge",
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _UNREADABLE = re.compile(r"[$`]")       # a variable or a substitution: its value is not in the text
 _GLOB = re.compile(r"[*?\[]")
+_MSYS_DRIVE = re.compile(r"^/([A-Za-z])(?=/|$)")   # Git Bash on Windows writes C:\ as /c
 _TIMEOUT_S = 10
+
+
+def _as_path(word: str) -> str:
+    """A shell word as this system names the place: ``~`` expanded and, on
+    Windows, Git Bash's ``/c/...`` read as ``C:/...`` (else ``/c`` would be a
+    folder on the current drive)."""
+    word = os.path.expanduser(word)
+    if os.name == "nt":
+        word = _MSYS_DRIVE.sub(lambda m: m.group(1).upper() + ":", word, count=1)
+    return word
 
 
 def _root_of(path: Path):
@@ -126,7 +137,7 @@ def _resolve(word: str, here, new_ok: bool = False):
     relative word counts only when it names something in the session's folder."""
     if not word or _UNREADABLE.search(word):
         return None
-    word = os.path.expanduser(word)
+    word = _as_path(word)
     if os.path.isabs(word):
         return Path(word)
     if here is None:
@@ -187,7 +198,7 @@ def _part_targets(part: list, here):
     if name in ("cd", "pushd"):
         if not operands:
             return targets, Path.home()
-        word = os.path.expanduser(operands[0])
+        word = _as_path(operands[0])
         if _UNREADABLE.search(word) or (here is None and not os.path.isabs(word)):
             return targets, None
         return targets, Path(os.path.normpath(os.path.join(here or "/", word)))
@@ -197,7 +208,7 @@ def _part_targets(part: list, here):
         folder, rest = here, list(args)
         while rest and rest[0].startswith("-"):
             if rest[0] == "-C" and len(rest) > 1:
-                word = os.path.expanduser(rest[1])
+                word = _as_path(rest[1])
                 known = not _UNREADABLE.search(word) and (folder is not None or os.path.isabs(word))
                 folder = Path(os.path.normpath(os.path.join(folder or "/", word))) if known else None
                 rest = rest[2:]

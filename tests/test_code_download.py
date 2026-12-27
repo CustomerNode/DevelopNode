@@ -66,7 +66,7 @@ def repo(tmp_path):
     _git(root, "add", "-A")
     # After the listing was staged: a new file git has never seen, private
     # state the ignore rules cover, a removed tracked file, a way out of the tree.
-    (root / "src" / "pkg" / "fresh.py").write_text("FRESH = 1\n", encoding="utf-8")
+    (root / "src" / "pkg" / "fresh.py").write_bytes(b"FRESH = 1\n")
     (root / "data" / "state.json").write_text('{"private": true}', encoding="utf-8")
     (root / "run.log").write_text("a log line\n", encoding="utf-8")
     (root / "gone.py").unlink()
@@ -113,7 +113,7 @@ def test_a_download_is_the_code_as_it_is_now(repo):
     from web.code_download import build_zip
     first = io.BytesIO()
     build_zip(repo, first)
-    (repo / "src" / "pkg" / "tool.py").write_text("print('changed')\n", encoding="utf-8")
+    (repo / "src" / "pkg" / "tool.py").write_bytes(b"print('changed')\n")
     second = io.BytesIO()
     build_zip(repo, second)
     with zipfile.ZipFile(io.BytesIO(second.getvalue())) as zf:

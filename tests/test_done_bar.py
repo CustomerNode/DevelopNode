@@ -34,6 +34,29 @@ DONE = {"type": "done", "title": "Blank rows", "headline": "The importer skips b
 ASK = {"type": "needs_you", "title": "Blank rows", "headline": "The importer needs a choice."}
 
 
+@pytest.fixture
+def tmp_path(tmp_path):
+    """A folder for the test's project that the rule does not read as the
+    session's own scratch.  On Windows pytest's folder sits under
+    ``AppData\\Local\\Temp``, and an edit under a ``Temp`` folder is (rightly)
+    a session's own file, never the work, so a project there has no edits."""
+    if not db._OWN_FILE.search(str(tmp_path) + os.sep):
+        yield tmp_path
+        return
+    import shutil
+    import stat
+    import uuid
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "vibenode-test-projects" / uuid.uuid4().hex
+    base.mkdir(parents=True)
+    assert not db._OWN_FILE.search(str(base) + os.sep)
+    yield base
+
+    def writable_then_again(func, path, _exc):         # git marks its object files read-only
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    shutil.rmtree(base, onexc=writable_then_again)
+
+
 class History:
     """A session's history file, written one line per block as the CLI does."""
 

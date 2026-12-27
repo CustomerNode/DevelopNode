@@ -211,7 +211,8 @@ def test_a_shared_folder_with_other_line_endings_is_still_what_the_checks_ran_on
     # comparison with the freshly built folder would never match here.
     git(repo, "config", "core.autocrlf", "input")
     for name in ("a.txt", "c.txt", "check.py"):
-        (repo / name).write_bytes((repo / name).read_bytes().replace(b"\n", b"\r\n"))
+        # From LF first: where git already checks out CRLF, a blind replace would write \r\r\n.
+        (repo / name).write_bytes((repo / name).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
     git(repo, "add", "-A")                                            # git re-reads them: nothing to stage
     assert git(repo, "status", "--porcelain") == ""
     path = copy_of(repo, "one")

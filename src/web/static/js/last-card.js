@@ -1870,24 +1870,56 @@
   function _depthScope(el) {
     return el.closest('.lm-depth-scope') || el.closest('.lm-answer');
   }
+  // A card is told apart by its JSON, the session and the message it sits in
+  // (the same card can be printed twice in one thread), and a switch on it by
+  // its kind and which one of that kind it is (an approval and a finding on
+  // one card share a class).
   function _depthScopeKey(scope) {
     const card = scope && scope.closest('[data-card]');
     const raw = card && card.getAttribute('data-card');
     if (!raw) return '';
-    const name = scope.classList.contains('lm-depth-scope')
-      ? [...scope.classList].filter(c => c !== 'lm-depth-scope').sort().join('.') : 'answer';
-    return _depthHash(raw) + '|' + name;
+    const msg = card.closest('.msg');
+    const where = (card.dataset.sid || (msg && msg.dataset.sid) || '') + '@' + ((msg && msg.dataset.ts) || '');
+    let name = 'answer';
+    if (scope.classList.contains('lm-depth-scope')) {
+      name = [...scope.classList].filter(c => c !== 'lm-depth-scope').sort().join('.');
+      const same = [...card.querySelectorAll('.lm-depth-scope')].filter(x => x.className === scope.className);
+      name += '#' + same.indexOf(scope);
+    }
+    return _depthHash(raw) + '|' + where + '|' + name;
+  }
+  // An explanation panel the person opened (a finding's, an approval's, a
+  // suggestion's) is open again after a redraw, its button saying so.
+  function _depthPanelButton(xp) {
+    if (xp.classList.contains('v-offer-xp')) {
+      const prev = xp.previousElementSibling;
+      return prev && prev.querySelector('.v-offer-info');
+    }
+    const dd = xp.closest('.dd');
+    return dd && dd.querySelector('.lm-find-info');
+  }
+  function _depthRememberOpen(xp) {
+    try {
+      const key = _depthScopeKey(xp);
+      if (key) _depthSave(key + '|open', xp.hidden ? '' : '1');
+    } catch (_e) { /* never in the way */ }
+  }
+  // One place writes the store: a value of '' removes the entry; the newest
+  // 300 entries (tab picks and open panels alike) are kept.
+  function _depthSave(key, value) {
+    try {
+      const st = _depthStore();
+      delete st[key];
+      if (value) st[key] = value;
+      const keys = Object.keys(st);
+      for (let i = 0; i < keys.length - 300; i++) delete st[keys[i]];
+      sessionStorage.setItem(_DEPTH_KEY, JSON.stringify(st));
+    } catch (_e) { /* never in the way */ }
   }
   function _depthRemember(btn) {
     try {
       const key = _depthScopeKey(_depthScope(btn));
-      if (!key) return;
-      const st = _depthStore();
-      delete st[key];
-      st[key] = btn.dataset.depth;
-      const keys = Object.keys(st);
-      for (let i = 0; i < keys.length - 300; i++) delete st[keys[i]];   // newest 300 picks
-      sessionStorage.setItem(_DEPTH_KEY, JSON.stringify(st));
+      if (key) _depthSave(key, btn.dataset.depth);
     } catch (_e) { /* never in the way */ }
   }
   function _depthRestore(root) {
@@ -1895,7 +1927,13 @@
       const st = _depthStore();
       if (!root || !Object.keys(st).length) return;
       root.querySelectorAll('.lm-depth-scope, .lm-answer').forEach(scope => {
-        const want = st[_depthScopeKey(scope)];
+        const key = _depthScopeKey(scope);
+        if (st[key + '|open'] && scope.classList.contains('lm-depth-scope') && scope.hidden) {
+          scope.hidden = false;
+          const b = _depthPanelButton(scope);
+          if (b) b.setAttribute('aria-expanded', 'true');
+        }
+        const want = st[key];
         if (!want) return;
         const btns = [...scope.querySelectorAll('.lm-depth-b')].filter(b => _depthScope(b) === scope);
         if (!btns.some(b => b.dataset.depth === want)) return;
@@ -4235,13 +4273,13 @@
     const oi = e.target.closest('.v-offer-info');
     if (oi) {
       const xp = oi.parentElement && oi.parentElement.nextElementSibling;
-      if (xp && xp.classList.contains('v-offer-xp')) { xp.hidden = !xp.hidden; oi.setAttribute('aria-expanded', String(!xp.hidden)); }
+      if (xp && xp.classList.contains('v-offer-xp')) { xp.hidden = !xp.hidden; oi.setAttribute('aria-expanded', String(!xp.hidden)); _depthRememberOpen(xp); }
       return;
     }
     const fi = e.target.closest('.lm-find-info');
     if (fi) {
       const xp = fi.closest('.dd') && fi.closest('.dd').querySelector('.lm-find-xp');
-      if (xp) { xp.hidden = !xp.hidden; fi.setAttribute('aria-expanded', String(!xp.hidden)); }
+      if (xp) { xp.hidden = !xp.hidden; fi.setAttribute('aria-expanded', String(!xp.hidden)); _depthRememberOpen(xp); }
       return;
     }
     // Also found → Deal with it: sends the finding's reply as the user's message.

@@ -3684,7 +3684,12 @@ let _afPrev = null;
 // project's list arriving after the switch looked like one coming in.
 let _afOpenFirst = 0;
 let _afHoldUntil = 0;
+// The session that was open when the count was tapped.  Opening another one
+// by hand while the list is still on its way cancels the request: a later
+// arrival never replaces what the person chose themselves.
+let _afOpenFirstFrom = null;
 function _requestFilterOpenFirst() {
+  _afOpenFirstFrom = (typeof activeId !== 'undefined') ? activeId : null;
   if (typeof _isMobileViewport === 'function' && _isMobileViewport()) {
     _afOpenFirst = 0;
     _afHoldUntil = Date.now() + 15000;
@@ -3700,7 +3705,7 @@ function _filterAutoFocus(sorted) {
   const prev = _afPrev;
   _afPrev = {key, ids: new Set(ids)};
   if (_afOpenFirst) {
-    if (Date.now() > _afOpenFirst || !chips.size) { _afOpenFirst = 0; }
+    if (Date.now() > _afOpenFirst || !chips.size || (activeId && activeId !== _afOpenFirstFrom)) { _afOpenFirst = 0; }
     else if (ids.length) {
       _afOpenFirst = 0;
       // Already showing one of them: stay on it.

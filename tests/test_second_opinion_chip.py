@@ -2,8 +2,8 @@
 
 A summary of finished work ends in the verdict chips Done · Something else ·
 Problem · Second opinion · Standby (expected answer first, other ways to keep
-going next, Standby last).  Second opinion shows only in the "verdict" state:
-never on an answer (Read), a text to send (Send), a question or Standby.
+going next, Standby last).  Second opinion shows in the "verdict" state and on an answer (Read):
+never on a text to send (Send), a question or Standby.
 Tapping it sends the session a fixed message that starts with the
 second-opinion playbook's own starting words, as plain words (not reply words
 the session wrote), and the chip then says it was asked, alone, with no second
@@ -80,8 +80,28 @@ def test_finished_work_shows_it_just_before_standby(browser, tmp_path):
         page.close()
 
 
-@pytest.mark.parametrize("card,shown", [(ANSWER, "review"), (EMAIL, "review"), (DONE, "decide"), (DONE, "standby")],
-                         ids=["read", "send", "question", "standby"])
+def test_an_answer_shows_it_just_before_standby(browser, tmp_path):
+    page = _open(browser, ANSWER, "review", tmp_path)
+    try:
+        assert _visible_chips(page) == ["gotit", "ask", "second", "standby"]
+    finally:
+        page.close()
+
+
+def test_an_answer_with_a_suggestion_shows_it_just_before_standby(browser, tmp_path):
+    card = dict(ANSWER, offer="Add the missing sources")
+    page = _open(browser, card, "review", tmp_path)
+    try:
+        assert _visible_chips(page) == ["offer", "ask", "gotit", "second", "standby"]
+        page.locator(".lm-finish .v-second").click()
+        assert page.evaluate("window.__sent") == [["s1", ASK]]
+        assert _visible_chips(page) == ["second"]
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("card,shown", [(EMAIL, "review"), (DONE, "decide"), (DONE, "standby")],
+                         ids=["send", "question", "standby"])
 def test_no_chip_on_any_other_card_or_status(browser, tmp_path, card, shown):
     page = _open(browser, card, shown, tmp_path)
     try:

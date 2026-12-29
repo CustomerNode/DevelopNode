@@ -1950,12 +1950,13 @@ html[data-finish="hairline"] body #live-log .lm.lm-answered > .hl-edge .hl-do.hl
 @media (prefers-reduced-motion: reduce) { .lm .lm-ya-chev { transition: none; } }
 
 /* "Second opinion": one more verdict chip, before Standby, on finished work
-   only (the "verdict" state).  Read, Send, a question and Standby do not show
+   (the "verdict" state) and on an answer (the "read" state), whose facts an
+   outside check is as useful for.  Send, a question and Standby do not show
    it.  Once tapped the finish block is "asked": the chip alone says so, with
    moving dots, until the next summary lands. */
 .lm .lm-finish .v-second { display: none !important; }
-.lm .lm-finish:is([data-state="verdict"], [data-state="asked"]) .v-second { display: grid !important; }
-.lm .lm-yv .lm-finish:is([data-state="verdict"], [data-state="asked"]) .v-second { display: inline-flex !important; }
+.lm .lm-finish:is([data-state="verdict"], [data-state="read"], [data-state="asked"]) .v-second { display: grid !important; }
+.lm .lm-yv .lm-finish:is([data-state="verdict"], [data-state="read"], [data-state="asked"]) .v-second { display: inline-flex !important; }
 .lm .lm-verdict .v-second .ic { color: var(--text-muted); }
 .lm .lm-finish[data-state="asked"] .lm-verdict > :not(.v-second) { display: none !important; }
 .lm .lm-finish[data-state="asked"] .v-second:disabled { opacity: 1; cursor: default; }

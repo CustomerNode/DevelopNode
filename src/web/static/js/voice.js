@@ -189,21 +189,15 @@ function setupVoiceButton(textarea, button, onSubmit) {
     button.parentNode.insertBefore(listenCue, cancelBtn);
   }
 
-  // On a phone or tablet the voice button follows the status control, well
-  // clear of Send, so a near miss of a finger on Send never starts a
-  // recording. Its recording buttons (Listening, X, pause) travel with it;
-  // Send stays last. A computer keeps the mic on the right, beside Send: a
-  // mouse does not miss. Without voice support the button IS Send, so it
-  // stays where it is.
+  // On a phone or tablet the last button is the mic while the box is empty and
+  // Send once there is text: one spot, never two buttons side by side, so a near
+  // miss on Send can never start a recording (the mic is hidden while Send
+  // shows). More sits before it. A computer keeps the mic beside Send: a mouse
+  // does not miss. Without voice support the button IS Send.
   const _row = button.parentNode;
-  const _left = _row && _row.classList && _row.classList.contains('live-bar-row')
-    && _row.querySelector(':scope > .bar-left-group');
-  if (_left && _hasVoiceSupport() && _isPhoneLike()) {
-    _row.classList.add('vn-mic-left');
-    let _at = _left;
-    for (const el of [listenCue, cancelBtn, insertBtn, button]) { _at.after(el); _at = el; }
-    _row.appendChild(sendBtn);
-  }
+  const _swap = !!(_row && _row.classList && _row.classList.contains('live-bar-row')
+    && _row.querySelector(':scope > .bar-left-group') && _hasVoiceSupport() && _isPhoneLike());
+  if (_swap) _row.classList.add('vn-mic-swap');
 
   insertBtn.onclick = (e) => {
     e.preventDefault();
@@ -266,6 +260,7 @@ function setupVoiceButton(textarea, button, onSubmit) {
       button.innerHTML = _sendRecSvg;
       button.title = 'Stop & send';
       button.classList.add('recording');
+      button.style.display = '';
       sendBtn.style.display = 'none';
       cancelBtn.style.display = '';
     } else if (_hasVoiceSupport()) {
@@ -273,6 +268,8 @@ function setupVoiceButton(textarea, button, onSubmit) {
       button.title = 'Voice input';
       button.classList.remove('recording');
       sendBtn.style.display = hasText ? '' : 'none';
+      // Touch screens: Send takes the mic's place once there is text.
+      button.style.display = (_swap && hasText) ? 'none' : '';
       cancelBtn.style.display = 'none';
     } else {
       // No voice support — button acts as send

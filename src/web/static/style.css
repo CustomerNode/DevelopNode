@@ -15413,9 +15413,6 @@ html body #project-overlay .project-list.nesting .project-item.order-after::afte
 .pd-bar .pd-status { flex: 1; min-width: 0; }
 .pd-card .pm-actions[hidden] { display: none; }
 
-/* The voice button follows the status control, clear of Send (voice.js setupVoiceButton). */
-.live-bar-row.vn-mic-left .bar-left-group { margin-right: 0; }
-.live-bar-row.vn-mic-left #live-voice-btn { margin-right: auto; }
 /* On a tablet the last buttons sat against the screen's edge, where touches
    register poorly: keep them a finger's width in from the right. */
 @media (pointer: coarse) and (min-width: 700px) {

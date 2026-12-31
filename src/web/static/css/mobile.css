@@ -587,10 +587,10 @@
     gap: var(--bar-gap);
     align-items: center;
     overflow: visible;
-    /* Right-hand inset only (keeps the last button clear of the screen edge,
-       and holds when the last button is the hidden send).  NO left padding:
-       the status control must start exactly on the textarea's left edge. */
-    padding: 0 8px 0 0;
+    /* No padding either side: the status control starts exactly on the
+       textarea's left edge and the last button ends exactly on its right edge.
+       The composer's own 16px padding keeps both clear of the screen edge. */
+    padding: 0;
   }
   /* If a very long ctx label were ever to push the row wide, let the left
      group shrink and truncate rather than shoving the send button off the

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+import web.routes.test_api as test_api
 from tests._browser import shared_browser_scope
 
 XDIST_SPLITTABLE = True
@@ -734,5 +735,272 @@ def test_diagnostics_tests_can_be_stopped_and_a_stop_is_not_reported_as_failed(b
         pg.evaluate("() => minimizeGitSyncModal()")
         pg.evaluate("() => runTests('full')")
         assert pg.evaluate(SHOWN) and pg.evaluate(TITLE) == title
+    finally:
+        pg.close()
+
+
+# ── A passing result the gate refused: why comes first ──
+# The tests passed and the server still refused the result.  The screen opens
+# on why, names the effect of its main button, and keeps the raw output folded.
+
+SAID = "() => document.getElementById('git-sync-body').innerText"
+LEAD = "() => document.querySelector('#git-sync-body .trun-desc').innerText"
+LABELS = "() => [...document.querySelectorAll('#git-sync-actions button')].map(b => b.textContent.trim())"
+RUN_LOG = "logs/last_test_run.log"
+
+
+def _refused(monkeypatch, *, browser=0, node=0, report=False, files=False):
+    """What the server says about a refused run, from its own code: the output
+    lines and the count of tests per part that did not run."""
+    monkeypatch.setattr(test_api, "_tree_now", lambda: "after")
+    run = {"tree": "before"} if files else {}
+    cases = None if report else (
+        [("tests/test_page.py::test_%d" % i, "skipped", "no browser could be launched") for i in range(browser)]
+        + [("tests/test_script.py::test_%d" % i, "skipped", "Node was not found") for i in range(node)])
+    return test_api._refusals(run, cases)
+
+
+def _refuse(page, lines, missing, action="Publish", passed=7794, skipped=816, output=3):
+    """Press Publish (or Sync) with a full run that passes and is refused."""
+    done = {"ok": False, "passed": passed, "failed": 0, "errors": 0, "skipped": skipped, "seconds": 71,
+            "exit_code": 0, "refused": lines, "missing": missing, "log_path": RUN_LOG}
+    out = ["." * 72 + " [%3d%%]" % n for n in range(100 - output, 100)]
+    out += ["%d passed, %d skipped in 71.42s" % (passed, skipped)] + list(lines)
+    page.evaluate("""([done, out]) => { window.__runs = 0;
+      _streamTestRun = (mode, h) => { window.__runs++;
+        setTimeout(() => h.onDone(Object.assign({mode: mode}, done), out), 0); }; }""", [done, out])
+    page.evaluate("() => openGitPublish()" if action == "Publish" else "() => openGitSyncBoth()")
+    page.wait_for_selector("#gs-gate")
+    _gate(page, "full")
+    _click(page, action)
+    _until(page, "() => /^Not /.test(document.getElementById('git-sync-title').textContent)")
+
+
+def test_a_refused_result_opens_on_why_it_was_refused(page, monkeypatch):
+    lines, missing = _refused(monkeypatch, browser=794)
+    _refuse(page, lines, missing)
+    assert page.evaluate(TITLE) == "Not published"
+    assert page.evaluate(LEAD) == "794 browser tests did not run on this computer."
+    said = page.evaluate(SAID)
+    assert ("The test browser is not installed, so this result does not count as a full pass. "
+            "Nothing was uploaded.") in said
+    assert "Fix with AI starts a session that installs it." in said     # the main button's effect
+    assert "did not finish cleanly" not in said and "[tests]" not in said
+    assert page.evaluate(LABELS) == ["Publish anyway", "Copy details", "Fix with AI"]
+    assert page.evaluate("() => window.__posts.length") == 0, "a refused result must not publish by itself"
+
+
+def test_one_test_that_did_not_run_is_one_test(page, monkeypatch):
+    lines, missing = _refused(monkeypatch, node=1)
+    _refuse(page, lines, missing)
+    assert page.evaluate(LEAD) == "1 Node test did not run on this computer."
+    said = page.evaluate(SAID)
+    assert "Node was not found, so this result does not count as a full pass. Nothing was uploaded." in said
+    assert "Fix with AI starts a session that sets it up." in said
+    assert page.evaluate(LABELS)[-1] == "Fix with AI"
+
+
+def test_the_raw_output_sits_behind_one_line(page, monkeypatch):
+    lines, missing = _refused(monkeypatch, browser=794)
+    _refuse(page, lines, missing)
+    out = page.locator("#test-fail-pre")
+    fold = page.locator("#git-sync-body .gs-outfold")
+    assert not out.is_visible()
+    assert fold.inner_text() == "Show the test output" and fold.get_attribute("aria-expanded") == "false"
+    fold.click()
+    assert out.is_visible() and lines[0] in out.inner_text()
+    assert "Full output saved to " + RUN_LOG in page.evaluate(SAID)
+    assert fold.inner_text() == "Hide the test output" and fold.get_attribute("aria-expanded") == "true"
+    fold.click()
+    assert not out.is_visible() and fold.inner_text() == "Show the test output"
+
+
+def test_files_that_changed_under_the_run_offer_to_run_again(page, monkeypatch):
+    lines, missing = _refused(monkeypatch, files=True)
+    _refuse(page, lines, missing, passed=8588, skipped=22)
+    assert page.evaluate(LEAD) == "Files changed while the tests were running."
+    said = page.evaluate(SAID)
+    assert "The result is for the files as they were, not as they are now. Nothing was uploaded." in said
+    assert "Run the tests again once the edits have stopped." in said
+    # Nothing is there for a session to fix: the main button runs the tests again.
+    assert page.evaluate(LABELS) == ["Publish anyway", "Copy details", "Run again"]
+    _click(page, "Run again")
+    _until(page, "() => window.__runs === 2")
+    assert page.evaluate("() => window.__posts.length") == 0
+
+
+def test_a_run_that_left_no_report_offers_to_run_again(page, monkeypatch):
+    lines, missing = _refused(monkeypatch, report=True)
+    _refuse(page, lines, missing, passed=8588, skipped=22)
+    assert page.evaluate(LEAD) == "The tests left no record of what ran."
+    said = page.evaluate(SAID)
+    assert "Without it there is no proof the whole set ran. Nothing was uploaded." in said
+    assert "Run the tests again." in said
+    assert page.evaluate(LABELS) == ["Publish anyway", "Copy details", "Run again"]
+
+
+def test_several_reasons_are_each_named(page, monkeypatch):
+    lines, missing = _refused(monkeypatch, browser=794, files=True)
+    _refuse(page, lines, missing)
+    assert page.evaluate(LEAD) == "Two things stopped this publish."
+    named = page.evaluate("() => [...document.querySelectorAll('#git-sync-body .gs-why b')].map(b => b.innerText)")
+    assert named == ["794 browser tests did not run on this computer.", "Files changed while the tests were running."]
+    said = page.evaluate(SAID)
+    assert "The test browser is not installed, so this result does not count as a full pass." in said
+    assert "The result is for the files as they were, not as they are now." in said
+    assert said.count("Nothing was uploaded.") == 1
+    assert "Fix with AI starts a session on both." in said
+    assert page.evaluate(LABELS) == ["Publish anyway", "Copy details", "Fix with AI"]
+
+
+def test_three_reasons_and_reasons_a_session_cannot_fix(page, monkeypatch):
+    lines, missing = _refused(monkeypatch, browser=2, node=3, files=True)
+    _refuse(page, lines, missing)
+    assert page.evaluate(LEAD) == "Three things stopped this publish."
+    assert "Fix with AI starts a session on all of them." in page.evaluate(SAID)
+    page.evaluate("() => closeGitSyncModal()")
+    # No report and changed files: two reasons, and running again is the way on.
+    lines, missing = _refused(monkeypatch, report=True, files=True)
+    _refuse(page, lines, missing)
+    assert page.evaluate(LEAD) == "Two things stopped this publish."
+    assert "Run the tests again once the edits have stopped." in page.evaluate(SAID)
+    assert page.evaluate(LABELS)[-1] == "Run again"
+
+
+def test_a_reason_the_dialog_does_not_know_keeps_the_servers_wording(page):
+    line = "[tests] Not accepted: what this run covered could not be checked (<i>no reply</i>)."
+    _refuse(page, [line], {})
+    assert page.evaluate(LEAD) == "The test result was not accepted."
+    assert "What this run covered could not be checked (<i>no reply</i>). Nothing was uploaded." in page.evaluate(SAID)
+    assert page.locator("#git-sync-body i").count() == 0, "the server's line is text, never markup"
+    assert page.evaluate(LABELS) == ["Publish anyway", "Copy details", "Run again"]
+
+
+def test_the_dialog_knows_every_reason_the_server_can_give(page, monkeypatch):
+    """The server's lines are read by their wording: a reworded line must be
+    taught to the dialog, or it falls back to showing the line itself."""
+    kinds = "([lines, missing]) => _refusalReasons({refused: lines, missing: missing}).map(r => r.kind)"
+    assert page.evaluate(kinds, list(_refused(monkeypatch, browser=2, node=1))) == ["browser", "node"]
+    assert page.evaluate(kinds, list(_refused(monkeypatch, report=True, files=True))) == ["report", "files"]
+    # The counts come from the event; an event without them is read from the lines.
+    lines, _missing = _refused(monkeypatch, browser=2, node=1)
+    assert page.evaluate("lines => _refusalReasons({refused: lines}).map(r => r.lead)", lines) == [
+        "2 browser tests did not run on this computer.", "1 Node test did not run on this computer."]
+    assert page.evaluate("() => _refusalReasons({ok: false, refused: [], missing: {}})") == []
+
+
+def test_copy_details_copies_the_reason_and_the_servers_lines(page, monkeypatch):
+    lines, missing = _refused(monkeypatch, browser=794)
+    _refuse(page, lines, missing)
+    page.evaluate("""() => { window.__copied = null;
+      Object.defineProperty(navigator, 'clipboard', {configurable: true,
+        value: {writeText: t => { window.__copied = t; return Promise.resolve(); }}}); }""")
+    _click(page, "Copy details")
+    _until(page, "() => window.__copied !== null")
+    assert page.evaluate("() => window.__copied") == (
+        "794 browser tests did not run on this computer. The test browser is not installed, "
+        "so this result does not count as a full pass.\n\n" + lines[0] + "\n\nFull output: " + RUN_LOG)
+
+
+def test_fix_with_ai_tells_the_session_what_was_refused(page, monkeypatch):
+    lines, missing = _refused(monkeypatch, browser=794)
+    _refuse(page, lines, missing)
+    page.evaluate("""() => { window.__fix = null;
+      _startFixSession = (title, preview, prompt) => { window.__fix = {title: title, prompt: prompt}; }; }""")
+    _click(page, "Fix with AI")
+    fix = page.evaluate("() => window.__fix")
+    assert fix["title"] == "Fix Refused Test Run"
+    assert lines[0] in fix["prompt"] and "No test failed" in fix["prompt"]
+    assert "TEST FAILURES" not in fix["prompt"] and "Failing tests" not in fix["prompt"]
+    assert "passed 7794, failed 0, errors 0, skipped 816" in fix["prompt"]
+    assert "--timeout=120 tests/" in fix["prompt"] and RUN_LOG in fix["prompt"]
+    assert not page.evaluate(SHOWN)
+    assert page.evaluate("() => window.__posts.length") == 0
+
+
+def test_publish_anyway_on_a_refused_result_marks_the_gate(page, monkeypatch):
+    lines, missing = _refused(monkeypatch, browser=794)
+    _refuse(page, lines, missing)
+    _click(page, "Publish anyway")
+    _until(page, "() => window.__posts.length === 1")
+    assert page.evaluate("() => window.__posts[0].gate") == {
+        "mode": "full", "passed": 7794, "skipped": 816, "failed": 0, "seconds": 71, "anyway": True}
+
+
+def test_a_refused_sync_says_sync(page, monkeypatch):
+    lines, missing = _refused(monkeypatch, report=True, files=True)
+    _refuse(page, lines, missing, action="Sync")
+    assert page.evaluate(TITLE) == "Not synced"
+    assert page.evaluate(LEAD) == "Two things stopped this sync."
+    assert page.evaluate(SAID).count("Nothing was synced.") == 1
+    assert page.evaluate(LABELS) == ["Sync anyway", "Copy details", "Run again"]
+
+
+def test_a_run_that_broke_off_or_failed_keeps_its_own_screen(page):
+    """Only a passing result that was refused gets the screen that opens on why."""
+    for done in ({"exit_code": 2, "failed": 0, "refused": []},
+                 {"exit_code": 1, "failed": 1, "refused": ["[tests] Not accepted: files changed while the tests ran."]}):
+        page.evaluate("""d => { window.__testDone = Object.assign({ok: false, passed: 10, errors: 0, skipped: 0,
+          seconds: 5, missing: {}}, d); }""", done)
+        page.evaluate("() => openGitPublish()")
+        page.wait_for_selector("#gs-gate")
+        _gate(page, "full")
+        _click(page, "Publish")
+        _until(page, "() => /^Not /.test(document.getElementById('git-sync-title').textContent)")
+        assert "did not finish cleanly (exit %d)" % done["exit_code"] in page.evaluate(SAID)
+        assert page.evaluate(LABELS) == ["Publish anyway", "Copy errors", "Fix errors"]
+        assert page.locator("#test-fail-pre").is_visible()
+        page.evaluate("() => closeGitSyncModal()")
+
+
+def test_the_refused_screen_in_the_sheet_with_the_apps_own_styles(sheet, monkeypatch):
+    """With the real card and stylesheet: the output stays folded, the reason's
+    sentences keep their own spacing, and the opened output shows its last
+    lines, where the server's reason is."""
+    sheet.add_style_tag(path=str(ROOT / "src" / "web" / "static" / "style.css"))
+    sheet.add_style_tag(content="* { transition: none !important; }")
+    lines, missing = _refused(monkeypatch, browser=794)
+    _refuse(sheet, lines, missing, output=60)
+    assert sheet.locator("#git-sync-card.gs-sheet").count() == 1
+    out = sheet.locator("#test-fail-pre")
+    assert not out.is_visible()
+    gaps = sheet.evaluate("""() => ['.gs-why', '.gs-then'].map(s => { const c = getComputedStyle(document.querySelector('#git-sync-body ' + s));
+      return [c.marginTop, c.marginBottom, c.textAlign]; })""")
+    assert gaps == [["8px", "0px", "left"], ["8px", "0px", "left"]]
+    sheet.locator("#git-sync-body .gs-outfold").click()
+    assert out.is_visible()
+    assert sheet.evaluate("""() => { const p = document.getElementById('test-fail-pre');
+      return p.scrollHeight > p.clientHeight && p.scrollTop + p.clientHeight >= p.scrollHeight - 1; }""")
+    assert sheet.evaluate("() => { const b = document.getElementById('git-sync-body'); return b.scrollWidth <= b.clientWidth; }")
+
+
+def test_at_phone_width_the_dialog_opens_above_the_session_list(browser, monkeypatch):
+    """At phone width the session list is a full-screen layer, and Sync is
+    opened from it: the dialog has to sit above that layer to be read."""
+    pg = browser.new_page(viewport={"width": 390, "height": 844})
+    try:
+        pg.clock.install()
+        pg.set_content(_sheet_html())
+        for sheet_css in ("style.css", "css/mobile.css"):
+            pg.add_style_tag(path=str(ROOT / "src" / "web" / "static" / sheet_css))
+        pg.add_style_tag(content="* { transition: none !important; }")
+        pg.evaluate("() => document.body.insertAdjacentHTML('afterbegin', '<div class=\"sidebar\"><p>sessions</p></div>')")
+        on_top = """() => { const card = document.getElementById('git-sync-card'), r = card.getBoundingClientRect();
+          const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return !!el && card.contains(el); }"""
+        pg.evaluate("() => openGitSyncBoth()")
+        pg.wait_for_selector("#gs-gate")
+        assert pg.evaluate(on_top), "the session list covers the dialog"
+        pg.evaluate("() => closeGitSyncModal()")
+        lines, missing = _refused(monkeypatch, report=True)
+        _refuse(pg, lines, missing, action="Sync")
+        assert pg.evaluate(on_top)
+        # The whole screen fits the phone: its sentences and its three buttons, none off the side.
+        assert pg.evaluate(LEAD) == "The tests left no record of what ran."
+        box = pg.locator("#git-sync-card").bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= 390
+        for b in pg.locator("#git-sync-actions button").all():
+            edge = b.bounding_box()
+            assert edge["x"] >= box["x"] and edge["x"] + edge["width"] <= box["x"] + box["width"]
     finally:
         pg.close()

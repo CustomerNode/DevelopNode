@@ -2191,6 +2191,19 @@ pre.vn-code code { white-space: inherit; overflow-wrap: inherit; }
   background: var(--bg-input-alt); border: 1px solid var(--border-input); border-radius: var(--r-md); padding: 8px 10px; margin: 12px 0 0;
   color: var(--text-secondary); white-space: pre-wrap; word-break: break-all; user-select: text; }
 .gs-note { font-size: var(--fs-sm); color: var(--text-faint); margin-top: 6px; text-align: left; word-break: break-all; }
+/* A passing result the gate refused (git-sync.js _showRefusedResult): the reason in sentences, what the main
+   button does in a quieter line, and the raw output behind one line.  The id outranks the sheet's own
+   paragraph spacing (.gs-sheet .pm-body > p), which would push these sentences apart. */
+#git-sync-body .gs-why, #git-sync-body .gs-then { margin: 8px 0 0; font-size: 13px; line-height: 1.5; text-align: left; }
+#git-sync-body .gs-why { color: var(--text); }
+#git-sync-body .gs-why b { color: var(--text-heading); font-weight: 600; }
+#git-sync-body .gs-then { color: var(--text-muted); }
+.gs-outfold { margin: 14px 0 0; padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--text-muted);
+  cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.gs-outfold:hover { color: var(--text-heading); }
+.gs-outfold::before { content: ''; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg); transition: transform .15s; }
+.gs-outfold[aria-expanded="true"]::before { transform: rotate(45deg); }
 /* Release auto-fix (git-sync.js _rfDraw): what failed, what the AI changed. */
 .rf-live { text-align: center; word-break: normal; }
 .rf-h { text-align: left; font-size: var(--fs-sm); font-weight: 600; color: var(--text-secondary); margin: 16px 0 6px; }

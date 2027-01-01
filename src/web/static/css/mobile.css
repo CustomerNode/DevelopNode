@@ -209,6 +209,10 @@
     transition: transform .28s cubic-bezier(.32, .72, 0, 1);
   }
   .sidebar.collapsed { transform: translateX(-100%); }
+  /* The Update, Publish and Sync dialog is opened from the session list here, and the list is the
+     full-screen layer above: on its desktop layer (100) the dialog would open behind it, unseen.
+     It stays under the dialogs it can raise itself (#pm-overlay, #project-overlay). */
+  #git-sync-overlay { z-index: 1000; }
 
   /* --------------------------------------------------------------------------
    * Preserve the slide-out animation on every automated collapse.

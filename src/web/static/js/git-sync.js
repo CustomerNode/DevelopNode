@@ -824,6 +824,17 @@ function _testThenSync(mode) {
 // in the saved log file, which the fix session is told to read.
 const _TEST_FIX_DETAIL_CAP = 15000;
 
+/** The command a fix session runs: the same tests the Publish gate runs
+ *  (src/web/routes/test_api.py).  A plain run of the whole tests/ folder picks
+ *  its own parallel workers (tests/conftest.py), so "passes for the fix
+ *  session" means "passes Publish". */
+function _gateCommand(mode) {
+  return 'python -m pytest --tb=short -q --no-header'
+    + (mode === 'fast' ? ' --ignore-glob=tests/test_code_pipeline*.py --timeout=60'
+                       : ' --ignore-glob=tests/test_code_pipeline*.py --timeout=120')
+    + ' tests/';
+}
+
 /**
  * Turn raw pytest -q output into what the failure dialog and the fix session
  * need: the FAILED/ERROR lines, the traceback sections, the run's tail (for
@@ -850,13 +861,7 @@ function _testFailureReport(lines, d, mode) {
   }
   const failText = failLines.join('\n');
   const logPath = d.log_path || '';
-  // Same tests the Publish gate runs (src/web/routes/test_api.py).  A plain run of
-  // the whole tests/ folder picks its own parallel workers (tests/conftest.py), so
-  // "passes for the fix session" means "passes Publish".
-  const cmd = 'python -m pytest --tb=short -q --no-header'
-    + (mode === 'fast' ? ' --ignore-glob=tests/test_code_pipeline*.py --timeout=60'
-                       : ' --ignore-glob=tests/test_code_pipeline*.py --timeout=120')
-    + ' tests/';
+  const cmd = _gateCommand(mode);
 
   let prompt = 'TEST FAILURES ARE BLOCKING PUBLISH\n\n';
   prompt += 'The DevelopNode pre-publish test run (' + mode + ' mode) failed. Fix the failures so the developer can publish.\n\n';
@@ -915,6 +920,159 @@ function _legacyCopy(text) {
     ta.remove();
     return ok;
   } catch (e) { return false; }
+}
+
+// ── A passing result the gate refused ──
+// The tests passed and the server still did not accept the result: a part of
+// the suite did not run on this machine, the files changed under the run, or
+// the run left no report (src/web/routes/test_api.py _refusals, and
+// missing_lines in src/web/gate_reuse.py).  No test failed, so the failure
+// screen's words are wrong for it, and the server's reason is the LAST line
+// of an output box that opens on its first.  This screen opens on the reason
+// in sentences, names what its main button does, and keeps the output folded.
+
+// A part of the suite that skips when its tool is absent (gate_reuse.py).
+const _REFUSED_PARTS = {
+  browser: {what: 'browser test', why: 'The test browser is not installed, so this result does not count as a full pass.',
+            next: 'Fix with AI starts a session that installs it.'},
+  node: {what: 'Node test', why: 'Node was not found, so this result does not count as a full pass.',
+         next: 'Fix with AI starts a session that sets it up.'},
+};
+const _REFUSED_COUNT = {2: 'Two', 3: 'Three', 4: 'Four'};
+
+/** Why a passing result was refused, in the order the server gave its lines.
+ *  Each reason is {kind, lead, why, next, fix, raw}: fix is 'ai' when a
+ *  session can put it right and 'again' when running the tests again does.
+ *  The lines are read by their wording; one this code does not know keeps the
+ *  server's sentence (kind 'other'), so a new reason is never hidden. */
+function _refusalReasons(d) {
+  const missing = (d && d.missing) || {};
+  const out = [];
+  const part = (key, n, raw) => {
+    const p = _REFUSED_PARTS[key];
+    n = +n || 0;
+    out.push({kind: key, fix: 'ai', raw: raw,
+      lead: n.toLocaleString() + ' ' + p.what + (n === 1 ? '' : 's') + ' did not run on this computer.',
+      why: p.why, next: p.next});
+  };
+  ((d && d.refused) || []).forEach(line => {
+    const raw = String(line);
+    const m = /(\d+) (browser|Node) tests? did not run here/.exec(raw);
+    if (m) {
+      const key = m[2].toLowerCase();
+      part(key, missing[key] != null ? missing[key] : m[1], raw);
+    } else if (/left no report of its own/.test(raw)) {
+      out.push({kind: 'report', fix: 'again', raw: raw, lead: 'The tests left no record of what ran.',
+        why: 'Without it there is no proof the whole set ran.', next: 'Run the tests again.'});
+    } else if (/files changed while the tests ran/.test(raw)) {
+      out.push({kind: 'files', fix: 'again', raw: raw, lead: 'Files changed while the tests were running.',
+        why: 'The result is for the files as they were, not as they are now.',
+        next: 'Run the tests again once the edits have stopped.'});
+    } else {
+      const own = raw.replace(/^\[tests\]\s*(?:Not accepted:)?\s*/, '');
+      out.push({kind: 'other', fix: 'again', raw: raw, lead: 'The test result was not accepted.',
+        why: own.charAt(0).toUpperCase() + own.slice(1), next: 'Run the tests again.'});
+    }
+  });
+  // A part the event counts and no line names still stopped the result.
+  Object.keys(missing).sort().forEach(key => {
+    if (_REFUSED_PARTS[key] && !out.some(r => r.kind === key)) part(key, missing[key], '');
+  });
+  return out;
+}
+
+/** The message a "Fix with AI" session starts with for a refused result.  It
+ *  says no test failed: the failure prompt would send the session looking for
+ *  a failing test that does not exist. */
+function _refusalPrompt(reasons, d, mode) {
+  let p = 'THE PRE-PUBLISH TEST RESULT WAS NOT ACCEPTED\n\n';
+  p += 'The DevelopNode pre-publish test run (' + mode + ' mode) passed, and its result was still refused, so nothing was published. '
+    + 'No test failed. Put right what the run was missing so the developer can publish.\n\n';
+  p += '## Why the result was refused\n';
+  p += reasons.map(r => '- ' + (r.raw || (r.lead + ' ' + r.why))).join('\n') + '\n';
+  p += '\n## Result\n';
+  p += 'passed ' + (d.passed || 0) + ', failed ' + (d.failed || 0) + ', errors ' + (d.errors || 0)
+    + ', skipped ' + (d.skipped || 0) + ', exit code ' + d.exit_code + '\n';
+  p += 'Command: `' + _gateCommand(mode) + '`\n';
+  if (d.log_path) p += 'Full output (its first lines show the exact command and the Python that ran it): `' + d.log_path + '`\n';
+  p += '\n## Instructions\n';
+  p += '1. Tests that did not run: the line above names the tool they need. Install it for the Python that ran the tests, then run one of those tests and confirm it runs instead of being skipped.\n';
+  p += '2. Files that changed while the tests ran, or a run that left no report: nothing in the code is wrong. Run the command again once nothing is editing the files.\n';
+  p += '3. Do NOT skip, delete, or weaken tests, and do not loosen the check that refused the result.\n';
+  p += '4. Run the full command above with `-rs` added, and confirm 0 failures and that no test is skipped for want of a browser or Node.\n';
+  p += '5. Report what was missing and what you changed. Do not commit or publish; the developer will press Publish again.\n';
+  p += '\nFollow CLAUDE.md. This is a public repository, and never restart the Session Engine (the daemon).\n';
+  return p;
+}
+
+/** Open or close the folded test output; opened, it shows its last lines,
+ *  where the server's own reason is. */
+function _gsToggleOutput(btn) {
+  const box = document.getElementById('gs-out');
+  if (!box) return;
+  const open = box.hidden;
+  box.hidden = !open;
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  btn.textContent = open ? 'Hide the test output' : 'Show the test output';
+  const pre = document.getElementById('test-fail-pre');
+  if (open && pre) pre.scrollTop = pre.scrollHeight;
+}
+
+/** The screen for a passing result the gate refused.
+ *  ctx: {mode, actionType, actionLabel, btnId}, as _testThenAction takes them. */
+function _showRefusedResult(reasons, d, lines, ctx) {
+  const W = _gsWords(ctx.actionLabel);
+  const verb = ctx.actionType === 'publish' ? 'publish' : 'sync';
+  const Verb = verb.charAt(0).toUpperCase() + verb.slice(1);
+  const nothing = 'Nothing was ' + (verb === 'publish' ? 'uploaded' : 'synced') + '.';
+  const esc = l => (typeof _escTestHtml === 'function' ? _escTestHtml(l) : escHtml(l));
+  const ai = reasons.some(r => r.fix === 'ai');
+  const n = reasons.length;
+  let desc, say;
+  if (n === 1) {
+    desc = esc(reasons[0].lead);
+    say = '<p class="gs-why">' + esc((reasons[0].why ? reasons[0].why + ' ' : '') + nothing) + '</p>'
+      + '<p class="gs-then">' + esc(reasons[0].next) + '</p>';
+  } else {
+    desc = (_REFUSED_COUNT[n] || n) + ' things stopped this ' + verb + '.';
+    const next = ai ? 'Fix with AI starts a session on ' + (n === 2 ? 'both' : 'all of them') + '.'
+      : reasons.some(r => r.kind === 'files') ? 'Run the tests again once the edits have stopped.' : 'Run the tests again.';
+    say = reasons.map(r => '<p class="gs-why"><b>' + esc(r.lead) + '</b> ' + esc(r.why) + '</p>').join('')
+      + '<p class="gs-why">' + nothing + '</p><p class="gs-then">' + next + '</p>';
+  }
+  const tail = lines.slice(-40);
+  let out = '';
+  if (tail.length || d.log_path) {
+    out = '<button type="button" class="gs-outfold" aria-expanded="false" aria-controls="gs-out">Show the test output</button>'
+      + '<div id="gs-out" hidden>'
+      + (tail.length ? '<pre id="test-fail-pre" class="gs-pre">' + tail.map(esc).join('\n') + '</pre>' : '')
+      + (d.log_path ? '<div class="gs-note">Full output saved to ' + esc(d.log_path) + '</div>' : '')
+      + '</div>';
+  }
+  // Copied: the reason in sentences, then the server's own lines, then the log.
+  const copyText = [
+    reasons.map(r => (r.lead + ' ' + r.why).trim()).join('\n'),
+    reasons.map(r => r.raw).filter(Boolean).join('\n'),
+    d.log_path ? 'Full output: ' + d.log_path : '',
+  ].filter(Boolean).join('\n\n');
+  showGitSyncModal(W.not, _gsRing({pct: 100, tone: 'bad', big: 'Stopped', desc: desc}) + say + out, [
+    {label: Verb + ' anyway', onclick: () => {
+      // Still allowed; the commit message says it went out anyway.
+      if (_publishGate) _publishGate.anyway = true;
+      executeGitAction('both', ctx.btnId, ctx.actionLabel);
+    }},
+    {label: 'Copy details', onclick: e => _copyTestErrors(copyText, e && e.currentTarget)},
+    // A missing tool is a job for a session; changed files or a missing
+    // report leave nothing to fix, so the way on is to run the tests again.
+    ai ? {label: 'Fix with AI', primary: true, onclick: () => {
+        closeGitSyncModal();
+        _startFixSession('Fix Refused Test Run', 'Fixing what the test run was missing...', _refusalPrompt(reasons, d, ctx.mode));
+      }}
+      : {label: 'Run again', primary: true,
+         onclick: () => _testThenAction(ctx.mode, ctx.actionType, ctx.actionLabel, ctx.btnId)},
+  ], {sticky: true, center: true, tone: 'bad'});
+  const fold = document.querySelector('#git-sync-body .gs-outfold');
+  if (fold) fold.onclick = () => _gsToggleOutput(fold);
 }
 
 function _testThenAction(mode, actionType, actionLabel, btnId, resume) {
@@ -1027,6 +1185,12 @@ function _testThenAction(mode, actionType, actionLabel, btnId, resume) {
           executeGitAction('both', btnId, actionLabel, false, {continued: true});
         }, 1200);
       } else {
+        // Passed and refused (no failure to fix): its own screen says why.
+        const refused = (d.failed || 0) + (d.errors || 0) ? [] : _refusalReasons(d);
+        if (refused.length) {
+          _showRefusedResult(refused, d, lines, {mode, actionType, actionLabel, btnId});
+          return;
+        }
         const report = _testFailureReport(lines, d, mode);
         const nFail = report.failLines.length;
         const headline = nFail

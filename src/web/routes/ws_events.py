@@ -266,6 +266,28 @@ def _with_waits_note(text: str) -> str:
         return text
 
 
+def _with_session_read_note(text: str) -> str:
+    """A message that points at another session gets a hidden note with the
+    command that reads that session's status and latest summary
+    (shared/session_read_note.py); never fails a send."""
+    try:
+        from shared.session_read_note import with_session_read_note
+        return with_session_read_note(text)
+    except Exception:
+        return text
+
+
+def _with_chain_note(text: str) -> str:
+    """A message that could be asking to run a plan as a chain of Workflow
+    tasks gets a hidden note with the command that makes one
+    (shared/chain_note.py); never fails a send."""
+    try:
+        from shared.chain_note import with_chain_note
+        return with_chain_note(text)
+    except Exception:
+        return text
+
+
 def _with_safeguard_note(text: str) -> str:
     """A message that sends finished work back (the summary's Problem button
     or its flag), or that answers a safeguard's Approve button, gets a hidden
@@ -1059,7 +1081,7 @@ def register_ws_events(socketio, app):
         # them. Client strips the \u27e6VN-MOBILE\u27e7 block from the user's own bubble.
         if prompt and session_type not in ('planner', 'title'):
             _typed = prompt
-            prompt = _with_safeguard_note(_with_waits_note(_with_tone_note(prompt)))
+            prompt = _with_chain_note(_with_session_read_note(_with_safeguard_note(_with_waits_note(_with_tone_note(prompt)))))
         if prompt and session_type not in ('planner', 'title') and _is_tailnet_turn(data):
             prompt = _with_mobile_preamble(prompt)
         if prompt and session_type not in ('planner', 'title'):
@@ -1159,7 +1181,7 @@ def register_ws_events(socketio, app):
             text += _sent_stamp(data, voice)
         _typed = text
         if not _is_slash_command(_typed):
-            text = _with_safeguard_note(_with_waits_note(_with_tone_note(text)))
+            text = _with_chain_note(_with_session_read_note(_with_safeguard_note(_with_waits_note(_with_tone_note(text)))))
             if _is_tailnet_turn(data):
                 text = _with_mobile_preamble(text)
             text += _with_card_template(_typed, session_id)[len(_typed):]

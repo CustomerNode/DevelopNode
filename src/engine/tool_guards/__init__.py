@@ -113,6 +113,11 @@ _HUMAN_ONLY = (
     # The record of who gave each Complete (src/web/task_waits.py), by its full path.
     ((ROOT / "data" / "task_waits").as_posix().lower() + "/", "Changing the record of who marked a task Complete",
      _READ_ONLY_TOOLS),
+    # The header the app's own page sends with a person's button (src/web/person_only.py).  The
+    # server takes it, with the owner and a same-site Origin, as "the page sent this", so a
+    # request a session builds may not carry it, whatever route it names.
+    ("x-vn-human", "Sending the mark of a person's own button",
+     _READ_ONLY_TOOLS + ("Write", "Edit", "MultiEdit", "NotebookEdit")),
     # The safeguards the user approved, and their cases (src/engine/safeguards.py), by the
     # record's full path: a session proposes through that file's command, never by writing here.
     ((ROOT / "data" / "safeguards").as_posix().lower() + "/", "Changing the record of approved safeguards",

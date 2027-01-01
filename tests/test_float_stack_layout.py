@@ -354,3 +354,208 @@ def test_phone_toast_opts_out_of_the_bottom_stack():
     assert body.index("--vn-float") < body.index("e.style.bottom = y"), (
         "the opt-out check must run before bottom is written"
     )
+
+
+# ── The phone's session list ──
+# At phone width the session list is a full-screen layer over the chat
+# (mobile.css).  The Sync notice belongs to the stack, which stood it above a
+# composer nobody could see, on a layer under that list: it was drawn and never
+# seen.  Over the list it rides above the list and starts the stack at the top
+# edge of the list's own row of counts.  The page is the real stylesheets (the
+# top bar's draw that row) and the real utils.js.
+
+def _list_page_html() -> str:
+    style = (STATIC / "style.css").read_text(encoding="utf-8")
+    mobile = (STATIC / "css" / "mobile.css").read_text(encoding="utf-8")
+    topbar = (STATIC / "css" / "topbar.css").read_text(encoding="utf-8")
+    utils = (STATIC / "js" / "utils.js").read_text(encoding="utf-8")
+
+    return f"""<!doctype html>
+<html data-theme="dark" class="vn-has-topbar vn-tb-phone"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>{style}</style>
+<style>{mobile}</style>
+<style>{topbar}</style>
+</head><body>
+<div class="layout">
+  <div class="sidebar" id="sidebar">
+    <div class="vn-mast"><div class="vn-mast-row">Made-up project</div></div>
+    <div class="session-list" id="rows" style="flex:1;min-height:0"></div>
+    <div class="vn-foot-counts" id="counts"><span class="vn-foot-rail"><button type="button" class="vn-more-btn">...</button></span>
+      <span class="vn-ct all"><b>12</b></span><span class="vn-ct needs"><b>2</b></span><span class="vn-ct done"><b>9</b></span></div>
+  </div>
+  <div class="main"><div class="live-panel" id="live-panel">
+    <div class="conversation live-log" id="live-log" style="height:300px"></div>
+    <div class="live-input-bar" id="live-input-bar">
+      <textarea id="live-input-ta" class="live-textarea" rows="2"></textarea>
+      <div class="live-bar-row">
+        <button type="button" class="live-send-btn live-image-btn" id="live-image-btn">+</button>
+        <button class="live-send-btn" id="live-voice-btn">mic</button>
+        <button class="live-send-btn" id="live-send-btn">Send</button>
+      </div>
+    </div>
+  </div></div>
+</div>
+<div class="git-sync-mini" id="git-sync-mini"><span class="git-sync-mini-label">Syncing</span></div>
+
+<script>{utils}</script>
+<script>
+const side = document.getElementById('sidebar'), counts = document.getElementById('counts');
+const mini = document.getElementById('git-sync-mini');
+function box(el) {{ const r = el.getBoundingClientRect();
+  return {{top: r.top, right: r.right, bottom: r.bottom, left: r.left, h: r.height, w: r.width}}; }}
+function touching(a, b) {{ return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top; }}
+/** Back to the list on screen, its row of counts drawn, nothing showing. */
+function reset() {{
+  document.documentElement.className = 'vn-has-topbar vn-tb-phone';
+  side.classList.remove('collapsed');
+  if (!counts.parentNode) side.appendChild(counts);
+  document.getElementById('live-input-ta').rows = 2;
+  document.querySelectorAll('.vn-undo-toast').forEach(e => e.remove());
+  mini.classList.remove('show');
+  _updateFloatOffset();
+}}
+function showSync() {{ mini.classList.add('show'); _updateFloatOffset(); }}
+function showUndo() {{
+  const t = document.createElement('div');
+  t.className = 'vn-undo-toast show'; t.id = 'undo';
+  t.innerHTML = 'Session slept <button class="vn-undo-toast-btn">Undo</button>';
+  document.body.appendChild(t);
+  _updateFloatOffset();
+}}
+/** Where the Sync notice has come to rest (its slide-in is ended first: mid-slide it is smaller and lower). */
+function where() {{
+  mini.getAnimations().forEach(a => a.finish());
+  const r = box(mini), s = getComputedStyle(mini);
+  const at = document.elementFromPoint(r.left + r.w / 2, r.top + r.h / 2);
+  const undo = document.getElementById('undo');
+  return {{sync: r, counts: counts.getClientRects().length ? box(counts) : null, bar: box(document.getElementById('live-input-bar')),
+    undo: undo ? box(undo) : null, onTop: !!(at && mini.contains(at)), layer: s.zIndex, fromRight: innerWidth - r.right,
+    fromBottom: innerHeight - r.bottom, onList: mini.classList.contains('on-list'),
+    lift: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--vn-float-bottom'))}};
+}}
+</script>
+</body></html>"""
+
+
+def _list_gap() -> int:
+    import re
+
+    m = re.search(r"_FLOAT_LIST_GAP\s*=\s*(\d+)", (STATIC / "js" / "utils.js").read_text(encoding="utf-8"))
+    assert m, "utils.js no longer says how far the stack stands off the list's counts"
+    return int(m.group(1))
+
+
+@pytest.fixture(scope="module")
+def list_page():
+    with shared_browser_scope() as browser:
+        pg = browser.new_page(viewport={"width": 390, "height": 844})
+        pg.set_content(_list_page_html())
+        yield pg
+
+
+def _on_the_list(pg, width=390, height=844):
+    pg.set_viewport_size({"width": width, "height": height})
+    pg.evaluate("reset()")
+
+
+@pytest.mark.slow
+def test_over_the_phones_list_the_sync_notice_is_seen_and_clear_of_the_counts(list_page):
+    _on_the_list(list_page)
+    list_page.evaluate("showSync()")
+    # Sampled at once, while it slides in (it travels up into place), and at rest.
+    mid = list_page.evaluate("() => touching(box(mini), box(counts))")
+    at = list_page.evaluate("where()")
+    assert at["counts"] and at["counts"]["h"] > 0, "the page under test lost the list's counts"
+    assert at["onTop"], "the session list covers the Sync notice"
+    assert not mid, "the notice crosses the counts while it slides in"
+    gap = at["counts"]["top"] - at["sync"]["bottom"]
+    assert abs(gap - _list_gap()) <= 1, f"{gap}px off the counts, not {_list_gap()}px"
+    assert abs(at["fromRight"] - 16) <= 1, f"{at['fromRight']}px from the right edge: the list's own inset is 16px"
+
+
+def test_the_gap_over_the_counts_covers_the_slide_in():
+    """The notice slides up into place, so its travel is how far it dips toward the counts."""
+    import re
+
+    css = (STATIC / "style.css").read_text(encoding="utf-8")
+    for travel in re.findall(r"translateY\(\s*(\d+(?:\.\d+)?)px\s*\)", _css_block(css, "@keyframes miniSlideIn")):
+        assert float(travel) <= _list_gap(), f"the Sync notice slides {travel}px into a {_list_gap()}px gap"
+
+
+@pytest.mark.slow
+def test_a_composer_hidden_by_the_list_does_not_place_it(list_page):
+    _on_the_list(list_page)
+    list_page.evaluate("showSync()")
+    before = list_page.evaluate("where()")
+    # A taller composer raises the stack in the chat; under the list it is not on screen.
+    list_page.evaluate("() => { document.getElementById('live-input-ta').rows = 9; _updateFloatOffset(); }")
+    after = list_page.evaluate("where()")
+    assert after["lift"] > before["lift"], "the composer did not grow: the test proves nothing"
+    assert after["sync"]["bottom"] == before["sync"]["bottom"], "the composer under the list moved the notice"
+
+
+@pytest.mark.slow
+def test_the_list_sliding_away_and_back_moves_it_untold(list_page):
+    """Nothing calls the stack when the list opens or closes: it has to notice by itself."""
+    _on_the_list(list_page)
+    list_page.evaluate("showSync()")
+    list_page.evaluate("() => side.classList.add('collapsed')")
+    list_page.wait_for_function("() => !mini.classList.contains('on-list')", timeout=3000)
+    chat = list_page.evaluate("where()")
+    assert chat["layer"] == "200" and abs(chat["fromRight"] - 20) <= 1, f"not back on its own layer and corner: {json.dumps(chat)}"
+    assert abs(chat["fromBottom"] - chat["lift"]) <= 1, "in the chat it is not where the composer puts the stack"
+    assert chat["sync"]["bottom"] <= chat["bar"]["top"], "in the chat it sits inside the composer"
+    list_page.evaluate("() => side.classList.remove('collapsed')")
+    list_page.wait_for_function("() => mini.classList.contains('on-list')", timeout=3000)
+    back = list_page.evaluate("where()")
+    assert abs((back["counts"]["top"] - back["sync"]["bottom"]) - _list_gap()) <= 1, "back on the list it is not over the counts"
+
+
+@pytest.mark.slow
+def test_another_notice_stacks_over_it_on_the_list(list_page):
+    _on_the_list(list_page)
+    list_page.evaluate("() => { showSync(); showUndo(); }")
+    at = list_page.evaluate("where()")
+    assert at["undo"]["bottom"] <= at["sync"]["top"], "the two notices overlap on the list"
+    assert at["sync"]["bottom"] <= at["counts"]["top"]
+
+
+@pytest.mark.slow
+def test_the_list_by_itself_moves_no_other_notice(list_page):
+    """Only the Sync notice changes place: with none showing, the stack is where it was."""
+    _on_the_list(list_page)
+    list_page.evaluate("showUndo()")
+    on_list = list_page.evaluate("where()")
+    assert abs((844 - on_list["undo"]["bottom"]) - on_list["lift"]) <= 1, "the list moved a notice that is not the Sync one"
+    assert not on_list["onList"]
+
+
+@pytest.mark.slow
+def test_a_wide_screen_is_left_as_it_was(list_page):
+    _on_the_list(list_page, 1440, 900)
+    list_page.evaluate("showSync()")
+    at = list_page.evaluate("where()")
+    assert not at["onList"] and at["layer"] == "200", f"the desktop changed: {json.dumps(at)}"
+    assert abs(at["fromRight"] - 20) <= 1 and abs(at["fromBottom"] - at["lift"]) <= 1
+
+
+@pytest.mark.slow
+def test_a_list_with_no_counts_still_shows_it(list_page):
+    """Without the top bar the list draws no counts: the notice keeps the corner, above the list."""
+    _on_the_list(list_page)
+    list_page.evaluate("() => { document.documentElement.className = ''; showSync(); }")
+    at = list_page.evaluate("where()")
+    assert at["counts"] is None, "the counts are still drawn: the test proves nothing"
+    assert at["onTop"], "the session list covers the Sync notice"
+    assert abs(at["fromBottom"] - 20) <= 1
+
+
+@pytest.mark.slow
+def test_counts_drawn_after_it_push_it_up(list_page):
+    """The top bar builds the counts after the page loads, and a Sync still running shows at once."""
+    _on_the_list(list_page)
+    list_page.evaluate("() => { counts.remove(); showSync(); }")
+    assert abs(list_page.evaluate("where()")["fromBottom"] - 20) <= 1
+    list_page.evaluate("() => side.appendChild(counts)")
+    list_page.wait_for_function("() => box(mini).bottom <= box(counts).top", timeout=3000)

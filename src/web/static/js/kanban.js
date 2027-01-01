@@ -27,6 +27,12 @@ let kanbanAllTags = [];
 let kanbanQuillInstance = null;
 let kanbanFocusedCard = -1;
 
+// The mark of a person's own button (src/web/person_only.py).  The server
+// counts a Complete as the person's only when the app's own page sent it, so
+// every move, edit and confirm made from the board carries this header.  A
+// request without it is still made; its Complete is recorded as a session's.
+const _VN_PERSON = { 'X-VN-Human': 'complete' };
+
 // ── Recent navigation history ──
 const _KANBAN_HISTORY_KEY = 'kanbanRecentHistory';
 const _KANBAN_HISTORY_MAX = 10;
@@ -746,7 +752,7 @@ function renderTaskCard(task, depth) {
 async function confirmKanbanComplete(taskId, btn) {
   if (btn) btn.disabled = true;
   try {
-    const res = await fetch('/api/queue/tasks/' + taskId + '/confirm-complete', { method: 'POST' });
+    const res = await fetch('/api/queue/tasks/' + taskId + '/confirm-complete', { method: 'POST', headers: _VN_PERSON });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Could not confirm it');
@@ -1807,7 +1813,7 @@ async function updateTask(taskId, fields) {
   try {
     const res = await fetch('/api/kanban/tasks/' + taskId, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ..._VN_PERSON },
       body: JSON.stringify(fields),
     });
     if (!res.ok) {
@@ -2029,7 +2035,7 @@ async function moveTaskToColumn(taskId, targetStatus) {
   try {
     const res = await fetch('/api/kanban/tasks/' + taskId + '/move', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ..._VN_PERSON },
       body: JSON.stringify({ status: targetStatus, force: true }),
     });
     if (!res.ok) {
@@ -2088,7 +2094,7 @@ async function changeTaskStatus(taskId, newStatus) {
   try {
     const res = await fetch('/api/kanban/tasks/' + taskId + '/move', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ..._VN_PERSON },
       body: JSON.stringify({ status: newStatus, force: true }),
     });
     if (!res.ok) {
@@ -3145,7 +3151,7 @@ async function onKanbanDrop(event, targetStatus) {
     // Fire-and-forget to server, refresh board when done
     fetch('/api/kanban/tasks/' + taskId + '/move', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ..._VN_PERSON },
       body: JSON.stringify({ status: targetStatus, force: true }),
     }).then(res => {
       if (!res.ok) return res.json().then(e => { throw new Error(e.error || 'Move failed'); });
@@ -4463,7 +4469,7 @@ async function showValidationCeremony(taskId) {
     try {
       await fetch('/api/kanban/tasks/' + taskId + '/move', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ..._VN_PERSON },
         body: JSON.stringify({ status: 'complete', force: true }),
       });
       if (typeof showToast === 'function') showToast('Task approved');
@@ -4488,7 +4494,7 @@ async function showValidationCeremony(taskId) {
     try {
       await fetch('/api/kanban/tasks/' + taskId + '/move', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ..._VN_PERSON },
         body: JSON.stringify({ status: 'remediating', force: true }),
       });
       if (typeof showToast === 'function') showToast('Rejected — moved to Remediating');

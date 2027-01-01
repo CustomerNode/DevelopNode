@@ -224,10 +224,22 @@ def _board_and_folder(task=None):
     return board, folder
 
 
+def _complete_by() -> str:
+    """Who a Complete given through this request is recorded as.
+
+    ``person`` only when the app's own page sent it (``person_only``): the
+    owner, a same-site Origin and the page's header.  Anything else is still
+    made, and recorded as a session's, which meets no wait and releases
+    nothing until the person confirms on the page.  So no caller of the board
+    is refused; only the attribution differs."""
+    from ..person_only import COMPLETE, from_the_page
+    return "person" if from_the_page(COMPLETE) else "session"
+
+
 def _after_status(repo, task, new_status, by):
     """Tasks that wait on tasks (src/web/task_waits.py): record who gave a
-    Complete, then start what it released.  *by* is ``person`` for the
-    routes the board's own buttons use and ``session`` for the AI status
+    Complete, then start what it released.  *by* is ``_complete_by()`` for
+    the routes the board's own buttons use and ``session`` for the AI status
     route.  Never fails the route that moved the task."""
     try:
         from .. import task_autostart
@@ -632,7 +644,7 @@ def update_task(task_id):
         new_status = data.pop("status", None)
         if new_status and new_status != task.status.value:
             task = transition_task(repo, task_id, new_status, force=True)
-            _after_status(repo, task, new_status, "person")
+            _after_status(repo, task, new_status, _complete_by())
 
         # Update remaining fields (title, description, verification_url, etc.)
         if data:
@@ -687,7 +699,7 @@ def move_task(task_id):
         old_status = data.get("old_status", "")
         repo = _get_repo()
         updated = transition_task(repo, task_id, new_status, force=force)
-        _after_status(repo, updated, new_status, "person")
+        _after_status(repo, updated, new_status, _complete_by())
 
         # Only emit moved (not updated too — both trigger full board refresh)
         _emit("kanban_task_moved", {
@@ -2765,8 +2777,13 @@ def api_task_waits_save(task_id):
 @bp.route("/api/queue/tasks/<task_id>/confirm-complete", methods=["POST"])
 def api_task_confirm_complete(task_id):
     """The person confirms a Complete a session gave, so it meets the waits
-    on this task and starts what that releases."""
+    on this task and starts what that releases.  Taken only from the app's
+    own page (``person_only``): this route exists for that one button."""
     from .. import task_autostart, task_waits
+    from ..person_only import COMPLETE, from_the_page
+    if not from_the_page(COMPLETE):
+        return jsonify({"error": "Confirming a Complete is a button for a person, on DevelopNode's page.",
+                        "code": "person_only"}), 403
     repo = _get_repo()
     task = repo.get_task(task_id)
     if task is None:

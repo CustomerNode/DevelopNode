@@ -390,6 +390,52 @@ paths:
                 untitled: 1009
                 nameable: 988
 
+  /api/session-read:
+    get:
+      tags: [Sessions]
+      summary: What one session may read of another, its status and latest summary
+      operationId: sessionRead
+      description: |
+        A session's status, as the person sees it, and the readable part of
+        its newest end-of-turn summary: its type, where it stands, the
+        request, title, headline, short answer, what is done, left and
+        broken, what it waits on the person for, what was done and what was
+        checked. Nothing else of the summary is returned (no reply buttons,
+        links, files or long forms, except `full_answer` with `full=1`), and
+        nothing of the transcript. Read only: the route changes nothing and
+        the session that is read is not told. Without `who` every session of
+        the project is listed. `scripts/session_read.py` is the command a
+        session runs.
+      parameters:
+        - name: project
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Encoded project identifier. There is no default.
+        - name: who
+          in: query
+          schema:
+            type: string
+          description: One session, by its id, a leading part of its id, its name or a part of its name only one session has.
+        - name: full
+          in: query
+          schema:
+            type: string
+          description: '`1` adds the summary''s long version for the one session named.'
+        - name: asker
+          in: query
+          schema:
+            type: string
+          description: The calling session's id; its own row is marked `you`.
+      responses:
+        "200":
+          description: '`sessions` (a list) or `session` (the one named)'
+        "404":
+          description: '`unknown_project`, or `none` when no session has that name (with the sessions it could be)'
+        "409":
+          description: '`several` when the name fits more than one session'
+
   /api/feed:
     get:
       tags: [Sessions]
@@ -4552,6 +4598,12 @@ paths:
     post:
       tags: [Kanban]
       summary: Move a task to a new status column
+      description: |
+        A move to Complete is recorded as the person's only when the app's own
+        page sent it (the owner, a same-site Origin and the page's button
+        header). Any other caller's move is still made and is recorded as a
+        session's, which meets no wait until the person confirms it on the
+        page. The same holds for a status set through PATCH on the task.
       operationId: moveKanbanTask
       parameters:
         - $ref: "#/components/parameters/taskId"
@@ -10695,9 +10747,12 @@ paths:
       tags: [Workflow]
       summary: 'Confirm a Complete a session gave, so it meets the waits on the task'
       description: |
-        A Complete given through the AI status route meets no wait until the
+        A Complete given through the AI status route, or through a move or an
+        edit that the app's own page did not send, meets no wait until the
         person confirms it here. Confirming starts the tasks it releases.
-        409 when the task is not Complete.
+        The route takes only the page's own request: the owner, a same-site
+        Origin and the page's button header. Anything else gets 403
+        `person_only`. 409 when the task is not Complete.
       operationId: kanbanApiApiTaskConfirmComplete
       parameters:
         - name: task_id
@@ -10708,6 +10763,8 @@ paths:
       responses:
         "200":
           description: OK
+        "403":
+          description: Not sent by the app's own page
 
   /api/queue/tasks/{task_id}/waits:
     get:

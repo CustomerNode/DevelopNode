@@ -23,6 +23,18 @@ addopts = "-q --timeout=60"
 tmp_path_retention_count = 1
 timeout = 60
 
+[tool.vibenode]
+# Standing checks: every land of a private working copy also runs these on the
+# integrated code (src/shared/working_copy.py), after the session's own check.
+# They are the guards that catch what a change leaves out: a route nobody
+# documented, a Socket.IO event nobody documented, a setting nobody described,
+# a retired word on screen, a file in the wrong place, an import across layers.
+# Each of them used to surface only when Publish ran the whole suite. One
+# command a line; {python} is the interpreter running the land.
+land-checks = """
+{python} -m pytest tests/test_api_docs_coverage.py tests/test_socketio_docs_coverage.py tests/test_engine_knobs.py tests/test_vocabulary.py tests/test_repo_shape.py tests/test_layering.py -q --no-header -p no:cacheprovider
+"""
+
 [tool.code-pipeline]
 # VibeNode's pinned verification for Code Pipeline. features.pipeline.start copies
 # it into every run, and the harness requires each entry to pass on the final

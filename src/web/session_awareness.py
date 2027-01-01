@@ -104,7 +104,12 @@ Multiple sessions may be working in this project.  Follow these rules:
 
 5. **Do not attempt to coordinate with or send messages to other sessions.**
    Just be aware of them, check whether they are still working before you
-   defer to them, and tell the user how you handled any overlap."""
+   defer to them, and tell the user how you handled any overlap.
+
+6. **You may read another session's status and latest summary**, and
+   nothing more, so the user does not have to carry them to you:
+   `{read_command} show "<its name>"` (`list` shows every session).  Its
+   summary is its own account: check what you rely on."""
 
 
 # ---------------------------------------------------------------------------
@@ -143,6 +148,17 @@ def _basenames(file_paths: list, limit: int = _MAX_FILES_PER_SESSION) -> str:
         if len(seen) >= limit:
             break
     return ", ".join(seen) if seen else "(no file edits yet)"
+
+
+def _read_command() -> str:
+    """The command that reads another session (shared/session_read_note.py),
+    with full paths.  Never fails the note: without it the rule still says
+    what is allowed."""
+    try:
+        from shared.session_read_note import command
+        return command()
+    except Exception:
+        return "scripts/session_read.py"
 
 
 # ---------------------------------------------------------------------------
@@ -231,4 +247,4 @@ def build_cross_session_context(
         if remaining > 0:
             session_lines += f"\n(+{remaining} more)"
 
-    return _CROSS_SESSION_TEMPLATE.format(session_lines=session_lines)
+    return _CROSS_SESSION_TEMPLATE.format(session_lines=session_lines, read_command=_read_command())

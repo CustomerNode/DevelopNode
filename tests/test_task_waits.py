@@ -217,8 +217,17 @@ def _waits(client, task_id, ids):
     return client.post(f"/api/queue/tasks/{task_id}/waits?project={PROJECT}", json={"waits_on": ids})
 
 
+# What the board's own page sends with a move, an edit and the Confirm button
+# (src/web/person_only.py): its header, and the Origin a browser adds to a
+# same-site request.  The test client's host is "localhost".  A request
+# without them is still made; tests/test_complete_from_the_page.py covers it.
+PAGE = {"X-VN-Human": "complete", "Origin": "http://localhost"}
+
+
 def _move(client, task_id, status):
-    r = client.post(f"/api/kanban/tasks/{task_id}/move?project={PROJECT}", json={"status": status, "force": True})
+    """Move a task the way the person does, on the board's page."""
+    r = client.post(f"/api/kanban/tasks/{task_id}/move?project={PROJECT}", json={"status": status, "force": True},
+                    headers=PAGE)
     assert r.status_code == 200, r.get_data(as_text=True)
 
 
@@ -278,7 +287,7 @@ class TestDoneWhen:
         assert wait["state"] == "waiting" and wait["waits_on"][0]["state"] == "unconfirmed"
         assert _row(client, b["id"])["wait"]["unconfirmed"] is True
         # The person confirms it: now it counts, and A starts once.
-        assert client.post(f"/api/queue/tasks/{b['id']}/confirm-complete?project={PROJECT}").status_code == 200
+        assert client.post(f"/api/queue/tasks/{b['id']}/confirm-complete?project={PROJECT}", headers=PAGE).status_code == 200
         assert _starts(app) == 1
         assert _row(client, b["id"])["wait"]["unconfirmed"] is False
 
@@ -568,8 +577,8 @@ class TestTheRestOfTheRules:
     def test_confirming_needs_a_complete_task(self, world):
         app, client, repo = world
         t = _mk(client, "Checkout page")
-        assert client.post(f"/api/queue/tasks/{t['id']}/confirm-complete?project={PROJECT}").status_code == 409
-        assert client.post(f"/api/queue/tasks/nope/confirm-complete?project={PROJECT}").status_code == 404
+        assert client.post(f"/api/queue/tasks/{t['id']}/confirm-complete?project={PROJECT}", headers=PAGE).status_code == 409
+        assert client.post(f"/api/queue/tasks/nope/confirm-complete?project={PROJECT}", headers=PAGE).status_code == 404
 
     def test_the_start_button_and_the_automatic_start_send_the_same_request(self, world):
         app, client, repo = world

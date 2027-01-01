@@ -213,6 +213,10 @@
      full-screen layer above: on its desktop layer (100) the dialog would open behind it, unseen.
      It stays under the dialogs it can raise itself (#pm-overlay, #project-overlay). */
   #git-sync-overlay { z-index: 1000; }
+  /* The Sync pill while this list is on screen: utils.js (_floatOverList) stands it over the
+     list's counts row and marks it.  It rides one layer above the list, in line with the list's
+     own inset; in the chat it keeps its own layer and corner. */
+  #git-sync-mini.on-list { z-index: 510; right: var(--vn-tb-inset, 16px); }
 
   /* --------------------------------------------------------------------------
    * Preserve the slide-out animation on every automated collapse.

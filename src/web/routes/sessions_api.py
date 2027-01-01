@@ -581,6 +581,43 @@ def api_feed():
     return jsonify({"project": project, "items": feed_items(project)})
 
 
+@bp.route("/api/session-read")
+def api_session_read():
+    """What one session may read of another: its status and its latest
+    summary (``src/web/session_read.py``, which holds the list of what is
+    read).  Read only: the route changes nothing, and the other session is
+    not told.  ``who`` names one session (its id, its name or a part of its
+    name only one session has); without it every session of the project is
+    listed, without the long text.  ``asker`` marks the caller's own row.
+    The project must be named: a caller that is not a page has no active
+    project to fall back on."""
+    from .. import session_read
+    project = request.args.get("project", "").strip()
+    if not project or not (_CLAUDE_PROJECTS / project).is_dir():
+        return jsonify({"error": "No such project.", "code": "unknown_project"}), 404
+    who = request.args.get("who", "").strip()
+    asker = request.args.get("asker", "").strip()
+    full = request.args.get("full", "") in ("1", "true", "yes")
+    items = feed_items(project)
+    records = [session_read.record(it, full=bool(who) and full, asker=asker) for it in items]
+    seen = {r["id"] for r in records}
+    # A session with no summary and nothing running is not in the feed; it is
+    # still a session that can be named.
+    for row in api_sessions().get_json() or []:
+        if row.get("id") and row["id"] not in seen:
+            seen.add(row["id"])
+            records.append(session_read.bare(row, asker=asker))
+    if not who:
+        return jsonify({"ok": True, "project": project, "sessions": records})
+    one, could_be = session_read.pick(records, who)
+    if one is not None:
+        return jsonify({"ok": True, "project": project, "session": one})
+    short = [{"id": r["id"], "name": r["name"], "status": r["status"]} for r in (could_be or records)][:40]
+    if could_be:
+        return jsonify({"error": "That name fits more than one session.", "code": "several", "sessions": short}), 409
+    return jsonify({"error": "No session has that name.", "code": "none", "sessions": short}), 404
+
+
 @bp.route("/api/agents")
 def api_agents():
     """The Workflow agent map: where each session is in the codebase

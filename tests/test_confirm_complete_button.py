@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from tests._browser import launch_chromium
-from tests.test_task_waits import _move, _row, _starts, _waits, world  # noqa: F401 - fixtures
+from tests.test_task_waits import PAGE, _move, _row, _starts, _waits, world  # noqa: F401 - fixtures
 from tests.test_workflow_queue import PROJECT, _mk, projects_root  # noqa: F401 - fixtures
 from web import task_waits as tw
 
@@ -74,7 +74,7 @@ def test_confirming_starts_the_waiting_task_once_and_the_flag_goes(world):
     _waits(client, a["id"], [b["id"]])
     _session_complete(client, b["id"])
     assert _starts(app) == 0
-    r = client.post(f"/api/queue/tasks/{b['id']}/confirm-complete?project={PROJECT}")
+    r = client.post(f"/api/queue/tasks/{b['id']}/confirm-complete?project={PROJECT}", headers=PAGE)
     assert r.status_code == 200
     assert _starts(app) == 1
     assert "unconfirmed" not in _board(client)[b["id"]]
@@ -101,8 +101,9 @@ const KANBAN_STATUS_COLORS = {}; const KANBAN_STATUS_LABELS = {};
 function escHtml(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function _shortDate() { return '5m'; } function resolveVerificationUrl() { return ''; }
 function tagColorHash() { return '#888'; }
-window.calls = []; window.toasts = []; window.refreshes = 0;
+window.calls = []; window.heads = []; window.toasts = []; window.refreshes = 0;
 window.fetch = async (url, init) => { window.calls.push([url, (init || {}).method]);
+  window.heads.push((init || {}).headers || {});
   return {ok: !window.fail, json: async () => ({error: 'This task is not Complete.'})}; };
 function showToast(m, bad) { window.toasts.push([m, !!bad]); }
 function initKanban() { window.refreshes++; }
@@ -113,7 +114,10 @@ function initKanban() { window.refreshes++; }
 def page():
     pw = pytest.importorskip("playwright.sync_api")
     src = KANBAN_JS.read_text(encoding="utf-8")
-    code = STUBS + _function(src, "renderTaskCard") + "\n" + _function(src, "confirmKanbanComplete")
+    # The Confirm button's function reads the script's own mark of a person's
+    # button (src/web/person_only.py), so that line is loaded with it.
+    mark = re.search(r"^const _VN_PERSON = .*;$", src, re.M).group(0)
+    code = STUBS + mark + "\n" + _function(src, "renderTaskCard") + "\n" + _function(src, "confirmKanbanComplete")
     with pw.sync_playwright() as p:
         try:
             browser = launch_chromium(p.chromium)
@@ -127,7 +131,8 @@ def page():
 
 def _draw(page, **task):
     t = dict({"id": "t1", "title": "Payment form", "status": "complete"}, **task)
-    page.evaluate("t => { window.fail = false; window.calls = []; window.toasts = []; window.refreshes = 0;"
+    page.evaluate("t => { window.fail = false; window.calls = []; window.heads = []; window.toasts = [];"
+                  " window.refreshes = 0;"
                   " document.getElementById('board').innerHTML = renderTaskCard(t, 0); }", t)
 
 
@@ -151,6 +156,7 @@ def test_the_tap_confirms_removes_the_line_and_redraws(page):
     page.click(".kanban-confirm-btn")
     page.wait_for_function("window.refreshes === 1")
     assert page.evaluate("window.calls") == [["/api/queue/tasks/t1/confirm-complete", "POST"]]
+    assert page.evaluate("window.heads") == [{"X-VN-Human": "complete"}]      # the page's mark of a person's button
     assert page.query_selector(".kanban-card-confirm") is None
     assert page.evaluate("window.toasts")[0][1] is False
 

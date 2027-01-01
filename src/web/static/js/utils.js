@@ -78,6 +78,11 @@ const _FLOAT_GAP = 8;
 // travels are normalised to 10px in CSS; 14px keeps a positive gap through the
 // whole animation.  If you raise a float's entry transform, raise this too.
 const _FLOAT_CLEARANCE = 14;
+// How far the stack stands off the counts row of the phone's session list
+// (_floatOverList).  Only the Sync pill ever stands there, and it slides up
+// 10px into place (miniSlideIn in style.css): the gap covers that travel, so
+// the pill never crosses the row on its way in.
+const _FLOAT_LIST_GAP = 10;
 let _floatLift = 20;
 
 function _floatEls() {
@@ -90,9 +95,35 @@ function _floatEls() {
   return out;
 }
 
+// At phone width the session list is a full-screen layer over the chat
+// (mobile.css .sidebar), and Sync is started from that list's own menu.  Its
+// pill, stood above a composer the list covers and on a layer under the list,
+// was drawn and never seen.  So while that list is on screen and the pill is
+// showing, the stack starts from the list instead: above its counts row
+// (topbar.js) when it has one, else 20px off the corner, and the pill takes the
+// class that lifts it over the list (mobile.css).  With no pill showing the
+// stack is where it always was, so no other notice moves.  Returns the list.
+function _floatOverList(els) {
+  if (!els.length || els[0].id !== 'git-sync-mini') return null;
+  if (typeof window.matchMedia !== 'function' || !window.matchMedia('(max-width: 700px)').matches) return null;
+  const list = document.querySelector('.sidebar');
+  if (!list || list.classList.contains('collapsed') || !list.getClientRects().length) return null;
+  return list;
+}
+
 function _layoutFloats() {
+  const els = _floatEls();
   let y = _floatLift;
-  _floatEls().forEach(e => {
+  const list = _floatOverList(els);
+  if (list) {
+    const foot = list.querySelector('.vn-foot-counts');
+    const r = foot && foot.getClientRects().length ? foot.getBoundingClientRect() : null;
+    y = r && r.height > 0 && r.top < window.innerHeight
+      ? Math.max(20, Math.round(window.innerHeight - r.top + _FLOAT_LIST_GAP)) : 20;
+  }
+  const mini = document.getElementById('git-sync-mini');
+  if (mini && mini.classList.contains('on-list') !== !!list) mini.classList.toggle('on-list', !!list);
+  els.forEach(e => {
     // A float whose CSS pins it to the TOP opts out with `--vn-float: top`
     // (the phone toast, mobile.css: a capsule under the header).  Writing
     // `bottom` on it as well gave it both edges, and it stretched from the
@@ -141,8 +172,22 @@ function _updateFloatOffset() {
       _floatRO.observe(bar);
     }
   }
+  _watchFloatList();
 }
 window.addEventListener('resize', _updateFloatOffset);
+
+// Nothing tells the stack when the phone's list opens or closes, or when its
+// counts row is built (topbar.js builds it after the page loads, and a Sync
+// still running shows its pill at once).  The list itself is watched: its class
+// and its own children only, never its rows.
+let _floatListMO = null;
+function _watchFloatList() {
+  if (_floatListMO || typeof MutationObserver !== 'function') return;
+  const list = document.querySelector('.sidebar');
+  if (!list) return;
+  _floatListMO = new MutationObserver(() => { if (_floatEls().length) _updateFloatOffset(); });
+  _floatListMO.observe(list, {attributes: true, attributeFilter: ['class'], childList: true});
+}
 
 // The home-screen app on an iPhone or iPad cannot save a file from a link: a
 // followed link swaps the whole app for iOS's file viewer, so the app-wide

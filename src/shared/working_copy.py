@@ -42,6 +42,20 @@ Three guarantees.
 A folder a person can edit by hand cannot be made atomic; the comparison
 after the write is what makes such an edit visible.
 
+Standing checks.  A project may list commands every land of its code also
+runs, in ``pyproject.toml`` (``[tool.vibenode]`` ``land-checks``, one command
+a line, ``{python}`` for the interpreter running the land).  They are for the
+guards that catch an omission a change itself makes (a route nobody
+documented, a setting nobody described): the session picks the check that
+proves its change, and such a guard is not the one it thinks of, so the
+omission used to surface at Publish.  The list is read from the integrated
+result, and each command runs there after the session's own checks pass.  A
+standing check that fails is run once more on the shared tree as it stands:
+failing there too, it is not this land's doing, so it is reported and does
+not hold the land; passing there, the land made it fail and nothing lands.
+A check the land itself adds to the list has no earlier state, so its
+failure always holds that land.
+
 Bookkeeping.  Each copy has a record in ``<home>/copies.json``:
 
 * ``base``: the shared commit the copy is built on (``behind`` counts from it).
@@ -110,6 +124,9 @@ LOCK_WAIT_S = 600              # how long Update waits for a land before it says
 CHECK_TIMEOUT = 1800           # one check on the integrated result
 MAX_ATTEMPTS = 3               # builds of the integrated result before a land gives up
 OUTPUT_KEPT = 1500             # characters of a check's output kept in the record
+STANDING_FILE = "pyproject.toml"   # where a project lists its standing checks
+STANDING_MAX = 8               # standing checks read from one project
+BASELINE = ".shared"           # <name>.shared: the shared tree alone, to see whose failure it is
 SWEEP_DAYS = 7                 # a copy with nothing unlanded is removed after this long
 
 # Linked into a copy when present in the repository and absent in the copy.
@@ -858,6 +875,59 @@ def _run_checks(folder: Path, checks, timeout) -> list:
     return results
 
 
+def standing_checks(folder) -> list:
+    """The commands every land of this project also runs, read from the code
+    in ``folder``: ``[tool.vibenode]`` ``land-checks`` in its ``pyproject.toml``,
+    one command a line, ``#`` lines skipped, ``{python}`` replaced by the
+    interpreter running the land.  A project without the table, or with one
+    that cannot be read, has none."""
+    try:
+        import tomllib
+        with open(Path(folder) / STANDING_FILE, "rb") as f:
+            raw = ((tomllib.load(f).get("tool") or {}).get("vibenode") or {}).get("land-checks")
+    except Exception:   # noqa: BLE001 - no file, no table, not TOML: no standing checks
+        return []
+    lines = raw.splitlines() if isinstance(raw, str) else [x for x in raw if isinstance(x, str)] if isinstance(raw, list) else []
+    py = '"%s"' % sys.executable
+    out = []
+    for line in lines:
+        line = line.strip()
+        if line.startswith("- "):
+            line = line[2:].strip()
+        if line and not line.startswith("#"):
+            out.append(line.replace("{python}", py))
+    return out[:STANDING_MAX]
+
+
+def _run_standing(repo: Path, h: Path, name: str, folder: Path, shared_tree: str, timeout) -> list:
+    """Run the project's standing checks on the integrated result, stopping
+    at the first this land makes fail.  Each result carries ``standing``; one
+    that fails on the shared tree too carries ``already_failing`` and does
+    not stop the run: the fault was there before this land."""
+    results = []
+    for command in standing_checks(folder):
+        r = _run_checks(folder, [command], timeout)[0]
+        r["standing"] = True
+        if r["exit"] != 0:
+            try:
+                with _locked(h, what=f"land of {name}: building the shared tree to compare"):
+                    base = _integration_folder(repo, h, name + BASELINE, shared_tree)
+                try:
+                    # A check this land adds has no earlier state to fail in:
+                    # only one the shared tree lists too can be "already failing".
+                    if command in standing_checks(base) and _run_checks(base, [command], timeout)[0]["exit"] != 0:
+                        r["already_failing"] = True
+                finally:
+                    with contextlib.suppress(Exception), _locked(h, what=f"land of {name}: cleaning up"):
+                        _drop_integration(repo, h, name + BASELINE)
+            except (_GitError, Busy, OSError):
+                pass            # whose failure it is could not be settled: it holds the land
+        results.append(r)
+        if r["exit"] != 0 and not r.get("already_failing"):
+            break
+    return results
+
+
 # The journal: a land's intent, on disk before the first file is touched.
 
 def _journal_write(h: Path, entry: dict) -> None:
@@ -1030,6 +1100,19 @@ def land(repo, name, checks=None, check_timeout=CHECK_TIMEOUT, require_check=Fal
                     "applied": False, "checks": results,
                     "integrated": str(folder), "attempts": attempts,
                     "error": "a check failed on the integrated code; nothing was landed"}
+        # The project's standing checks, on the same integrated result.  Only
+        # when something is landing: they guard what a change leaves out.
+        standing = _run_standing(repo, h, name, folder, att["shared"], check_timeout) \
+            if checks and att["changes"] else []
+        already_failing = [r for r in standing if r.get("already_failing")]
+        standing = [r for r in standing if not r.get("already_failing")]
+        if any(r["exit"] != 0 for r in standing):
+            return {"ok": False, "files": [], "clashes": [], "reasons": {}, "already": att["already"],
+                    "applied": False, "checks": results + standing, "already_failing": already_failing,
+                    "integrated": str(folder), "attempts": attempts,
+                    "error": "a standing check of this project failed on the integrated code, and passes "
+                             "without this change; nothing was landed"}
+        results = results + standing
         with _locked(h, what=f"land of {name}: writing"):
             _recover(repo, h)
             h, data, rec, path = _record(repo, name)
@@ -1054,8 +1137,10 @@ def land(repo, name, checks=None, check_timeout=CHECK_TIMEOUT, require_check=Fal
                              "files": done, "integrated": att["integrated"] if checks else "",
                              "fingerprint": fingerprint,
                              "verified": verified, "attempts": attempts,
-                             "checks": [{k: r[k] for k in ("command", "exit", "seconds")}
-                                        for r in results]}
+                             "checks": [dict({k: r[k] for k in ("command", "exit", "seconds")},
+                                             **({"standing": True} if r.get("standing") else {}))
+                                        for r in results],
+                             "already_failing": [r["command"] for r in already_failing]}
             data["copies"][name] = rec
             _save(h, data)
             _journal_clear(h)
@@ -1065,7 +1150,8 @@ def land(repo, name, checks=None, check_timeout=CHECK_TIMEOUT, require_check=Fal
         out = {"ok": True, "files": done, "clashes": [], "reasons": {},
                "already": att["already"], "applied": bool(att["changes"]), "attempts": attempts}
         if checks:
-            out.update(checks=results, fingerprint=fingerprint, verified=verified)
+            out.update(checks=results, fingerprint=fingerprint, verified=verified,
+                       already_failing=already_failing)
             if not verified:
                 out["error"] = ("the shared folder is not what the checks ran on "
                                 "(it was changed during the land); land again so the "
@@ -1460,8 +1546,13 @@ def main(argv=None) -> int:
     elif a.action == "land":
         r = land(a.repo, name, checks=a.check, require_check=True)
         for c in r.get("checks", []):
-            print(f"check     {'passed' if c['exit'] == 0 else 'FAILED'} in {c['seconds']}s  {c['command']}")
+            kind = "standing  " if c.get("standing") else "check     "
+            print(f"{kind}{'passed' if c['exit'] == 0 else 'FAILED'} in {c['seconds']}s  {c['command']}")
             if c["exit"] != 0 and c.get("output"):
+                print(c["output"].rstrip())
+        for c in r.get("already_failing", []):
+            print(f"standing  already failing on the shared folder, so not from this change  {c['command']}")
+            if c.get("output"):
                 print(c["output"].rstrip())
         for f in r.get("files", []):
             print(f"landed    {f}")

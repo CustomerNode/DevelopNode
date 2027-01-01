@@ -437,6 +437,13 @@ def _decode_project(encoded: str) -> str:
                 enc = _encode_cwd(str(child))
                 if enc == encoded:
                     return str(child)
+                # The encoding maps each character on its own, so a folder
+                # inside ``child`` encodes to ``enc + "-" + ...``: only a child
+                # whose code starts ``encoded`` can hold the match.  Skipping
+                # the rest spared ~440 stat calls per unresolvable project on
+                # every /api/projects (it decodes each project in turn).
+                if not encoded.startswith(enc + "-"):
+                    continue
                 try:
                     for sub in child.iterdir():
                         if not sub.is_dir():

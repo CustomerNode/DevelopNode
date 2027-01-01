@@ -582,13 +582,24 @@ def patch(repo, name) -> str:
 # ── land ───────────────────────────────────────────────────────────────────
 
 def _file_mode(repo: Path, p: Path, rel: str) -> str:
-    """The mode git would record for the shared tree's file ``rel``.  Windows
-    has no executable bit (``os.access`` calls every file executable), so there
-    it is what git uses itself: the index's mode, or a plain file if untracked."""
-    if os.name != "nt":
+    """The mode git would record for the shared tree's file ``rel``.  Where git
+    does not read the executable bit from the file system, it is what git uses
+    itself: the index's mode, or a plain file if untracked.  That is Windows,
+    which has no such bit (``os.access`` calls every file executable), and any
+    repository with ``core.fileMode`` off, where a file can be executable on
+    disk and recorded as plain.  Read from the disk there, the integrated tree
+    carries a mode the shared tree never shows, and the land is never proven."""
+    if os.name != "nt" and _reads_file_modes(repo):
         return "100755" if os.access(p, os.X_OK) else "100644"
     staged = _line(repo, "--literal-pathspecs", "ls-files", "-s", "--", rel)
     return "100755" if staged.startswith("100755 ") else "100644"
+
+
+def _reads_file_modes(repo: Path) -> bool:
+    """Does git take a file's executable bit from the file system here?  Yes
+    unless ``core.fileMode`` says no (unset means yes)."""
+    rc, out, _err = _git(repo, "config", "--type=bool", "--get", "core.fileMode")
+    return not (rc == 0 and out.decode("utf-8", "replace").strip() == "false")
 
 
 def _shared_state(repo: Path, rel: str):

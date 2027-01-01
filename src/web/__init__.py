@@ -2,6 +2,7 @@
 VibeNode Flask application factory.
 """
 
+import gzip as _gzip
 import logging as _logging
 import os as _os
 import sys as _sys
@@ -39,6 +40,83 @@ _DOWNLOAD_TYPES = {
     ".gz": "application/gzip",
     ".tgz": "application/gzip",
 }
+
+
+# ── Compression for other devices ──────────────────────────────────────────
+# The page reaches the phone through Mobile Command (a tailnet proxy), which
+# sends what it gets as it gets it: the session list alone was 0.5 MB of JSON
+# and a first load ~2 MB of scripts, all uncompressed.  gzip shrinks text ~9x
+# for ~3 ms of CPU per 0.5 MB.  A browser on this machine reads over loopback,
+# where the bytes cost nothing, so its responses are left as they were.
+# GET and HEAD get the same headers, and a 200 and its 304 the same tag; a
+# body that is not compressed keeps its strong tag (If-Range needs one).
+# Ranges and already-encoded bodies are never touched, and the only streamed
+# body ever read is a file of known size (``_is_file_body``): a generator is
+# never run to be compressed.
+_COMPRESSIBLE = frozenset({
+    "application/json", "text/html", "text/css", "text/javascript",
+    "application/javascript", "image/svg+xml", "text/plain", "text/markdown",
+})
+_COMPRESS_MIN_BYTES = 1400          # under one packet: nothing to win
+_COMPRESS_MAX_BYTES = 16 << 20      # larger is a download, not a page load
+_COMPRESS_LEVEL = 5                 # ~level 6's size at ~70% of its time
+
+
+def _weaken_etag(response):
+    # One tag names both encodings of the file: weak, so a revalidation
+    # (If-None-Match compares weakly) still answers 304.
+    etag, weak = response.get_etag()
+    if etag and not weak:
+        response.set_etag(etag, weak=True)
+
+
+def _is_file_body(response) -> bool:
+    """A body ``send_file`` streams from a file of known size."""
+    from werkzeug.wsgi import FileWrapper
+    kinds = (FileWrapper,)
+    custom = request.environ.get("wsgi.file_wrapper")
+    if isinstance(custom, type):
+        kinds += (custom,)
+    return (response.direct_passthrough and response.content_length is not None
+            and isinstance(response.response, kinds))
+
+
+def compress_for_remote(response):
+    try:
+        if (request.method not in ("GET", "HEAD")
+                or response.headers.get("Content-Encoding")
+                or response.mimetype not in _COMPRESSIBLE
+                or "no-transform" in (response.headers.get("Cache-Control") or "")):
+            return response
+        from .mobile_auth import request_is_local
+        if request_is_local():
+            return response
+        # From here the encoding follows Accept-Encoding, gzip or not.
+        response.vary.add("Accept-Encoding")
+        if not request.accept_encodings["gzip"]:
+            return response
+        if request.headers.get("Range") or response.status_code not in (200, 304):
+            return response
+        # Whether a body is compressed is decided from what a 200 and its 304
+        # both carry (type, size, kind of body), never from gzip's outcome, so
+        # a 304 names the same tag as its 200: weak when compressed, the
+        # original strong tag otherwise.
+        if response.is_streamed and not _is_file_body(response):
+            return response
+        size = response.content_length
+        if size is None:
+            size = len(response.get_data())
+        if not (_COMPRESS_MIN_BYTES <= size <= _COMPRESS_MAX_BYTES):
+            return response
+        _weaken_etag(response)
+        if response.status_code != 200:
+            return response
+        response.direct_passthrough = False
+        response.set_data(_gzip.compress(response.get_data(), compresslevel=_COMPRESS_LEVEL, mtime=0))
+        response.headers["Content-Encoding"] = "gzip"
+    except Exception:
+        _logging.getLogger("app").exception("compression skipped")
+    return response
 
 
 def create_app(testing=False) -> Flask:
@@ -302,6 +380,12 @@ def create_app(testing=False) -> Flask:
 
     # Baseline for send_file; the after_request below sets the real policy.
     app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0
+
+    # Registered before the cache policy below, so it runs AFTER it (Flask
+    # runs after_request hooks in reverse) and sees the final headers.
+    @app.after_request
+    def _compress_for_remote(response):
+        return compress_for_remote(response)
 
     @app.after_request
     def _static_cache_policy(response):

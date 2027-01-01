@@ -1312,7 +1312,15 @@ def _record_passing_run(session, exitstatus):
     reuse it instead of running again.  Never when the caller set
     VIBENODE_TEST_REUSE=0 (the suite sets it for ITSELF above, so nested
     runs never record; that must not silence this process's own record),
-    never for a partial run, never on failure."""
+    never for a partial run, never on failure.
+
+    The record says what really ran.  A skipped test has a timing like any
+    other, so what ran is read from the outcomes: the tests skipped because
+    the test browser or Node is absent are counted as a missing part, and the
+    A/B tests count as run only when they passed with none skipped.  A run
+    that left the A/B tests out is recorded only when the gate named a
+    recorded run that did run them (VIBENODE_TEST_AB_EVIDENCE), and the
+    record keeps that run's time."""
     if exitstatus != 0 or _REUSE_OFF_BY_CALLER:
         return
     try:
@@ -1325,19 +1333,40 @@ def _record_passing_run(session, exitstatus):
         n = lambda k: len(stats.get(k, []))  # noqa: E731
         if n("failed") or n("error"):
             return
-        ab_covered = (not scope["ab_ignored"]) and all(
-            any(k.startswith(f + "::") for k in _test_durations) for f in gate_reuse.AB_TESTS)
+        passed = [r.nodeid for r in stats.get("passed", [])]
+        skipped = [(r.nodeid, _skip_reason(r)) for r in stats.get("skipped", [])]
+        evidence_at = None
+        if scope["ab_ignored"]:
+            evidence_at = gate_reuse.ab_evidence(
+                os.environ.get("VIBENODE_TEST_AB_EVIDENCE"), _start_fingerprint)
+            if evidence_at is None:
+                sys.stderr.write("[conftest] the A/B tests were left out with no recorded run "
+                                 "of them behind it: this run is not recorded for reuse\n")
+                return
         rec = gate_reuse.record_if_unchanged(
             _start_fingerprint, passed=n("passed"), skipped=n("skipped"),
-            failed=0, seconds=time.time() - _session_started, ab_covered=ab_covered,
+            failed=0, seconds=time.time() - _session_started,
+            ab_covered=(not scope["ab_ignored"]) and gate_reuse.ab_ran(passed, [i for i, _why in skipped]),
             source=os.environ.get("VIBENODE_TEST_SOURCE", "pytest"),
             command=" ".join(str(a) for a in session.config.invocation_params.args),
-            ab_reused_from=os.environ.get("VIBENODE_TEST_AB_REUSED") or None)
+            ab_reused_from=os.environ.get("VIBENODE_TEST_AB_REUSED") or None,
+            missing=gate_reuse.missing_parts(why for _i, why in skipped),
+            ab_evidence_at=evidence_at)
         if rec is None:
             sys.stderr.write("[conftest] files changed while the tests ran: "
                              "this passing run is not recorded for reuse\n")
     except Exception as e:  # recording is a convenience; never fail a passing run
         sys.stderr.write(f"[conftest] could not record the passing run: {e}\n")
+
+
+def _skip_reason(report) -> str:
+    """Why a test was skipped, as its report carries it: (file, line, reason),
+    a tuple here and a list once a worker's report has crossed to this process."""
+    why = getattr(report, "longrepr", None)
+    if isinstance(why, (tuple, list)) and len(why) == 3:
+        why = why[2]
+    why = str(why or "")
+    return why[len("Skipped: "):] if why.startswith("Skipped: ") else why
 
 
 _session_started = time.time()

@@ -1831,14 +1831,26 @@ def _read_workforce_files():
     return out
 
 
+# The last report and the exact library it was computed for.  The check is a
+# pure function of the files' names and contents (it reads nothing else), and
+# it was ~85% of every /api/workforce/assets call, which the page makes on load.
+_playbook_report_memo = (None, None)
+
+
 def _playbook_report(files):
     """``{filename: problems}`` for every playbook failing the standard, its own
     rules plus clashes with the rest of the library. Files not listed pass."""
+    global _playbook_report_memo
+    key = tuple(files.items())
+    memo_key, memo = _playbook_report_memo
+    if memo_key == key:
+        return {f: list(p) for f, p in memo.items()}
     report = {}
     for fname, content in files.items():
         probs = _playbook_standard.problems_in_library(content, fname, files)
         if probs:
             report[fname] = probs
+    _playbook_report_memo = (key, {f: list(p) for f, p in report.items()})
     return report
 
 

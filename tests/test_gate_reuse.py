@@ -75,6 +75,41 @@ def test_the_ab_area_is_the_tests_their_repo_imports_and_the_shared_setup():
         assert not f.startswith(g.AREA_FORBIDDEN), f"A/B area reached {f}"
 
 
+def test_a_file_the_ab_code_starts_by_path_is_in_the_area():
+    area = g.area_files(ROOT)
+    # Run as a command by the A/B machinery and by one of its tests: no import names it.
+    assert "src/features/experiments/adapters/code_pipeline.py" in area
+    assert "src/features/experiments/adapters/__init__.py" in area
+
+
+def test_the_area_follows_relative_imports_and_takes_an_imported_package_whole(tmp_path):
+    r = tmp_path / "r"
+    pkg = r / "src" / "made_up"
+    (pkg / "inner" / "deep").mkdir(parents=True)
+    (r / "tests").mkdir()
+    (r / "scripts").mkdir()
+    (r / "src" / "elsewhere").mkdir()
+    for rel in g.AB_TESTS:
+        (r / rel).write_text("from made_up.core import run\n")
+    (pkg / "core.py").write_text("from . import beside\nfrom .inner import part\nfrom ..elsewhere import far\n")
+    (pkg / "beside.py").write_text("")
+    (pkg / "inner" / "__init__.py").write_text("")
+    (pkg / "inner" / "part.py").write_text("")
+    (pkg / "inner" / "started_by_path.py").write_text("")
+    (pkg / "inner" / "deep" / "tool.py").write_text("")
+    (pkg / "unrelated.py").write_text("")
+    (r / "src" / "elsewhere" / "far.py").write_text("")
+    (r / "src" / "elsewhere" / "other.py").write_text("")
+    area = g.area_files(r)
+    for rel in ("src/made_up/core.py", "src/made_up/beside.py", "src/made_up/inner/__init__.py",
+                "src/made_up/inner/part.py", "src/elsewhere/far.py",
+                # in a package the A/B code imports: taken with it, subfolders included
+                "src/made_up/inner/started_by_path.py", "src/made_up/inner/deep/tool.py"):
+        assert rel in area, rel
+    # A module imported by name brings itself, not the folder it sits in.
+    assert "src/made_up/unrelated.py" not in area and "src/elsewhere/other.py" not in area
+
+
 def test_area_hash_moves_only_with_area_files(tmp_path, monkeypatch):
     # A repo-shaped tree: a change outside the area leaves "ab" alone.
     r = tmp_path / "r"
@@ -106,6 +141,7 @@ def test_area_hash_moves_only_with_area_files(tmp_path, monkeypatch):
 def _config(args, **opts):
     defaults = {"keyword": "", "markexpr": "", "deselect": [], "lf": False, "failedfirst": False,
                 "collectonly": False, "setuponly": False, "setupplan": False,
+                "stepwise": False, "stepwise_skip": False, "stepwise_reset": False,
                 "ignore": [], "ignore_glob": []}
     defaults.update(opts)
     return SimpleNamespace(args=args, invocation_params=SimpleNamespace(dir=ROOT),
@@ -133,6 +169,47 @@ def test_ignoring_exactly_the_ab_tests_is_full_scope_without_ab_coverage():
     assert s == {"full": True, "ab_ignored": True}
 
 
+def test_a_run_resumed_part_way_is_not_the_whole_suite():
+    for opt in ("stepwise", "stepwise_skip", "stepwise_reset"):
+        assert not g.scope_of(_config(["tests"], **{opt: True}), ROOT)["full"], opt
+
+
+# Skip reasons as the suite words them (made-up detail after the colon).
+BROWSER_REASONS = ("chromium unavailable: no display", "no Chromium: it is gone", "Chromium unavailable: x",
+                   "Playwright Chromium not installed", "needs Playwright with Chromium",
+                   "the tab use tests were skipped here: chromium unavailable", "no browser could be launched here")
+NODE_REASONS = ("node not installed", "node is not installed", "node", "needs node", "node not available: x",
+                "Playwright ships no Node binary here")
+OTHER_REASONS = ("the browser alone strips heredoc bodies", "a payload-shape row for the browser; the CLI always sends a string",
+                 "SpeechNode is not installed", "only on another system", "cannot hide a folder here: x", "")
+
+
+def test_a_skip_reason_names_the_part_that_did_not_run():
+    for r in BROWSER_REASONS:
+        assert g.missing_part(r) == "browser", r
+    for r in NODE_REASONS:
+        assert g.missing_part(r) == "node", r
+    for r in OTHER_REASONS:
+        assert g.missing_part(r) is None, r
+    assert g.missing_parts(BROWSER_REASONS + NODE_REASONS + OTHER_REASONS) == {"browser": 7, "node": 6}
+    assert g.missing_parts(OTHER_REASONS) == {}
+    lines = g.missing_lines({"browser": 794, "node": 1})
+    assert len(lines) == 2 and all(l.startswith("[tests] Not accepted:") for l in lines)
+    assert "794 browser tests did not run" in lines[0] and "playwright install chromium" in lines[0]
+    assert "1 Node test did not run" in lines[1]
+
+
+def test_an_ab_test_that_was_skipped_is_not_an_ab_test_that_ran():
+    one_each = [f + "::test_made_up" for f in g.AB_TESTS]
+    assert g.ab_ran(one_each + ["tests/test_other.py::test_x"], [])
+    assert g.ab_ran(one_each, ["tests/test_other.py::test_skipped_elsewhere"])
+    # A file whose tests were all skipped did not run, whatever was timed.
+    assert not g.ab_ran(one_each[:2], [one_each[2]])
+    # One skipped test among passing ones: the A/B tests did not all run.
+    assert not g.ab_ran(one_each, [g.AB_TESTS[0] + "::test_needs_a_hidden_folder"])
+    assert not g.ab_ran([], [])
+
+
 # ── records and the plan ──────────────────────────────────────────────────────
 
 def _fp(all_="A", ab="B"):
@@ -143,7 +220,7 @@ def test_plan_reuses_only_a_fresh_passing_identical_run(tmp_path):
     path = tmp_path / "runs.json"
     now = 1_000_000.0
     g.record_run(fp=_fp("A", "B"), passed=10, skipped=1, failed=0, seconds=5, ab_covered=True,
-                 source="publish", command="pytest tests", path=path, now=now)
+                 source="publish", command="pytest tests", path=path, now=now, missing={})
     p = g.plan(path=path, now=now + 60, fp=_fp("A", "B"))
     assert p["whole"]["passed"] == 10 and p["ab"]["passed"] == 10
     # Different files: no whole reuse; same area: the A/B tests may be skipped.
@@ -164,16 +241,65 @@ def test_a_run_that_skipped_the_ab_tests_never_backs_an_ab_skip(tmp_path):
     path = tmp_path / "runs.json"
     now = 1_000_000.0
     g.record_run(fp=_fp("A", "B"), passed=10, skipped=0, failed=0, seconds=5, ab_covered=False,
-                 source="publish", command="pytest", path=path, now=now, ab_reused_from="20:00")
+                 source="publish", command="pytest", path=path, now=now, ab_reused_from="20:00",
+                 missing={}, ab_evidence_at=now - 600)
     p = g.plan(path=path, now=now + 1, fp=_fp("A2", "B"))
     assert p["ab"] is None
     assert g.plan(path=path, now=now + 1, fp=_fp("A", "B"))["whole"]["ab_reused_from"] == "20:00"
 
 
+def test_a_record_that_does_not_say_what_ran_or_lacks_a_part_is_never_reused(tmp_path):
+    path = tmp_path / "runs.json"
+    now = 1_000_000.0
+    common = dict(fp=_fp("A", "B"), passed=10, skipped=794, failed=0, seconds=5, ab_covered=True,
+                  source="publish", command="pytest tests", path=path)
+    # Written before records said what ran: it proves nothing about the parts.
+    g.record_run(now=now, **common)
+    assert "missing" not in json.loads(path.read_text())[0]
+    p = g.plan(path=path, now=now + 60, fp=_fp("A", "B"))
+    assert p["whole"] is None and p["ab"] is None
+    # It says the browser tests did not run: never the whole suite.  Its A/B
+    # tests did run, so it may still back leaving those out.
+    g.record_run(now=now + 1, missing={"browser": 794}, **common)
+    p = g.plan(path=path, now=now + 60, fp=_fp("A", "B"))
+    assert p["whole"] is None and p["ab"]["missing"] == {"browser": 794}
+    # It says everything ran.
+    g.record_run(now=now + 2, missing={}, **common)
+    assert g.plan(path=path, now=now + 60, fp=_fp("A", "B"))["whole"]["missing"] == {}
+
+
+def test_a_run_without_the_ab_tests_stands_in_only_with_proof_and_the_proof_keeps_its_age(tmp_path):
+    path = tmp_path / "runs.json"
+    t0 = 1_000_000.0
+    hour = 3600.0
+    ran = g.record_run(fp=_fp("A", "B"), passed=10, skipped=0, failed=0, seconds=5, ab_covered=True,
+                       source="pytest", command="pytest tests", path=path, now=t0, missing={})
+    # The gate names the run whose A/B tests it leaves out; the record is checked, not trusted.
+    assert g.ab_evidence(repr(ran["finished"]), _fp("A2", "B"), path=path, now=t0 + 23 * hour) == t0
+    assert g.ab_evidence(None, _fp("A2", "B"), path=path, now=t0 + hour) is None        # left out by hand
+    assert g.ab_evidence("made up", _fp("A2", "B"), path=path, now=t0 + hour) is None
+    assert g.ab_evidence(repr(t0 + 5), _fp("A2", "B"), path=path, now=t0 + hour) is None  # no such run
+    assert g.ab_evidence(repr(t0), _fp("A2", "B2"), path=path, now=t0 + hour) is None     # other A/B files
+    assert g.ab_evidence(repr(t0), _fp("A2", "B"), path=path, now=t0 + 25 * hour) is None  # too old
+    # A later run on other files left the A/B tests out on that proof, 23 hours on.
+    g.record_run(fp=_fp("A2", "B"), passed=8, skipped=0, failed=0, seconds=4, ab_covered=False,
+                 source="publish", command="pytest tests", path=path, now=t0 + 23 * hour,
+                 ab_reused_from="20:00", missing={}, ab_evidence_at=t0)
+    assert g.plan(path=path, now=t0 + 23.5 * hour, fp=_fp("A2", "B"))["whole"]["passed"] == 8
+    # The A/B tests last ran 25 hours ago: the later run no longer stands in for a full one.
+    assert g.plan(path=path, now=t0 + 25 * hour, fp=_fp("A2", "B"))["whole"] is None
+    # And it never names itself as proof for a further run.
+    assert g.ab_evidence(repr(t0 + 23 * hour), _fp("A3", "B"), path=path, now=t0 + 23.5 * hour) is None
+    # A run that left them out with no proof behind it is never the whole suite.
+    g.record_run(fp=_fp("A4", "B"), passed=8, skipped=0, failed=0, seconds=4, ab_covered=False,
+                 source="pytest", command="pytest tests --ignore=...", path=path, now=t0 + 23 * hour, missing={})
+    assert g.plan(path=path, now=t0 + 23.5 * hour, fp=_fp("A4", "B"))["whole"] is None
+
+
 def test_a_run_is_recorded_only_for_the_files_it_started_on(repo, tmp_path):
     runs = tmp_path / "runs.json"
     fields = dict(passed=10, skipped=0, failed=0, seconds=5, ab_covered=True,
-                  source="pytest", command="pytest tests", path=runs)
+                  source="pytest", command="pytest tests", path=runs, missing={})
     start = g.fingerprint(repo)
     rec = g.record_if_unchanged(start, repo=repo, **fields)
     assert rec and rec["all"] == start["all"] and g.plan(repo, runs)["whole"]
@@ -206,7 +332,7 @@ def test_records_are_capped_and_a_failed_run_is_never_reused(tmp_path):
                      ab_covered=True, source="t", command="c", path=path, now=1.0 + i)
     assert len(json.loads(path.read_text())) == g.KEEP_RECORDS
     g.record_run(fp=_fp("F", "B"), passed=1, skipped=0, failed=1, seconds=1,
-                 ab_covered=True, source="t", command="c", path=path, now=100.0)
+                 ab_covered=True, source="t", command="c", path=path, now=100.0, missing={})
     assert g.plan(path=path, now=101.0, fp=_fp("F", "B"))["whole"] is None
 
 
@@ -277,6 +403,89 @@ def test_the_gate_leaves_the_ab_tests_out_when_only_their_area_is_unchanged(gate
     done = [e for e in ev if e["type"] == "done"][0]
     assert done["ab_reused_from"] == label
     assert ev[1]["type"] == "line" and "A/B tests reused from" in ev[1]["line"]
+
+
+def test_the_gate_names_the_run_whose_ab_tests_it_leaves_out(gate, monkeypatch, on):
+    rec = {"finished": time.time() - 120, "passed": 4700, "skipped": 70}
+    monkeypatch.setattr(ta.gate_reuse, "plan", lambda repo: {"whole": None, "ab": rec})
+    seen = {}
+
+    class FakeProc:
+        pid = 1
+        stdout = iter([])
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(ta.subprocess, "Popen", lambda cmd, **kw: seen.update(env=kw.get("env")) or FakeProc())
+    ev = _events(gate.post("/api/run-tests", json={"mode": "full"}).get_data(as_text=True))
+    assert ev[-1]["type"] == "done"
+    assert float(seen["env"]["VIBENODE_TEST_AB_EVIDENCE"]) == rec["finished"]
+
+
+def _suite_setup():
+    for mod in list(sys.modules.values()):
+        if hasattr(mod, "_record_passing_run") and hasattr(mod, "_REUSE_OFF_BY_CALLER"):
+            return mod
+    pytest.skip("the suite's own setup file is not loaded")
+
+
+def _finished_session(passed, skipped, args=("tests/",)):
+    """A pytest session that ended: ``skipped`` is [(node id, reason)]."""
+    stats = {"passed": [SimpleNamespace(nodeid=i, when="call") for i in passed],
+             "skipped": [SimpleNamespace(nodeid=i, longrepr=("tests/x.py", 3, "Skipped: " + why)) for i, why in skipped]}
+    reporter = SimpleNamespace(stats=stats)
+    config = SimpleNamespace(pluginmanager=SimpleNamespace(get_plugin=lambda name: reporter),
+                             invocation_params=SimpleNamespace(args=list(args)))
+    return SimpleNamespace(config=config)
+
+
+def _recorded_by_the_suite(monkeypatch, session, scope, env=None, evidence=None):
+    c = _suite_setup()
+    kept = []
+    monkeypatch.setattr(c, "_REUSE_OFF_BY_CALLER", False)
+    monkeypatch.setattr(c, "_start_fingerprint", _fp("A", "B"))
+    monkeypatch.setattr(g, "scope_of", lambda config, repo=None: dict(scope))
+    monkeypatch.setattr(g, "record_if_unchanged", lambda start, **fields: kept.append(fields) or fields)
+    monkeypatch.setattr(g, "ab_evidence", lambda at, fp, **kw: evidence if at else None)
+    monkeypatch.delenv("VIBENODE_TEST_AB_EVIDENCE", raising=False)
+    for k, v in (env or {}).items():
+        monkeypatch.setenv(k, v)
+    c._record_passing_run(session, 0)
+    return kept
+
+
+def test_the_suites_record_says_what_ran(monkeypatch):
+    ab = [f + "::test_made_up" for f in g.AB_TESTS]
+    full = {"full": True, "ab_ignored": False}
+    kept = _recorded_by_the_suite(monkeypatch, _finished_session(ab + ["tests/test_x.py::test_a"], []), full)
+    assert kept[0]["missing"] == {} and kept[0]["ab_covered"] is True and kept[0]["ab_evidence_at"] is None
+    # The browser and Node tests were skipped, and so was one A/B test.
+    skipped = [("tests/test_page.py::test_a", "chromium unavailable: no display"),
+               ("tests/test_page.py::test_b", "chromium unavailable: no display"),
+               ("tests/test_card.py::test_c", "node not installed"),
+               (g.AB_TESTS[0] + "::test_needs_a_hidden_folder", "cannot hide a folder here: x")]
+    kept = _recorded_by_the_suite(monkeypatch, _finished_session(ab, skipped), full)
+    assert kept[0]["missing"] == {"browser": 2, "node": 1} and kept[0]["skipped"] == 4
+    assert kept[0]["ab_covered"] is False
+
+
+def test_the_suite_records_a_run_without_the_ab_tests_only_with_proof(monkeypatch, capsys):
+    without = {"full": True, "ab_ignored": True}
+    session = _finished_session(["tests/test_x.py::test_a"], [])
+    # Left out by hand: nothing stands behind it, so it is not recorded at all.
+    assert _recorded_by_the_suite(monkeypatch, session, without) == []
+    assert "not recorded" in capsys.readouterr().err
+    # Left out by the gate, which named a run that does not check out.
+    named = {"VIBENODE_TEST_AB_EVIDENCE": "1000000.0", "VIBENODE_TEST_AB_REUSED": "20:00"}
+    assert _recorded_by_the_suite(monkeypatch, session, without, env=named, evidence=None) == []
+    # Left out by the gate on a run that checks out: recorded with that run's time.
+    kept = _recorded_by_the_suite(monkeypatch, session, without, env=named, evidence=1000000.0)
+    assert kept[0]["ab_covered"] is False and kept[0]["ab_evidence_at"] == 1000000.0
+    assert kept[0]["ab_reused_from"] == "20:00"
 
 
 def test_the_gate_runs_everything_when_nothing_matches_or_reuse_is_off(gate, monkeypatch):

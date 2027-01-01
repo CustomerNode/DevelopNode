@@ -83,11 +83,30 @@ MODES = {
 #   one process, before the run is called failed.  A test that only fails
 #   beside ten busy workers passes there; one that is really broken fails
 #   again.  The result says how many passed that way, and so does the commit.
+#   The second chance is for a run that ended normally (exit status 1: tests
+#   ran and some failed) on a report of its own in which every failure is a
+#   test that can be named.  It passes the run only when every one of those
+#   tests is shown passing in the rerun's own report: a test skipped there, or
+#   missing from it, has not passed.
+# - AGAIN: the files are looked at again where time has passed.  What may be
+#   left out is decided when pytest starts, so after the QUIET wait it is
+#   decided on the files as they are then; and a run that ends on other files
+#   than it started on is not accepted, because it passed neither version.
 QUIET_S = 30
 QUIET_MAX_WAIT_S = 300
 QUIET_POLL_S = 3
 RERUN_MAX = 25
 LAST_RERUN_JUNIT = _REPO_ROOT / "logs" / "last_test_rerun.xml"
+
+# Whatever the switch above says, a run is accepted only on what it shows:
+# - its own report.  A report older than the run is another run's result (one
+#   the start could not remove, or one left when this run died before writing
+#   its own), so it is not read.  REPORT_SLACK_S allows for file systems that
+#   keep times to two seconds.
+# - its required parts.  Tests skipped because the test browser or Node is
+#   absent did not run (gate_reuse.missing_parts); an exit status of 0 with
+#   such skips is not accepted, and the last output lines say which part.
+REPORT_SLACK_S = 2
 
 
 def smart() -> bool:
@@ -129,28 +148,106 @@ def _quiet_note(files) -> str:
             % (", ".join(names), (" and %d more" % more) if more > 0 else "", QUIET_S))
 
 
-def failed_ids(junit=None, root=None) -> list:
-    """The node ids of the tests the last run's JUnit report marks failed."""
+def _node_id(case, root) -> str:
+    """The node id of a JUnit test case, or "" when no test file stands behind
+    it (an error of pytest itself, a file that did not load)."""
+    parts = [p for p in (case.get("classname") or "").split(".") if p]
+    name = case.get("name") or ""
+    for i in range(len(parts), 0, -1):
+        rel = "/".join(parts[:i]) + ".py"
+        if (root / rel).is_file():
+            return rel + "".join("::" + p for p in parts[i:]) + "::" + name
+    return ""
+
+
+def report_cases(junit=None, root=None):
+    """Every test case of a JUnit report as ``(node id, outcome, skip reason)``,
+    outcome "passed", "failed" or "skipped"; None when it cannot be read.  An
+    expected failure is "skipped" with no reason: it names no missing tool."""
     root = Path(root or _REPO_ROOT)
     try:
         import xml.etree.ElementTree as ET
         tree = ET.parse(str(junit or LAST_RUN_JUNIT)).getroot()
     except Exception:
-        return []
+        return None
     out = []
     for case in tree.iter("testcase"):
-        if case.find("failure") is None and case.find("error") is None:
-            continue
-        parts = [p for p in (case.get("classname") or "").split(".") if p]
-        name = case.get("name") or ""
-        for i in range(len(parts), 0, -1):
-            rel = "/".join(parts[:i]) + ".py"
-            if (root / rel).is_file():
-                nodeid = rel + "".join("::" + p for p in parts[i:]) + "::" + name
-                if nodeid not in out:
-                    out.append(nodeid)
-                break
+        skip = case.find("skipped")
+        if case.find("failure") is not None or case.find("error") is not None:
+            outcome, why = "failed", ""
+        elif skip is not None:
+            outcome = "skipped"
+            why = "" if skip.get("type") == "pytest.xfail" else (skip.get("message") or skip.text or "")
+        else:
+            outcome, why = "passed", ""
+        out.append((_node_id(case, root), outcome, why))
     return out
+
+
+def failed_ids(junit=None, root=None) -> list:
+    """The node ids of the tests the last run's JUnit report marks failed."""
+    out = []
+    for nodeid, outcome, _why in report_cases(junit, root) or []:
+        if outcome == "failed" and nodeid and nodeid not in out:
+            out.append(nodeid)
+    return out
+
+
+def report_is_this_runs(junit, since) -> bool:
+    """Was the report at ``junit`` written by the run that started at ``since``?"""
+    try:
+        return Path(junit).stat().st_mtime >= float(since) - REPORT_SLACK_S
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _tree_now():
+    """The digest of the working tree's files (src/web/gate_reuse.py), or None
+    when it cannot be taken (no git here): the run is then judged without it."""
+    try:
+        return gate_reuse.whole_digest(_REPO_ROOT)
+    except Exception:
+        return None
+
+
+def _rerunnable(rc, cases):
+    """``(node ids to run again, "")``, or ``([], why none is run again)``."""
+    if rc != 1:
+        return [], ("[tests] The full run did not finish normally (exit %s): "
+                    "its failed tests are not run again." % rc)
+    if cases is None:
+        return [], ("[tests] The full run left no report of its own: its failed tests "
+                    "cannot be named, so none is run again.")
+    bad = [nodeid for nodeid, outcome, _why in cases if outcome == "failed"]
+    unnamed = sum(1 for nodeid in bad if not nodeid)
+    if unnamed:
+        return [], ("[tests] %d failure%s in the report %s not a test that can be run again "
+                    "(an error of the test tool, or a test file that did not load): "
+                    "nothing is run again." % (unnamed, "" if unnamed == 1 else "s",
+                                               "is" if unnamed == 1 else "are"))
+    ids = list(dict.fromkeys(bad))
+    if not ids or len(ids) > RERUN_MAX:
+        return [], ""
+    return ids, ""
+
+
+def _refusals(run, cases):
+    """Why a run that exited 0 is still not accepted, as output lines, and the
+    parts that did not run: ``([], {})`` when it is accepted."""
+    lines, missing = [], {}
+    if cases is None:
+        lines.append("[tests] Not accepted: this run left no report of its own, "
+                     "so what ran in it is not known.")
+    else:
+        missing = gate_reuse.missing_parts(why for _id, outcome, why in cases if outcome == "skipped")
+        lines += gate_reuse.missing_lines(missing)
+    before = run.get("tree")
+    if before is not None:
+        after = _tree_now()
+        if after is not None and after != before:
+            lines.append("[tests] Not accepted: files changed while the tests ran, so this result "
+                         "is not for the files as they are now. Run the tests again.")
+    return lines, missing
 
 
 def mode_label(mode) -> str:
@@ -279,17 +376,24 @@ def _pump(run, proc):
             run["lines"].append(f"[test runner error: {e}]")
     finally:
         rc = proc.poll()
-        exact = _junit_counts()
+        # Only this run's own report is read (see REPORT_SLACK_S above).
+        own = report_is_this_runs(LAST_RUN_JUNIT, run.get("launched_at"))
+        cases = report_cases() if own else None
+        exact = _junit_counts() if own else None
         if exact:
             passed, failed = exact["passed"], exact["failed"]
             errors, skipped = exact["errors"], exact["skipped"]
         rerun_passed = 0
-        if rc not in (0, None) and not run.get("cancelled") and (failed or errors) and smart():
-            try:
-                again = _rerun_failed(run)
-            except Exception as e:   # the rerun is a second chance, never a new failure
-                log.warning("Rerun of failed tests did not run: %s", e)
-                again = None
+        if rc not in (0, None) and not run.get("cancelled") and smart():
+            ids, why_not = _rerunnable(rc, cases)
+            if why_not:
+                _say(run, why_not)
+            again = None
+            if ids:
+                try:
+                    again = _rerun_failed(run, ids)
+                except Exception as e:   # the rerun is a second chance, never a new failure
+                    log.warning("Rerun of failed tests did not run: %s", e)
             if again is not None:
                 tried, still = again
                 rerun_passed = tried - still
@@ -297,6 +401,15 @@ def _pump(run, proc):
                 failed, errors = still, 0
                 if still == 0 and not run.get("cancelled"):
                     rc = 0
+        refused, missing = [], {}
+        if rc == 0 and not run.get("cancelled"):
+            try:
+                refused, missing = _refusals(run, cases)
+            except Exception as e:   # a check that cannot run accepts nothing
+                log.error("Could not check what the test run covered: %s", e)
+                refused = ["[tests] Not accepted: what this run covered could not be checked (%s)." % e]
+            for line in refused:     # last, so they are what the dialog shows
+                _say(run, line)
         log_path = _save_run_log(run["mode"], run["cmd"], run["lines"],
                                  rc if rc is not None else -1)
         summary = {
@@ -311,8 +424,11 @@ def _pump(run, proc):
             "errors": errors,
             "skipped": skipped,
             # A cancelled run never passes the publish gate, whatever its
-            # exit code says.
-            "ok": rc == 0 and not run.get("cancelled", False),
+            # exit code says; nor does one that exited 0 without showing
+            # that its required parts ran on the files as they are.
+            "ok": rc == 0 and not run.get("cancelled", False) and not refused,
+            "refused": refused,
+            "missing": missing,
             "cancelled": run.get("cancelled", False),
             "log_path": log_path,
             "source": run.get("source", "publish"),
@@ -339,13 +455,11 @@ def _say(run, line):
         _run_cond.notify_all()
 
 
-def _rerun_failed(run):
-    """Run the failed tests again by themselves.  ``(tried, still failing)``,
-    or None when there is nothing it can rerun (no report, too many)."""
+def _rerun_failed(run, ids):
+    """Run the failed tests ``ids`` again by themselves.  ``(tried, still not
+    passed)``: a test counts as passed only when the rerun's own report shows
+    it passing."""
     global _test_proc
-    ids = failed_ids()
-    if not ids or len(ids) > RERUN_MAX:
-        return None
     n = len(ids)
     _say(run, "[tests] %d test%s failed in the full run. Running %s again alone, without the other tests competing."
          % (n, "" if n == 1 else "s", "it" if n == 1 else "them"))
@@ -357,6 +471,7 @@ def _rerun_failed(run):
     cmd += [a for a in MODES[run["mode"]]["pytest_args"] if a.startswith("--timeout")]
     cmd += ["--junitxml", str(LAST_RERUN_JUNIT)] + ids
     env = dict(os.environ, VIBENODE_TEST_SOURCE="publish-rerun", VIBENODE_TEST_REUSE="0")
+    began = time.time()
     proc = subprocess.Popen(cmd, cwd=str(_REPO_ROOT), env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                             creationflags=_NO_WINDOW)
@@ -377,13 +492,24 @@ def _rerun_failed(run):
             _test_proc = None
     if run.get("cancelled"):
         return n, n
-    still = len(failed_ids(LAST_RERUN_JUNIT)) if LAST_RERUN_JUNIT.exists() else n
-    if proc.returncode == 0:
-        still = 0
-    elif still == 0:
+    # Read from the rerun's own report, test by test.  No report of its own
+    # proves nothing, whatever the exit status; a test it shows skipped, or
+    # does not show, has not passed.
+    cases = report_cases(LAST_RERUN_JUNIT) if report_is_this_runs(LAST_RERUN_JUNIT, began) else None
+    shown = {}
+    for nodeid, outcome, _why in cases or []:
+        shown[nodeid] = outcome if shown.get(nodeid, "passed") == "passed" else shown[nodeid]
+    passed_alone = [i for i in ids if shown.get(i) == "passed"]
+    not_run = [i for i in ids if shown.get(i) in (None, "skipped")]
+    still = n - len(passed_alone)
+    if proc.returncode != 0 and still == 0:
         still = n       # it ended badly without naming a test: nothing is proven
+        not_run = []
     _say(run, "[tests] " + ("All %d passed when run alone." % n if still == 0
                             else "%d of %d still failed when run alone." % (still, n)))
+    if not_run:
+        _say(run, "[tests] %d of those did not run again (skipped, or not in the rerun's own "
+                  "report): that is not a pass." % len(not_run))
     return n, still
 
 
@@ -425,6 +551,7 @@ def _wait_then_launch(run, launch):
             "passed": 0, "failed": 0, "errors": 0, "skipped": 0, "ok": False,
             "cancelled": bool(run.get("cancelled")), "log_path": "",
             "source": run.get("source", "publish"), "ab_reused_from": "", "rerun_passed": 0,
+            "refused": [], "missing": {},
         }
         _run_cond.notify_all()
 
@@ -543,6 +670,7 @@ def _reused_run(mode, rec, source):
         "skipped": int(rec.get("skipped") or 0),
         "ok": True, "cancelled": False, "log_path": "", "source": source,
         "reused_from": label, "reused_run_at": rec["finished"], "ab_reused_from": "",
+        "refused": [], "missing": {},
     }
     return run
 
@@ -584,9 +712,9 @@ def start_run(mode, source="publish"):
                      run["done"]["reused_from"])
             return {"run": run}
 
-        cmd = [_console_python(), "-m", "pytest", "--tb=short", "-q", "--no-header"]
-        cmd += MODES[mode]["pytest_args"]
-        cmd += _parallel_args()
+        base = [_console_python(), "-m", "pytest", "--tb=short", "-q", "--no-header"]
+        base += MODES[mode]["pytest_args"]
+        base += _parallel_args()
         env = dict(os.environ, VIBENODE_TEST_SOURCE=source)
         # The app's own run waits for another parallel run on this machine
         # (src/shared/test_run_lock.py), but not the lock's default hour, so
@@ -594,30 +722,43 @@ def start_run(mode, source="publish"):
         # runs alongside them (slower, but moving), and the dialog shows the
         # wait meanwhile.
         env.setdefault("VIBENODE_TEST_RUN_LOCK_WAIT", str(PUBLISH_LOCK_WAIT_S))
-        ab_label = ""
-        first_lines = []
-        if plan.get("ab"):
-            # Nothing the A/B tests depend on changed since that passing run:
-            # leave them out, and let the run's own record say they were reused.
-            ab_label = gate_reuse.when_label(float(plan["ab"]["finished"]))
-            cmd += ["--ignore=" + f for f in gate_reuse.AB_TESTS]
-            env["VIBENODE_TEST_AB_REUSED"] = ab_label
-            first_lines.append("A/B tests reused from %s: nothing they depend on changed." % ab_label)
-        try:
-            LAST_RUN_JUNIT.unlink()
-        except OSError:
-            pass
-        cmd += ["--junitxml", str(LAST_RUN_JUNIT)]
-        cmd.append("tests/")
 
-        run = {"id": uuid.uuid4().hex[:12], "mode": mode, "cmd": cmd,
-               "lines": first_lines, "done": None, "cancelled": False,
+        run = {"id": uuid.uuid4().hex[:12], "mode": mode, "cmd": base + ["tests/"],
+               "lines": [], "done": None, "cancelled": False,
                "started_at": time.time(), "source": source,
-               "ab_reused_from": ab_label, "phase": "running"}
+               "ab_reused_from": "", "phase": "running"}
 
-        def launch():
-            """Start pytest for ``run``.  Returns None on success, else the error text."""
+        def launch(plan):
+            """Start pytest for ``run`` on the files as they are now; ``plan``
+            is what may be reused for them, so what is left out is decided
+            here and not before a wait.  Returns None on success, else the
+            error text."""
             global _test_proc
+            cmd = list(base)
+            ab = plan.get("ab")
+            env.pop("VIBENODE_TEST_AB_REUSED", None)
+            env.pop("VIBENODE_TEST_AB_EVIDENCE", None)
+            if ab:
+                # Nothing the A/B tests depend on changed since that passing
+                # run: leave them out, and hand the run the time of the run
+                # they are reused from, so its own record can be checked
+                # against it and keeps its age.
+                ab_label = gate_reuse.when_label(float(ab["finished"]))
+                cmd += ["--ignore=" + f for f in gate_reuse.AB_TESTS]
+                env["VIBENODE_TEST_AB_REUSED"] = ab_label
+                env["VIBENODE_TEST_AB_EVIDENCE"] = repr(float(ab["finished"]))
+                run["ab_reused_from"] = ab_label
+                _say(run, "A/B tests reused from %s: nothing they depend on changed." % ab_label)
+            try:
+                LAST_RUN_JUNIT.unlink()
+            except OSError:
+                pass
+            cmd += ["--junitxml", str(LAST_RUN_JUNIT), "tests/"]
+            run["cmd"] = cmd
+            if smart():
+                # The files this run starts on; looked at again when it ends.
+                run["tree"] = (plan.get("fingerprint") or {}).get("all") or _tree_now()
+            run["launched_at"] = time.time()
             try:
                 proc = subprocess.Popen(
                     cmd,
@@ -643,7 +784,8 @@ def start_run(mode, source="publish"):
             run["phase"] = "running"
             run["started_at"] = time.time()
             log.info("Test run started: mode=%s, pid=%s, run=%s, source=%s%s", mode, proc.pid,
-                     run["id"], source, (", A/B tests reused from " + ab_label) if ab_label else "")
+                     run["id"], source,
+                     (", A/B tests reused from " + run["ab_reused_from"]) if run["ab_reused_from"] else "")
             threading.Thread(target=_pump, args=(run, proc), name="test-run-pump",
                              daemon=True).start()
             return None
@@ -656,10 +798,12 @@ def start_run(mode, source="publish"):
             with _run_cond:
                 _run = run
             log.info("Test run %s waits for edits in progress: %s", run["id"], ", ".join(still[:5]))
-            threading.Thread(target=_wait_then_launch, args=(run, launch),
+            # The files are changing: what may be left out is asked again
+            # once they have settled.
+            threading.Thread(target=_wait_then_launch, args=(run, lambda: launch(_reuse_plan())),
                              name="test-run-quiet-wait", daemon=True).start()
             return {"run": run}
-        err = launch()
+        err = launch(plan)
         if err is not None:
             return {"error": err}
         with _run_cond:

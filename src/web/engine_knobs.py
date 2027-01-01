@@ -281,6 +281,8 @@ KNOBS = [
      "Internal: set by the publish gate on the test run it starts (publish or prewarm), written into the run's record."),
     ("VIBENODE_TEST_AB_REUSED", "Tests", "",
      "Internal: set by the publish gate when it leaves the A/B tests out; the time of the run they were reused from."),
+    ("VIBENODE_TEST_AB_EVIDENCE", "Tests", "",
+     "Internal: set by the publish gate when it leaves the A/B tests out; the finish time of the recorded run that ran them, which the new run's record is checked against."),
     ("VIBENODE_TEST_RUN_LOCK_HELD", "Tests", "",
      "Internal: set by a parallel test run that holds the machine lock, so a pytest its own tests start does not wait on it."),
     ("VIBENODE_COPIES_DIR", "Working copies", "~/.vibenode-copies",
@@ -296,7 +298,7 @@ _INTERNAL = {"VIBENODE_PRESERVE_DAEMON", "VIBENODE_DAEMON_PATH_AUGMENTED",
              "VIBENODE_KEEP_ALIVE_READ",
              # Publish gate → test run handshake (src/web/routes/test_api.py → tests/conftest.py):
              # who started the run and whether the A/B tests were reused
-             "VIBENODE_TEST_SOURCE", "VIBENODE_TEST_AB_REUSED",
+             "VIBENODE_TEST_SOURCE", "VIBENODE_TEST_AB_REUSED", "VIBENODE_TEST_AB_EVIDENCE",
              # A parallel run → the pytest runs its tests start (tests/conftest.py)
              "VIBENODE_TEST_RUN_LOCK_HELD"}
 

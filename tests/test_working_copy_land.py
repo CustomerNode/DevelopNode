@@ -241,6 +241,30 @@ def test_a_shared_folder_with_other_line_endings_is_still_what_the_checks_ran_on
     assert out["applied"] and not out["verified"] and "not what the checks ran on" in out["error"]
 
 
+def test_a_file_marked_executable_on_disk_only_is_still_what_the_checks_ran_on(repo):
+    # A checkout that came from a system with no executable bit: git is told
+    # not to read the bit (core.fileMode off) and records the file as plain,
+    # while the file system marks it executable.  A land reads the mode the
+    # way git does; read from the file system, the tree the checks ran on
+    # carries a mode the shared tree never shows, and no land of that file
+    # is ever proven.
+    if os.name == "nt":
+        pytest.skip("this system has no executable bit to disagree with git")
+    git(repo, "config", "core.fileMode", "false")
+    os.chmod(repo / "b.txt", 0o755)
+    assert git(repo, "status", "--porcelain") == ""
+    path = copy_of(repo, "one")
+    (path / "b.txt").write_text("second b\n")
+    out = wc.land(repo, "one", checks=[f"{PY} check.py"])
+    assert out["ok"] and out["files"] == ["b.txt"] and out["verified"] and out["attempts"] == 1, out
+    assert (repo / "b.txt").read_text() == "second b\n"
+    # Where git does read the bit, the file system's answer still counts.
+    git(repo, "config", "core.fileMode", "true")
+    assert wc._file_mode(repo, repo / "check.py", "check.py") == "100644"
+    os.chmod(repo / "check.py", 0o755)
+    assert wc._file_mode(repo, repo / "check.py", "check.py") == "100755"
+
+
 def test_a_shared_folder_that_never_holds_still_lands_nothing(repo, tmp_path):
     path = copy_of(repo, "one")
     (path / "a.txt").write_text("second a\n")

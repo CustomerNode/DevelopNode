@@ -159,7 +159,10 @@ def _diffstat(files: list[str]) -> list[dict]:
 def _fingerprint() -> str:
     try:
         from . import gate_reuse
-        return gate_reuse.fingerprint(REPO_ROOT)["all"]
+        # Only the whole-tree digest is compared here; ``fingerprint()`` would
+        # also walk the A/B tests' imports (an AST parse of each file), which
+        # was ~80% of every /api/release-fix call.
+        return gate_reuse.whole_digest(REPO_ROOT)
     except Exception as e:
         log.warning("release fix: fingerprint failed: %s", e)
         return ""

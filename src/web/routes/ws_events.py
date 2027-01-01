@@ -511,6 +511,154 @@ def _entry_time(obj) -> float:
         return 0.0
 
 
+# PERF-CRITICAL: a live session's transcript changes on every line the CLI
+# writes, so the (mtime, size) cache above misses on nearly every visit and the
+# whole multi-MB file used to be parsed again (p90 ~120 ms, p99 ~0.9 s per
+# session open in the web server's PROFILE log).  Each line parses on its own
+# (``_parse_raw_line``), so the entries of the complete lines already read are
+# kept and only the bytes appended since are parsed.  ``_SIG_BYTES`` of the
+# file's start and of the end of the part already read must be unchanged, and
+# the file must be the same file (device and inode), or the whole file is read
+# again: a rewritten transcript is never served from the old entries.  Not
+# seen: an in-place edit of the same length strictly between the two
+# signatures; nothing here writes one (the repair pass in claude_store removes
+# lines, which shifts the end signature, and a resume replaces the file).
+# Equivalence: the text is cut only right after a "\n", which never splits a
+# line break ("\r\n" ends with it), so ``splitlines`` of the whole text equals
+# the lines of the parts in order (tests/test_perf_load_paths.py).
+_SIG_BYTES = 4096
+
+
+def _split_complete(data: bytes):
+    """(complete lines' bytes, trailing partial line's bytes)."""
+    cut = data.rfind(b"\n") + 1
+    return data[:cut], data[cut:]
+
+
+def _parse_text_lines(data: bytes, cut=None) -> list:
+    """Entries of the lines in *data*.  With a list as *cut*, the indices of
+    assistant entries the 50,000-character display cut shortened on a line
+    that may hold a summary pointer are added to it: the cut can fall inside
+    the pointer, even inside its key, where no later look at the shortened
+    text can find it (``_parse_appended`` then reads the whole file)."""
+    try:
+        from shared.card_refs import FENCE_LANG
+    except Exception:
+        FENCE_LANG = "handoff"
+    entries = []
+    for raw in data.decode("utf-8").splitlines():
+        if raw.strip():
+            got = _parse_raw_line(raw)
+            if cut is not None and FENCE_LANG in raw:
+                cut.extend(len(entries) + k for k, e in enumerate(got)
+                           if e.get("kind") == "asst" and len(e.get("text") or "") >= 50000)
+            entries.extend(got)
+    return entries
+
+
+def _cache_is_for(cached, st) -> bool:
+    """Whether a cache entry was made from the file ``st`` describes: same
+    mtime and size and the same device and inode, so a file replaced by one
+    of the same size and time is not taken for it.  An entry without the
+    file's identity is never a hit."""
+    if not cached or cached[0] != st.st_mtime or cached[1] != st.st_size:
+        return False
+    state = cached[3] if len(cached) >= 4 else None
+    return bool(state) and (state[0], state[1]) == (st.st_dev, st.st_ino)
+
+
+def _pointer_entries(entries, start=0) -> list:
+    """Indices of assistant entries still holding a summary pointer that did
+    not resolve (its stored summary could not be read).  The full parse
+    resolved them again on every change of the file; the incremental one
+    retries exactly these (``_retry_pointers``)."""
+    try:
+        from shared.card_refs import REF_KEY, FENCE_LANG
+    except Exception:
+        return []
+    mark = '"' + REF_KEY + '"'
+    return [i for i in range(start, len(entries))
+            if entries[i].get("kind") == "asst" and isinstance(entries[i].get("text"), str)
+            and mark in entries[i]["text"] and FENCE_LANG in entries[i]["text"]]
+
+
+def _retry_pointers(base: list, pending) -> list:
+    """Resolve again the pointers that did not resolve before; the indices
+    that still do not."""
+    left = []
+    for i in pending:
+        e = base[i]
+        text = _card_text(e["text"])[:50000]
+        if text != e["text"]:
+            base[i] = dict(e, text=text)
+        if _pointer_entries(base[i:i + 1]):
+            left.append(i)
+    return left
+
+
+def _parse_whole(path):
+    """(entries, state, stat of the file read) from the whole file, or None
+    when it cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            data = fh.read()
+        complete, partial = _split_complete(data)
+        cut = []
+        base = _parse_text_lines(complete, cut)
+        rest = _parse_text_lines(partial)
+    except (OSError, UnicodeDecodeError):
+        return None
+    pending = sorted(set(_pointer_entries(base)) | set(cut))
+    state = (st.st_dev, st.st_ino, len(complete), len(base),
+             data[:_SIG_BYTES], complete[-_SIG_BYTES:], tuple(pending))
+    return base + rest, state, st
+
+
+def _parse_appended(path, cached):
+    """(entries, state, stat of the file read) parsing only bytes appended
+    since ``cached`` was made, or None when the file is not that file grown
+    (then read it whole).  The file's identity comes from the open file, so a
+    file replaced after the caller's stat is never mistaken for the old one."""
+    if not cached or len(cached) < 4 or not cached[3] or len(cached[3]) < 6:
+        return None
+    dev, ino, done, n_done, head, tail_sig = cached[3][:6]
+    pending = cached[3][6] if len(cached[3]) > 6 else ()
+    # A pointer in a text the display cut (_parse_raw_line keeps 50,000
+    # characters) may be cut too: only the original line can resolve it.
+    if any(len(cached[2][i]["text"]) >= 50000 for i in pending):
+        return None
+    try:
+        with open(path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if (st.st_dev, st.st_ino) != (dev, ino) or st.st_size < done:
+                return None
+            if fh.read(len(head)) != head:
+                return None
+            start = done - len(tail_sig)
+            fh.seek(start)
+            if fh.read(len(tail_sig)) != tail_sig:
+                return None
+            more = fh.read()
+            if len(head) < _SIG_BYTES:   # the file was short then: take more of its start
+                fh.seek(0)
+                head = fh.read(_SIG_BYTES)
+        complete, partial = _split_complete(more)
+        cut = []
+        new = _parse_text_lines(complete, cut)
+        rest = _parse_text_lines(partial)
+    except (OSError, UnicodeDecodeError):
+        return None
+    base = cached[2][:n_done]
+    pending = _retry_pointers(base, pending) if pending else []
+    base += new
+    pending = sorted(set(pending) | set(_pointer_entries(base, n_done))
+                     | {i + n_done for i in cut})
+    sig = (tail_sig + complete)[-_SIG_BYTES:] if complete else tail_sig
+    state = (dev, ino, done + len(complete), len(base), head, sig, tuple(pending))
+    return base + rest, state, st
+
+
 def _parse_jsonl_entries(app, session_id: str, since: int = 0, project: str = "",
                          tail: int = 0) -> list:
     """Parse .jsonl file on disk to produce structured log entries.
@@ -543,9 +691,28 @@ def _parse_jsonl_entries(app, session_id: str, since: int = 0, project: str = ""
 
     # --- Cache hit? --------------------------------------------------------
     cached = _entry_cache.get(session_id)
-    if cached and cached[0] == mtime and cached[1] == fsize:
+    if _cache_is_for(cached, st):
         entries = cached[2]
         return entries[since:] if since else entries
+
+    # --- Whole-file read, parsing only what was appended --------------------
+    if not since and not (tail and tail > 0 and fsize > 0):
+        grown = _parse_appended(path, cached)
+        if grown is None:
+            grown = _parse_whole(path)
+        if grown is None:
+            return []
+        entries, state, read_st = grown
+        if len(_entry_cache) >= _ENTRY_CACHE_MAX and session_id not in _entry_cache:
+            try:
+                oldest_key = next(iter(_entry_cache))
+                del _entry_cache[oldest_key]
+            except StopIteration:
+                pass
+        # Keyed by the open file's own stat: what was read, not what the
+        # stat above saw before the open.
+        _entry_cache[session_id] = (read_st.st_mtime, read_st.st_size, entries, state)
+        return entries
 
     # --- Read file (full or tail) ------------------------------------------
     raw_lines: list
@@ -581,16 +748,12 @@ def _parse_jsonl_entries(app, session_id: str, since: int = 0, project: str = ""
     for raw in raw_lines[since if not is_partial else 0:]:
         entries.extend(_parse_raw_line(raw))
 
-    # --- Populate cache (only for full reads) ------------------------------
+    # Only ``since`` > 0 reaches here (a whole read is parsed above), so these
+    # entries start at line ``since``, not at the file's start: they are not
+    # cached under the session, where a later whole read would be answered
+    # with this part, and a cache entry without the file's identity is never
+    # a hit (``_cache_is_for``).
     if not is_partial:
-        # Evict oldest if cache is too large
-        if len(_entry_cache) >= _ENTRY_CACHE_MAX:
-            try:
-                oldest_key = next(iter(_entry_cache))
-                del _entry_cache[oldest_key]
-            except StopIteration:
-                pass
-        _entry_cache[session_id] = (mtime, fsize, entries)
         return entries[since:] if since else entries
 
     return entries
@@ -1416,10 +1579,7 @@ def register_ws_events(socketio, app):
             except OSError:
                 _st = None
                 _cached = None
-            if (_cached
-                    and _st is not None
-                    and _cached[0] == _st.st_mtime
-                    and _cached[1] == _st.st_size):
+            if _st is not None and _cache_is_for(_cached, _st):
                 total = len(_cached[2])
                 page = _cached[2][-limit:] if total > limit else _cached[2]
                 start_idx = max(0, total - len(page))

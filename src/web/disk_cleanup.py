@@ -33,6 +33,11 @@ CAP_MIN = 1 << 30
 CAP_CHECK_SECONDS = 300
 _SHARE_TTL = 30.0
 _share_cache: dict = {}
+# Bumped by every deletion (``forget_share``): a walk that began before a
+# deletion finished keeps its answer for its own caller but never stores it,
+# so the next ask after a deletion always walks the disk as it is now.
+_share_gen = 0
+_share_lock = threading.Lock()
 
 
 # ── Readings ──────────────────────────────────────────────────────────────
@@ -72,6 +77,23 @@ def share(root: Path, extra=(), fresh: bool = False) -> dict:
     hit = _share_cache.get(key)
     if hit and not fresh and time.time() - hit[0] < _SHARE_TTL:
         return hit[1]
+    gen = _share_gen
+    out = _walk_share(root, extra)
+    with _share_lock:
+        if gen == _share_gen:
+            _share_cache[key] = (time.time(), out)
+    return out
+
+
+def forget_share() -> None:
+    """Drop every reading (after a deletion), including any walk under way."""
+    global _share_gen
+    with _share_lock:
+        _share_gen += 1
+        _share_cache.clear()
+
+
+def _walk_share(root: Path, extra=()) -> dict:
     sessions = trash = 0
     try:
         for d in root.iterdir():
@@ -83,9 +105,7 @@ def share(root: Path, extra=(), fresh: bool = False) -> dict:
     except OSError:
         pass
     other = sum(_tree_bytes(Path(x)) for x in extra if Path(x).is_dir())
-    out = {"sessions": sessions, "trash": trash, "other": other}
-    _share_cache[key] = (time.time(), out)
-    return out
+    return {"sessions": sessions, "trash": trash, "other": other}
 
 
 def _call_with_timeout(fn, timeout: float):
@@ -292,7 +312,7 @@ def delete_sessions(items: list, root: Path, *, to_trash: bool = True) -> dict:
         path = str(f)
         for key in [k for k in list(_summary_cache) if k[0] == path]:
             _summary_cache.pop(key, None)
-    _share_cache.clear()
+    forget_share()
     return {"deleted": trashed + removed, "trashed": trashed, "removed": removed, "freed": freed}
 
 
@@ -333,7 +353,7 @@ def empty_trash(root: Path, keep_newest_seconds: float | None = None) -> int:
             except OSError:
                 continue
         _quiet(_save_trash_index, kept, d.name)
-    _share_cache.clear()
+    forget_share()
     return freed
 
 
